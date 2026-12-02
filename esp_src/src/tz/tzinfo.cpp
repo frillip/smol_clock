@@ -1,12 +1,11 @@
 #include "tzinfo.h"
 
-#include <HTTPClient.h>
 #include <Preferences.h>
-#include <WiFiClientSecure.h>
 #include <stdlib.h>
 
 #include "../console/console.h"
 #include "../net/net_connect.h"
+#include "../net/net_task.h"
 #include "../net/root_ca.h"
 #include "../pic/pic_link.h"
 #include "../pic/pic_report.h"
@@ -25,6 +24,7 @@
 #define HELD_RESEND_MS    5000U
 #define REFRESH_MIN_S     900U
 #define HTTP_TIMEOUT_MS   8000U
+#define BODY_MAX_BYTES    8192U // a v1 answer is under 1 KB
 #define NVS_NAMESPACE     "TZINFO"
 #define NVS_KEY           "SCHED_V1"
 
@@ -59,9 +59,20 @@ typedef struct
     bool send_now;
     uint32_t last_sent_ms;
     uint32_t sent;
+    // A lookup in the network task (net_task.h): its job, the position it
+    // asked for, whether it only checks (tz lookup check: printed, not
+    // applied), and whether someone asked for it (the result always shown).
+    bool pending;
+    uint32_t job;
+    Position pending_position;
+    bool pending_check;
+    bool pending_asked;
 } TzInfo;
 
 static TzInfo tz;
+// The latest lookup's parts, timed (net_connect.h), from the network task's
+// result: outside tz, which is cleared with memset (IPAddress has a vtable).
+static NetTiming lookup_timing;
 
 static int32_t power10(int8_t exponent)
 {
@@ -169,59 +180,93 @@ static String lookup_url(const Position *position)
     return url;
 }
 
-// One request. True with *result filled; else tz.last_error says why.
-static bool lookup(const Position *position, TzSchedule *result)
+/*
+ * A lookup started in the network task (net_task.h): the console, SML and
+ * Telnet carry on while it connects (a handshake takes the ESP32 about
+ * 2.4 s) and waits for the server. False, with *why, if it cannot start:
+ * the task busy (with the updater's work; an automatic lookup is tried
+ * again on a later pass), or a check running.
+ */
+static bool start_lookup(const Position *position, bool check, bool asked, const char **why)
 {
-    WiFiClientSecure client;
-    NetworkClient plain;
-    HTTPClient http;
-    IPAddress address;
+    NetJob job;
     String url = lookup_url(position);
-    String body;
-    int status;
+
+    *why = "busy, try again shortly";
+    if (tz.pending)
+    {
+        if (!check && !tz.pending_check)
+        {
+            tz.pending_asked |= asked; // one already running: its result will do
+            return true;
+        }
+        *why = "another lookup is running, try again shortly";
+        return false;
+    }
+    memset(&job, 0, sizeof(job));
+    if (url.length() >= sizeof(job.url))
+    {
+        *why = "URL too long";
+        return false;
+    }
+    snprintf(job.url, sizeof(job.url), "%s", url.c_str());
+    job.ca = root_ca_pem;
+    job.timeout_ms = HTTP_TIMEOUT_MS;
+    job.max_body = BODY_MAX_BYTES;
+    if (!net_task_start(&job, &tz.job))
+    {
+        return false;
+    }
+    tz.pending = true;
+    tz.pending_position = *position;
+    tz.pending_check = check;
+    tz.pending_asked = asked;
+    tz.lookups++;
+    return true;
+}
+
+
+// A finished lookup's result, parsed. True with *result filled; else
+// tz.last_error says why.
+static bool parse_result(const NetResult *done, TzSchedule *result)
+{
     TzParseResult parsed;
     char message[64];
+    char why[48];
 
-    tz.lookups++;
-    client.setCACert(root_ca_pem);
-    http.setTimeout(HTTP_TIMEOUT_MS);
-    http.setConnectTimeout(HTTP_TIMEOUT_MS);
-    // Connected first, IPv6 or IPv4 with fallback (net_connect.h); the
-    // request then reuses the connection.
-    if (!net_http_connect(client, plain, url.c_str(), root_ca_pem, HTTP_TIMEOUT_MS, &address))
+    lookup_timing = done->timing;
+    if (done->get.have_address)
+    {
+        snprintf(tz.last_address, sizeof(tz.last_address), "%s",
+                 done->get.address.toString().c_str());
+    }
+    if (done->get.result == NET_GET_NO_CONNECTION)
     {
         snprintf(tz.last_error, sizeof(tz.last_error), "no connection to %.70s",
                  user_prefs.fields.rtzinfo.server);
         return false;
     }
-    snprintf(tz.last_address, sizeof(tz.last_address), "%s", address.toString().c_str());
-    if (!http.begin(client, url))
+    if (done->get.result != NET_GET_OK)
     {
-        snprintf(tz.last_error, sizeof(tz.last_error), "bad URL");
+        net_get_describe(&done->get, why, sizeof(why));
+        snprintf(tz.last_error, sizeof(tz.last_error), "HTTP: %s", why);
         return false;
     }
-    http.setUserAgent(ESP_USER_AGENT_STRING);
-    status = http.GET();
-    if (status > 0)
+    if (done->body == NULL)
     {
-        body = http.getString();
-    }
-    http.end();
-    if (status <= 0)
-    {
-        snprintf(tz.last_error, sizeof(tz.last_error), "HTTP: %s",
-                 HTTPClient::errorToString(status).c_str());
+        snprintf(tz.last_error, sizeof(tz.last_error), "out of memory");
         return false;
     }
-    parsed = tz_schedule_parse_v1(body.c_str(), body.length(), result, message, sizeof(message));
-    if (status != 200 || parsed != TZ_PARSE_OK)
+    parsed = tz_schedule_parse_v1(done->body, done->body_length, result, message, sizeof(message));
+    if (done->get.status != 200 || parsed != TZ_PARSE_OK)
     {
-        snprintf(tz.last_error, sizeof(tz.last_error), "HTTP %d, %s%s%s", status,
+        snprintf(tz.last_error, sizeof(tz.last_error), "HTTP %d, %s%s%s", done->get.status,
                  tz_parse_name(parsed), message[0] != '\0' ? ": " : "", message);
         return false;
     }
     return true;
 }
+
 
 static void save(void)
 {
@@ -299,19 +344,51 @@ static void apply(const TzSchedule *result, Stream *output)
     }
 }
 
-static bool update(Stream *output, const Position *position)
-{
-    TzSchedule result;
-    bool ok = lookup(position, &result);
+static void print_schedule(Stream *output, const TzSchedule *schedule);
 
+
+// A lookup's result taken from the network task, applied (or, for a
+// check, printed).
+static void finish_lookup(void)
+{
+    NetResult done;
+    TzSchedule result;
+    Stream *output = console_stream();
+    bool ok;
+
+    if (!tz.pending || !net_task_take(tz.job, &done))
+    {
+        return;
+    }
+    tz.pending = false;
+    ok = parse_result(&done, &result);
+    net_task_release(&done);
+    if (tz.pending_check)
+    {
+        if (!ok)
+        {
+            output->printf("tz lookup check failed: %s\n", tz.last_error);
+            return;
+        }
+        print_schedule(output, &result);
+        output->printf("(not applied: use \"tz lookup\")\n");
+        return;
+    }
     tz.looked_up = true;
     tz.force = false;
     tz.last_ok = ok;
-    tz.used = *position;
+    tz.used = tz.pending_position;
     if (ok)
     {
+        bool changed = !tz_schedule_same(&result, &tz.schedule);
+
         tz.last_error[0] = '\0';
         apply(&result, output);
+        if (!changed && tz.pending_asked)
+        {
+            output->printf("Time zone: %s (%s), unchanged\n", result.zone,
+                           pic_report_tz_source_name(result.source));
+        }
     }
     else
     {
@@ -319,14 +396,20 @@ static bool update(Stream *output, const Position *position)
         output->printf("Time zone lookup failed: %s\n", tz.last_error);
     }
     schedule_next(ok);
-    return ok;
 }
+
 
 bool tzinfo_update(Stream *output)
 {
     Position position = current_position();
+    const char *why;
 
-    return update(output, &position);
+    if (!start_lookup(&position, false, true, &why))
+    {
+        output->printf("Time zone lookup: %s\n", why);
+        return false;
+    }
+    return true; // the result printed when it arrives (finish_lookup)
 }
 
 static void print_schedule(Stream *output, const TzSchedule *schedule)
@@ -377,17 +460,21 @@ static void print_schedule(Stream *output, const TzSchedule *schedule)
 bool tzinfo_check(Stream *output)
 {
     Position position = current_position();
-    TzSchedule result;
 
-    output->printf("GET %s\n", lookup_url(&position).c_str());
-    if (!lookup(&position, &result))
+    const char *why;
+
+    if (tz.pending)
     {
-        output->printf("Failed: %s\n", tz.last_error);
+        output->printf("tz lookup check: a lookup is running, try again shortly\n");
         return false;
     }
-    print_schedule(output, &result);
-    output->printf("(not applied: use \"tz lookup\")\n");
-    return true;
+    output->printf("GET %s\n", lookup_url(&position).c_str());
+    if (!start_lookup(&position, true, true, &why))
+    {
+        output->printf("tz lookup check: %s\n", why);
+        return false;
+    }
+    return true; // printed when it arrives (finish_lookup)
 }
 
 void tzinfo_set_enabled(bool enabled)
@@ -492,6 +579,7 @@ static void send_state(void)
 
 void tzinfo_service(bool network_up)
 {
+    finish_lookup(); // even disabled meanwhile: the task's result is ours to take
     if (!user_prefs.fields.rtzinfo.flags.enabled)
     {
         return;
@@ -500,11 +588,14 @@ void tzinfo_service(bool network_up)
     {
         tz.network_since_ms = 0;
     }
-    else if (lookup_due())
+    else if (!tz.pending && lookup_due())
     {
         Position position = current_position();
 
-        update(&Serial, &position);
+        const char *why;
+
+        // Busy (the updater's work): due still, so tried on a later pass.
+        (void)start_lookup(&position, false, false, &why);
     }
     send_state();
 }
@@ -640,6 +731,11 @@ void tzinfo_print(Stream *output, bool verbose)
         output->printf(", next in %ld s", (long)(due < 0 ? 0 : due));
     }
     output->printf("\n");
+    if (lookup_timing.have)
+    {
+        output->printf("Took:     ");
+        net_timing_print(output, &lookup_timing);
+    }
     if (tz.last_error[0] != '\0')
     {
         output->printf("Last error: %s\n", tz.last_error);

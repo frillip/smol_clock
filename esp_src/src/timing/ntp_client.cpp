@@ -9,7 +9,7 @@
 #include <lwip/udp.h>
 #include <string.h>
 
-#define TASK_STACK_BYTES 4096
+#define TASK_STACK_BYTES 6144 // and DNS lookups (lwip_getaddrinfo) since 2026-11-24
 #define TASK_PRIORITY    5
 #define ARRIVALS         4 // replies queued by the callback, a burst's worth
 
@@ -31,6 +31,12 @@ static NtpServerAddress server_address;
 static bool busy;
 static bool result_ready;
 static NtpPollResult result;
+// A lookup instead of a poll: the name, then its addresses.
+static bool resolving;
+static char lookup_host[128];
+static IPAddress looked_up[NET_ADDRESSES];
+static int looked_up_count;
+static bool lookup_ready;
 static NtpClientStats stats;
 
 static uint64_t random_cookie(void)
@@ -212,6 +218,23 @@ static void client_task(void *argument)
         NtpPollResult poll;
 
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (resolving)
+        {
+            IPAddress found[NET_ADDRESSES];
+            int count = net_resolve(lookup_host, found);
+
+            portENTER_CRITICAL(&lock);
+            for (int index = 0; index < count; index++)
+            {
+                looked_up[index] = found[index];
+            }
+            looked_up_count = count;
+            lookup_ready = true;
+            resolving = false;
+            busy = false; // with the result, never before it
+            portEXIT_CRITICAL(&lock);
+            continue;
+        }
         poll_server(&server_address, &poll);
         stats.polls++;
         if (poll.ok)
@@ -253,6 +276,48 @@ bool ntp_client_poll(const NtpServerAddress *address)
     portEXIT_CRITICAL(&lock);
     xTaskNotifyGive(task);
     return true;
+}
+
+
+bool ntp_client_resolve(const char *host)
+{
+    if (task == NULL || strlen(host) >= sizeof(lookup_host))
+    {
+        return false;
+    }
+    portENTER_CRITICAL(&lock);
+    if (busy)
+    {
+        portEXIT_CRITICAL(&lock);
+        return false;
+    }
+    busy = true;
+    resolving = true;
+    // Read by the task only after the notification, and only while busy.
+    strcpy(lookup_host, host);
+    portEXIT_CRITICAL(&lock);
+    xTaskNotifyGive(task);
+    return true;
+}
+
+
+bool ntp_client_take_addresses(IPAddress addresses[NET_ADDRESSES], int *count)
+{
+    bool ready;
+
+    portENTER_CRITICAL(&lock);
+    ready = lookup_ready;
+    if (ready)
+    {
+        for (int index = 0; index < looked_up_count; index++)
+        {
+            addresses[index] = looked_up[index];
+        }
+        *count = looked_up_count;
+        lookup_ready = false;
+    }
+    portEXIT_CRITICAL(&lock);
+    return ready;
 }
 
 

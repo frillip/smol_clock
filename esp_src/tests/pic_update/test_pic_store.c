@@ -32,6 +32,8 @@ static uint8_t flash[PIC_STORE_BYTES];
 static long corrupt_write_at = -1; // a byte offset whose write lands wrong
 static int fail_writes;            // the next writes that fail
 static long erases;
+static long reads;
+static long read_bytes;
 static long overwrites; // a write clearing what was not erased: still NOR, counted
 
 static bool read_flash(uint32_t offset, void *data, uint32_t length)
@@ -40,6 +42,8 @@ static bool read_flash(uint32_t offset, void *data, uint32_t length)
     {
         return false;
     }
+    reads++;
+    read_bytes += length;
     memcpy(data, flash + offset, length);
     return true;
 }
@@ -330,6 +334,76 @@ static void test_slots(void)
     memset(other, 0, sizeof(other));
     CHECK(!pic_store_find(PIC_FILE_APP, 0x000301, other, &got));
     CHECK(!pic_store_find(PIC_FILE_APP, 0x000302, digest, &got));
+    // Checked once, then known until written or erased: no flash read again.
+    {
+        long before = reads;
+
+        CHECK(pic_store_find(PIC_FILE_APP, 0x000301, digest, &got) && got.slot == 0);
+        CHECK(pic_store_get(PIC_FILE_APP, 0, &got) && got.header.version == 0x000301);
+        CHECK(!pic_store_get(PIC_FILE_APP, 1, &got));
+        CHECK(reads == before);
+        // A restart forgets: checked from the flash again, once.
+        pic_store_init(&nor);
+        CHECK(pic_store_find(PIC_FILE_APP, 0x000301, digest, &got) && got.slot == 0);
+        CHECK(reads > before);
+        before = reads;
+        CHECK(pic_store_find(PIC_FILE_APP, 0x000301, digest, &got) && reads == before);
+        // Erased: known empty at once.
+        CHECK(pic_store_erase(PIC_FILE_APP, 0) && !pic_store_get(PIC_FILE_APP, 0, &got));
+        CHECK(store(PIC_FILE_APP, 0, bytes, digest, &got) == PIC_STORE_OK);
+        before = reads;
+        CHECK(pic_store_find(PIC_FILE_APP, 0x000301, digest, &got) && reads == before);
+
+        // After a restart, checked a little at a time: no call reads more
+        // than its budget and a header; then nothing is read again.
+        {
+            long calls = 0;
+            bool over = false;
+
+            pic_store_init(&nor);
+            CHECK(!pic_store_settled());
+            while (!pic_store_settled() && calls < 10000)
+            {
+                long bytes_before = read_bytes;
+
+                pic_store_service(1024);
+                over = over || read_bytes - bytes_before > 1024 + PIC_FILE_HEADER_BYTES;
+                calls++;
+            }
+            CHECK(pic_store_settled() && !over && calls > 8);
+            before = reads;
+            CHECK(pic_store_find(PIC_FILE_APP, 0x000301, digest, &got) && got.slot == 0);
+            CHECK(!pic_store_find(PIC_FILE_APP, 0x000301, other, &got));
+            CHECK(!pic_store_get(PIC_FILE_APP, 1, &got) && !pic_store_get(PIC_FILE_SPL, 0, &got));
+            CHECK(reads == before);
+        }
+        // An image gone bad in the flash: found invalid by the same check.
+        flash[pic_store_slot_offset(PIC_FILE_APP, 0) + PIC_FILE_HEADER_BYTES + 100] ^= 0xFF;
+        pic_store_init(&nor);
+        for (int index = 0; index < 1000 && !pic_store_settled(); index++)
+        {
+            pic_store_service(4096);
+        }
+        CHECK(pic_store_settled() && !pic_store_get(PIC_FILE_APP, 0, &got));
+        // Erased while being checked: forgotten, then checked afresh.
+        CHECK(store(PIC_FILE_APP, 0, bytes, digest, &got) == PIC_STORE_OK);
+        pic_store_init(&nor);
+        pic_store_service(1024);
+        CHECK(pic_store_erase(PIC_FILE_APP, 0));
+        CHECK(store(PIC_FILE_APP, 0, bytes, digest, &got) == PIC_STORE_OK);
+        pic_store_init(&nor);
+        pic_store_service(1024);
+        pic_store_service(1024);
+        CHECK(pic_store_erase(PIC_FILE_APP, 0) && !pic_store_settled());
+        for (int index = 0; index < 1000 && !pic_store_settled(); index++)
+        {
+            pic_store_service(4096);
+        }
+        CHECK(pic_store_settled() && !pic_store_get(PIC_FILE_APP, 0, &got));
+        CHECK(store(PIC_FILE_APP, 0, bytes, digest, &got) == PIC_STORE_OK);
+        before = reads;
+        CHECK(pic_store_find(PIC_FILE_APP, 0x000301, digest, &got) && reads == before);
+    }
 
     // The invalid slot first; then the one the PIC is not running.
     CHECK(pic_store_choose(PIC_FILE_APP, 0x000301) == 1);
@@ -377,6 +451,25 @@ static void test_slots(void)
         CHECK(pic_store_begin(&writer, PIC_FILE_APP, 0, bytes) == PIC_STORE_OK);
         CHECK(pic_store_write(&writer, file, bytes) == PIC_STORE_OK);
         CHECK(!pic_store_get(PIC_FILE_APP, 0, &got));
+        // Only the header's sector erased at the start; the rest as the
+        // bytes reach it (in the network task, not loop()).
+        {
+            long before = erases;
+            uint32_t sectors = (bytes + PIC_STORE_SECTOR - 1U) / PIC_STORE_SECTOR;
+
+            CHECK(sectors > 1U);
+            CHECK(pic_store_begin(&writer, PIC_FILE_APP, 0, bytes) == PIC_STORE_OK);
+            CHECK(erases == before + 1);
+            CHECK(pic_store_write(&writer, file, PIC_STORE_SECTOR) == PIC_STORE_OK);
+            CHECK(erases == before + 1);
+            CHECK(pic_store_write(&writer, file + PIC_STORE_SECTOR, 1) == PIC_STORE_OK);
+            CHECK(erases == before + 2);
+            CHECK(pic_store_write(&writer, file + PIC_STORE_SECTOR + 1,
+                                  bytes - PIC_STORE_SECTOR - 1) == PIC_STORE_OK);
+            CHECK(erases == before + (long)sectors);
+            CHECK(writer.checked); // read back by the last write, where the writes are
+            CHECK(pic_store_finish(&writer, digest, &got) == PIC_STORE_OK);
+        }
     }
     corrupt_write_at = (long)pic_store_slot_offset(PIC_FILE_APP, 0) + 1000;
     CHECK(store(PIC_FILE_APP, 0, bytes, digest, &got) == PIC_STORE_IMAGE_CRC);

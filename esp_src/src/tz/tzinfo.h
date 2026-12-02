@@ -14,6 +14,9 @@
  *     position changes, and on request. A failure is retried after 5 min,
  *     doubling to 1 h; while no schedule is held at all, after 30 s,
  *     doubling to 5 min.
+ *   - How: in the network task (net_task.h), never in loop(): started when
+ *     due, taken on a later pass. With the task busy (the updater), a due
+ *     lookup waits for it.
  *
  * The latest schedule is kept in NVS and sent at start as source CACHE until
  * a lookup replaces it.
@@ -33,9 +36,11 @@
 void tzinfo_init(Stream *output);
 void tzinfo_service(bool network_up);
 
-// Look up now and apply the result (tz lookup, ESP_TZ_LOOKUP).
+// Start a lookup now, applied when its result arrives from the network
+// task (tz lookup, ESP_TZ_LOOKUP), and shown on every console then. False,
+// with the reason printed, if it cannot start.
 bool tzinfo_update(Stream *output);
-// Look up now and print the result without using it (tz lookup check).
+// Start a lookup now whose result is printed, not used (tz lookup check).
 bool tzinfo_check(Stream *output);
 void tzinfo_set_enabled(bool enabled);
 void tzinfo_set_server(const char *server);

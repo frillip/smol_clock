@@ -193,9 +193,51 @@ bool ntp_client_poll(const NtpServerAddress *address)
 }
 
 
+// Lookups, by the fake net_resolve above, as the real client task does:
+// done at once, or with lookup_hold set, held (a slow DNS server) until it
+// is cleared.
+static bool lookup_hold;
+static bool lookup_pending;
+static char lookup_host[64];
+static bool lookup_ready;
+static IPAddress looked_up[NET_ADDRESSES];
+static int looked_up_count;
+static unsigned lookups_run;
+
 bool ntp_client_busy(void)
 {
-    return false;
+    return lookup_pending;
+}
+
+
+bool ntp_client_resolve(const char *host)
+{
+    if (lookup_pending)
+        return false;
+    snprintf(lookup_host, sizeof lookup_host, "%s", host);
+    lookup_pending = true;
+    lookups_run++;
+    return true;
+}
+
+
+bool ntp_client_take_addresses(IPAddress addresses[NET_ADDRESSES], int *count)
+{
+    if (lookup_pending && !lookup_hold)
+    {
+        looked_up_count = net_resolve(lookup_host, looked_up);
+        lookup_pending = false;
+        lookup_ready = true;
+    }
+    if (!lookup_ready)
+        return false;
+    for (int index = 0; index < looked_up_count; index++)
+    {
+        addresses[index] = looked_up[index];
+    }
+    *count = looked_up_count;
+    lookup_ready = false;
+    return true;
 }
 
 
@@ -403,7 +445,7 @@ int main(void)
     run_s(2100);
     table = sources();
     CHECK(contains(table, "? 1 s1.example") && contains(table, "* 2 s2.example"));
-    CHECK(contains(console, "NTP: poll of s1.example failed (no reply )") &&
+    CHECK(contains(console, "NTP: poll of s1.example failed (no reply)") &&
           contains(console, "NTP: following s2.example (192.0.2.2)") &&
           contains(console, "NTP: servers DISAGREE, no majority"));
     // The clock follows s2 now, 200 us early, slewing gently.
@@ -1061,6 +1103,42 @@ int main(void)
         run_s(5);
         CHECK(contains(console, "server 2 is no longer taken for the same host as server 1: it has "
                                 "changed"));
+    }
+
+    printf("Lookups in the client task: polled once the addresses are in\n");
+    {
+        for (int n = 0; n < 10; n++)
+        {
+            fake[n] = (FakeServer){true, 0, 2000, 0, NULL, 0, 0};
+        }
+        user_prefs_ntp_dhcp = NTP_DHCP_DISABLED;
+        user_prefs_set_string(user_prefs.fields.ntp.server, "s5.example");
+        for (int n = 1; n < 4; n++)
+        {
+            user_prefs_set_string(user_prefs_ntp_server(n), "");
+        }
+        lookup_hold = true;
+        ntp_init();
+        run_s(30);
+        // A slow lookup holds back only this server's poll, not the loop.
+        CHECK(lookup_pending && fake[5].polls == 0);
+        lookup_hold = false;
+        run_s(5);
+        CHECK(!lookup_pending && fake[5].polls == 1 && contains(sources(), "192.0.2.5"));
+
+        printf("  A setting changed during the lookup: its addresses not taken\n");
+        lookup_hold = true;
+        ntp_service(false); // the network gone and back: looked up again
+        run_s(5);
+        CHECK(lookup_pending);
+        user_prefs_set_string(user_prefs.fields.ntp.server, "s6.example");
+        run_s(5);
+        lookup_hold = false;
+        uint32_t polls_5 = fake[5].polls;
+        run_s(300);
+        CHECK(fake[5].polls == polls_5 && fake[6].polls > 0);
+        CHECK(contains(sources(), "s6.example") && contains(sources(), "192.0.2.6") &&
+              !contains(sources(), "192.0.2.5"));
     }
 
     printf("%d checks, %d failures\n", checks, failures);

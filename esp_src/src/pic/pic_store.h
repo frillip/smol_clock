@@ -76,6 +76,9 @@ typedef struct
     uint8_t slot;
     uint32_t expected; // bytes announced
     uint32_t received;
+    uint32_t erased;   // bytes of the slot erased so far, whole sectors
+    bool checked;      // the image read back once all written (written_crc)
+    uint32_t written_crc;
     uint8_t header[PIC_FILE_HEADER_BYTES];
     Sha256 sha;
     PicStoreResult result;
@@ -85,6 +88,14 @@ typedef struct
 // old partition table): every call then fails with NO_PARTITION.
 void pic_store_init(const PicStoreFlash *flash);
 bool pic_store_present(void);
+// What the slots hold, checked a little at a time: at most budget bytes of
+// flash read a call (every pass of loop()), so the first look after a
+// restart, the whole file's CRC and SHA-256, never holds loop() for it.
+// Checked results are kept until the slot is written or erased here.
+void pic_store_service(uint32_t budget);
+// Every slot checked since the restart (or no picfw): a look at them now
+// reads no flash beyond a header.
+bool pic_store_settled(void);
 
 uint32_t pic_store_slot_offset(PicFileKind kind, uint8_t slot);
 uint32_t pic_store_slot_size(PicFileKind kind);
@@ -110,10 +121,12 @@ bool pic_store_erase(PicFileKind kind, uint8_t slot);
 // unknown.
 uint8_t pic_store_choose(PicFileKind kind, uint32_t running);
 
-// Writing a file as it arrives: begin erases what it needs of the slot,
-// write takes the bytes in order, finish checks the SHA-256, the header and
-// the image as written, then writes the header. Any failure leaves the slot
-// invalid.
+// Writing a file as it arrives: begin erases the slot's first sector (its
+// header's, so the slot is invalid from then on), write takes the bytes in
+// order and erases each further sector as they reach it (a download's
+// erases spread over its writes, in the network task, not all at once in
+// loop()), finish checks the SHA-256, the header and the image as written,
+// then writes the header. Any failure leaves the slot invalid.
 PicStoreResult pic_store_begin(PicStoreWriter *writer, PicFileKind kind, uint8_t slot,
                                uint32_t bytes);
 PicStoreResult pic_store_write(PicStoreWriter *writer, const void *data, uint32_t length);

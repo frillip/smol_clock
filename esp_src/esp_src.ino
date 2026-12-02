@@ -23,6 +23,7 @@
 #include "src/console/commands.h"
 #include "src/console/console.h"
 #include "src/net/net_status.h"
+#include "src/net/net_task.h"
 #include "src/net/telnet.h"
 #include "src/net/updater.h"
 #include "src/net/wifi_link.h"
@@ -64,6 +65,7 @@ void setup()
     wifi_link_init(&Serial);
     telnet_init(&Serial);
     ntp_init();
+    net_task_init(); // HTTPS off loop(): tzinfo's lookups (net_task.h)
     tzinfo_init(&Serial);
     Serial.print("> ");
 }

@@ -32,6 +32,26 @@ std::vector<std::string> fake_reachable;
 std::vector<std::string> fake_tried;
 std::string fake_sni;
 uint16_t fake_port;
+uint32_t fake_connect_fail_ms;
+std::string fake_request;
+std::string fake_response;
+size_t fake_piece;
+bool fake_server_closes = true;
+uint32_t fake_response_wait_ms;
+
+static bool collect(void *context, const uint8_t *data, size_t length)
+{
+    ((std::string *)context)->append((const char *)data, length);
+    return true;
+}
+
+
+static bool refuse(void *, const uint8_t *, size_t)
+{
+    return false;
+}
+uint32_t fake_connect_ok_ms;
+static uint32_t fake_lookup_ms; // each lookup's cost
 
 // The names: dual has both, four only IPv4, six only IPv6.
 static const struct
@@ -51,6 +71,7 @@ int lwip_getaddrinfo(const char *name, const char *service, const struct addrinf
 {
     (void)service;
     lookups++;
+    fake_millis += fake_lookup_ms;
     for (const auto &entry : names)
     {
         if (strcmp(entry.name, name) != 0)
@@ -189,6 +210,130 @@ int main(void)
     CHECK(strcmp(net_url_host("2001:db8::9").c_str(), "[2001:db8::9]") == 0);
     CHECK(strcmp(net_url_host("dual.example").c_str(), "dual.example") == 0);
     CHECK(strcmp(net_url_host("192.0.2.9").c_str(), "192.0.2.9") == 0);
+
+    printf("Timing: each part of a request\n");
+    {
+        NetworkClientSecure secure;
+        NetworkClient plain;
+        NetTiming timing;
+        Stream text;
+
+        fake_millis += 2 * NET_FAMILY_HOLD_MS; // nothing held
+        fake_reachable = {"192.0.2.1"};        // IPv6 times out
+        fake_lookup_ms = 12;
+        fake_connect_fail_ms = 8000;
+        fake_connect_ok_ms = 1412;
+        CHECK(net_http_connect(secure, plain, "https://dual.example/", "CA", 8000, &used,
+                               &timing));
+        CHECK(timing.have && timing.dns_ms == 24 && timing.tried == 2);
+        CHECK(!timing.connected[0] && timing.connect_ms[0] == 8000 &&
+              timing.address[0].toString() == "2001:db8::1");
+        CHECK(timing.connected[1] && timing.connect_ms[1] == 1412);
+        // The caller's parts.
+        timing.requested = true;
+        timing.request_ms = 312;
+        timing.read_body = true;
+        timing.body_ms = 4812;
+        timing.body_bytes = 2481;
+        fake_millis += 312 + 4812;
+        net_timing_end(&timing);
+        CHECK(timing.total_ms == 24 + 8000 + 1412 + 312 + 4812);
+        net_timing_print(&text, &timing);
+        printf("  %s", text.out.c_str());
+        CHECK(text.out == "DNS 24.00 ms, 2001:db8::1 failed after 8.000 s, 192.0.2.1 1.412 s, "
+                          "request 312.0 ms, body 4.812 s (2481 B), 14.56 s in all\n");
+
+        // A name that does not resolve: the lookup only.
+        text.out.clear();
+        CHECK(!net_http_connect(secure, plain, "https://none.example/", "CA", 8000, &used,
+                                &timing));
+        net_timing_end(&timing);
+        net_timing_print(&text, &timing);
+        printf("  %s", text.out.c_str());
+        CHECK(text.out == "DNS 24.00 ms, no address, 24.00 ms in all\n");
+        fake_lookup_ms = 0;
+        fake_connect_fail_ms = 0;
+        fake_connect_ok_ms = 0;
+    }
+
+    printf("GET without HTTPClient: the request at once, the response as it comes\n");
+    {
+        NetGet get;
+        NetTiming timing;
+        std::string body;
+        char why[48];
+        uint32_t started;
+
+        fake_millis += 2 * NET_FAMILY_HOLD_MS;
+        fake_reachable = {"192.0.2.1"};
+        fake_connect_fail_ms = 8000;
+        fake_connect_ok_ms = 1400;
+        fake_response = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        fake_piece = 3;
+        fake_response_wait_ms = 50;
+        fake_server_closes = true;
+        net_http_get("https://dual.example/tz?lat=1", "CA", 8000, 0, collect, &body, &get, &timing);
+        CHECK(get.result == NET_GET_OK && get.status == 200 && body == "hello" &&
+              get.body_bytes == 5);
+        CHECK(fake_request.rfind("GET /tz?lat=1 HTTP/1.1\r\nHost: dual.example\r\n", 0) == 0 &&
+              fake_request.find("Connection: close\r\n\r\n") != std::string::npos);
+        CHECK(get.have_address && get.address.toString() == "192.0.2.1" &&
+              fake_sni == "dual.example");
+        CHECK(timing.requested && timing.request_ms >= 50 &&
+              timing.read_body && timing.body_bytes == 5);
+        net_get_describe(&get, why, sizeof why);
+        CHECK(strcmp(why, "HTTP 200") == 0);
+
+        printf("  chunked, read whole\n");
+        body.clear();
+        fake_response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+        fake_piece = 0;
+        net_http_get("https://dual.example/", "CA", 8000, 0, collect, &body, &get, &timing);
+        CHECK(get.result == NET_GET_OK && body == "abc");
+
+        printf("  silent server: a timeout, after the headers and before\n");
+        body.clear();
+        fake_response = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+        fake_server_closes = false;
+        started = fake_millis;
+        net_http_get("https://dual.example/", "CA", 8000, 0, collect, &body, &get, &timing);
+        net_get_describe(&get, why, sizeof why);
+        CHECK(get.result == NET_GET_TIMEOUT && get.status == 200 && body == "abc" &&
+              strcmp(why, "timed out in the body") == 0);
+        // IPv6 failed just before, so IPv4 first: its connect, then 8 s of silence.
+        CHECK(fake_millis - started >= 1400 + 8000 && fake_millis - started < 1400 + 8100);
+        fake_response = "";
+        net_http_get("https://dual.example/", "CA", 8000, 0, collect, &body, &get, &timing);
+        net_get_describe(&get, why, sizeof why);
+        CHECK(get.result == NET_GET_TIMEOUT && strcmp(why, "no answer") == 0);
+
+        printf("  only a 200's body: a 404's never reaches the sink\n");
+        body.clear();
+        fake_response = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found";
+        net_http_get("https://dual.example/", "CA", 8000, 200, collect, &body, &get, &timing);
+        CHECK(get.result == NET_GET_OK && get.status == 404 && body.empty());
+        fake_response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        net_http_get("https://dual.example/", "CA", 8000, 200, collect, &body, &get, &timing);
+        CHECK(get.result == NET_GET_OK && get.status == 200 && body == "ok");
+
+        printf("  cut short, refused by the sink, no connection, a bad URL\n");
+        fake_server_closes = true;
+        fake_response = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+        net_http_get("https://dual.example/", "CA", 8000, 0, collect, &body, &get, &timing);
+        net_get_describe(&get, why, sizeof why);
+        CHECK(get.result == NET_GET_RESPONSE && strcmp(why, "malformed response") == 0);
+        fake_response = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+        net_http_get("https://dual.example/", "CA", 8000, 0, refuse, NULL, &get, &timing);
+        CHECK(get.result == NET_GET_SINK);
+        fake_reachable = {};
+        net_http_get("https://dual.example/", "CA", 8000, 0, collect, &body, &get, &timing);
+        CHECK(get.result == NET_GET_NO_CONNECTION && !get.have_address);
+        net_http_get("ftp://dual.example/", "CA", 8000, 0, collect, &body, &get, &timing);
+        CHECK(get.result == NET_GET_BAD_URL);
+        fake_connect_fail_ms = 0;
+        fake_connect_ok_ms = 0;
+        fake_response_wait_ms = 0;
+    }
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

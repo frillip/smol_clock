@@ -83,7 +83,7 @@ typedef struct
     uint8_t reach;       // a bit per poll, the latest lowest: 1 = good
     // The name's addresses, preferred family first, and the one in use: a
     // poll with no reply at all goes on to the next at once. Resolved once
-    // and kept (see resolve_if_needed), so a pool or anycast name keeps its
+    // and kept (see lookup_wanted), so a pool or anycast name keeps its
     // address, and its statistics, from poll to poll.
     IPAddress targets[NET_ADDRESSES];
     int target_count;
@@ -144,6 +144,10 @@ typedef struct
     NtpServer servers[NTP_SLOTS];
     int peer;    // the server the clock follows, -1 if none
     int polling; // the server with a poll in flight, -1 if none
+    // The server whose name the client task is looking up (-1 if none),
+    // and the name, to tell its result from a setting changed meanwhile.
+    int resolving;
+    char resolving_host[USER_PREFS_STORED_STRING_SIZE];
     int fed_by;  // the server whose samples the frequency window holds: -1 none
                  // yet, FED_BY_OTHER one since changed
     NtpSelection selection;
@@ -222,6 +226,7 @@ void ntp_init(void)
     ntp_client_init();
     ntp.peer = -1;
     ntp.polling = -1;
+    ntp.resolving = -1;
     ntp.fed_by = -1;
     for (int index = 0; index < NTP_SLOTS; index++)
     {
@@ -1205,8 +1210,8 @@ static void handle_poll(int index, const NtpPollResult *poll)
             select_server(-1);
             return;
         }
-        ntp_event("poll of %s failed (%s %s)\n", server->host, poll_failure(poll),
-                       poll->kiss);
+        ntp_event("poll of %s failed (%s%s%s)\n", server->host, poll_failure(poll),
+                  poll->kiss[0] != '\0' ? " " : "", poll->kiss);
         schedule_next(server, false);
         if (!reachable(index, now_us()))
         {
@@ -1449,7 +1454,7 @@ static void check_settings(void)
     }
     for (int index = 0; index < NTP_SLOTS; index++)
     {
-        if (index != ntp.polling &&
+        if (index != ntp.polling && index != ntp.resolving &&
             strcmp(ntp.servers[index].host, slot_host(index)) != 0)
         {
             reset_server(index);
@@ -1495,12 +1500,13 @@ static void take_result(bool network_up)
 
 
 /*
- * The server's addresses, resolved here in the loop task (ntp_client.h):
- * both families, the preferred first (net_connect.h). Resolved once and
- * kept, as chronyd keeps a source's address: a pool or anycast name gives
- * another address almost every time, and each new address restarts the
- * server's statistics, so a server resolved at every poll never had a line
- * (uk.pool.ntp.org restarted 22 times in 23 polls). Resolved again only:
+ * The server's addresses: both families, the preferred first
+ * (net_connect.h), looked up by the client task (ntp_client.h) so a slow
+ * DNS server never holds up the loop. Looked up once and kept, as chronyd
+ * keeps a source's address: a pool or anycast name gives another address
+ * almost every time, and each new address restarts the server's
+ * statistics, so a server looked up at every poll never had a line
+ * (uk.pool.ntp.org restarted 22 times in 23 polls). Looked up again only:
  *
  *   - with none yet, or after the network came back;
  *   - after NTP_RESOLVE_FAILURES polls in a row without a good sample (the
@@ -1508,19 +1514,14 @@ static void take_result(bool network_up)
  *   - once every NTP_REFRESH_S, a week (chronyd's refresh is two weeks), staying
  *     on the address in use if the name still gives it.
  *
- * If the name will not resolve but addresses are kept, they are polled.
- * False only with no address at all.
+ * True if a lookup is wanted before this poll. DHCP's server needs none:
+ * the latest lease's is read here.
  */
-static bool resolve_if_needed(int index)
+static bool lookup_wanted(int index)
 {
     NtpServer *server = &ntp.servers[index];
-    IPAddress fresh[NET_ADDRESSES];
-    IPAddress current;
     int64_t now = now_us();
     bool have = server->target_count > 0;
-    bool failing = server->failures >= NTP_RESOLVE_FAILURES;
-    bool stale = now - server->resolved_us >= (int64_t)NTP_REFRESH_S * 1000000;
-    int count;
 
     if (index == DHCP_SLOT)
     {
@@ -1528,11 +1529,7 @@ static bool resolve_if_needed(int index)
         // (a new lease may offer another; its statistics then restart).
         IPAddress offered;
 
-        if (!dhcp_ntp_server(&offered))
-        {
-            return have;
-        }
-        if (!have || !(server->targets[0] == offered))
+        if (dhcp_ntp_server(&offered) && (!have || !(server->targets[0] == offered)))
         {
             server->targets[0] = offered;
             server->target_count = 1;
@@ -1540,25 +1537,36 @@ static bool resolve_if_needed(int index)
             server->resolves++;
             server->resolved_us = now;
         }
-        return true;
+        return false;
     }
-    if (have && !server->resolve && !failing && !stale)
+    return !have || server->resolve || server->failures >= NTP_RESOLVE_FAILURES ||
+           now - server->resolved_us >= (int64_t)NTP_REFRESH_S * 1000000;
+}
+
+
+/*
+ * A lookup's addresses (count of them, 0 if the name did not resolve) taken
+ * on: if none, the kept addresses are polled, for now.
+ */
+static void apply_lookup(int index, const IPAddress *fresh, int count)
+{
+    NtpServer *server = &ntp.servers[index];
+    IPAddress current;
+    bool have = server->target_count > 0;
+    bool failing = server->failures >= NTP_RESOLVE_FAILURES;
+
+    server->resolve = false;
+    if (count == 0)
     {
-        return true;
+        server->dns_failures++;
+        return;
     }
     if (have)
     {
         current = server->targets[server->target];
     }
-    count = net_resolve(server->host, fresh);
-    server->resolve = false;
-    if (count == 0)
-    {
-        server->dns_failures++;
-        return have; // the kept addresses, for now
-    }
     server->resolves++;
-    server->resolved_us = now;
+    server->resolved_us = now_us();
     server->failures = failing ? 0 : server->failures;
     server->target_count = count;
     server->target = 0;
@@ -1570,7 +1578,6 @@ static bool resolve_if_needed(int index)
             server->target = i; // still given: stay on it
         }
     }
-    return true;
 }
 
 
@@ -1757,6 +1764,37 @@ void ntp_board_temperature(int32_t centic)
 }
 
 
+static void poll_now(int index);
+
+
+// A lookup finished: its addresses taken on, and the poll it was for
+// started (the client is free again).
+static void take_lookup(bool network_up)
+{
+    IPAddress fresh[NET_ADDRESSES];
+    int count = 0;
+    int index = ntp.resolving;
+
+    if (index < 0 || !ntp_client_take_addresses(fresh, &count))
+    {
+        return;
+    }
+    ntp.resolving = -1;
+    if (strcmp(ntp.resolving_host, slot_host(index)) != 0 ||
+        strcmp(ntp.servers[index].host, slot_host(index)) != 0)
+    {
+        return; // changed while it was looked up: check_settings resets it
+    }
+    apply_lookup(index, fresh, count);
+    if (!network_up)
+    {
+        ntp.servers[index].due = true; // polled once the network is back
+        return;
+    }
+    poll_now(index);
+}
+
+
 void ntp_service(bool network_up)
 {
     NtpServer *server;
@@ -1769,6 +1807,7 @@ void ntp_service(bool network_up)
     short_polls_now();
     check_settings();
     take_result(network_up);
+    take_lookup(network_up);
     service_pps();
 
     if (!network_up)
@@ -1793,7 +1832,7 @@ void ntp_service(bool network_up)
     {
         return;
     }
-    if (ntp.polling >= 0 || ntp_client_busy())
+    if (ntp.polling >= 0 || ntp.resolving >= 0 || ntp_client_busy())
     {
         return;
     }
@@ -1806,7 +1845,30 @@ void ntp_service(bool network_up)
     ntp.polled_on_link = true;
     server->due = false;
     server->resync = false;
-    if (!resolve_if_needed(index))
+    if (lookup_wanted(index))
+    {
+        if (ntp_client_resolve(server->host))
+        {
+            // Polled once its addresses are in (take_lookup).
+            ntp.resolving = index;
+            snprintf(ntp.resolving_host, sizeof(ntp.resolving_host), "%s", server->host);
+        }
+        else
+        {
+            server->due = true; // the client busy after all: the next pass
+        }
+        return;
+    }
+    poll_now(index);
+}
+
+
+// A server's poll, its addresses in hand (or none: a failed poll).
+static void poll_now(int index)
+{
+    NtpServer *server = &ntp.servers[index];
+
+    if (server->target_count == 0)
     {
         NtpPollResult failed;
 

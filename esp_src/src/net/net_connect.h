@@ -9,14 +9,15 @@
  * family's failure. NTP and HTTP(S) share what is learnt, so a broken
  * family costs one timeout an hour, not one per request.
  *
- * Names are resolved here, one family at a time (lwip_getaddrinfo), in the
- * loop task only: see ntp_client.h for why every DNS lookup stays there.
+ * Names are resolved here, one family at a time (lwip_getaddrinfo), by the
+ * loop task (HTTP) and the NTP client's task (ntp_client.h).
  */
 #ifndef NET_CONNECT_H
 #define NET_CONNECT_H
 
 #include <Arduino.h>
-#include <HTTPClient.h>
+
+#include "http_response.h"
 #include <NetworkClientSecure.h>
 #include <stdint.h>
 
@@ -36,13 +37,84 @@ bool net_ipv6_ready(void);
 // How a connection or poll to address went: a failure holds its family back.
 void net_note_result(const IPAddress &address, bool worked);
 
+/*
+ * How long a request's parts took, for finding where HTTPS stalls (tz -v,
+ * the update messages): the lookup, each address tried (the TCP connect,
+ * and for https the TLS handshake with it: the core does both in one
+ * call), the request to its status line and headers, and the body.
+ * net_http_connect fills the first parts; the caller the rest.
+ */
+typedef struct
+{
+    bool have;
+    uint32_t started_ms;
+    uint32_t dns_ms;
+    uint8_t tried; // addresses tried
+    IPAddress address[NET_ADDRESSES];
+    uint32_t connect_ms[NET_ADDRESSES];
+    bool connected[NET_ADDRESSES];
+    bool requested;      // the request was sent
+    uint32_t request_ms; // sent to the status line and headers read
+    bool read_body;
+    uint32_t body_ms;
+    uint32_t body_bytes;
+    uint32_t total_ms;
+} NetTiming;
+
+// timing's parts on one line: "DNS 12 ms, 2001:db8::1 failed after 8.000 s,
+// 192.0.2.1 1.412 s, request 312 ms, body 4.812 s (2481 B), 14.55 s in all".
+void net_timing_print(Stream *output, const NetTiming *timing);
+// The time since timing started, as its total.
+void net_timing_end(NetTiming *timing);
+
+/*
+ * A GET of url, whole, without HTTPClient (stage 2 of moving HTTPS off
+ * loop(), 2026-11-25): connected as net_http_connect does (each address in
+ * the preferred order, TLS verified against ca for the URL's host name),
+ * then the request (http_response.h) written at once, before anything is
+ * read: a TLS connection left idle after its handshake was dropped at the
+ * first availability check, so HTTPClient connected again by name, a
+ * second handshake every time (2026-11-24/25, IPv4 and IPv6 alike). The
+ * response is read as it arrives, the body to sink. timeout_ms is for the
+ * connection and for each wait for more of the response. Blocks for the
+ * whole request: run it in the network task (net_task.h).
+ */
+typedef enum
+{
+    NET_GET_OK,            // a whole response (any status: see status)
+    NET_GET_BAD_URL,
+    NET_GET_NO_CONNECTION, // no address, or none connected
+    NET_GET_SEND_FAILED,
+    NET_GET_TIMEOUT,       // nothing more for timeout_ms
+    NET_GET_RESPONSE,      // malformed, cut short, a line too long
+    NET_GET_SINK,          // the sink refused the body
+} NetGetResult;
+
+typedef struct
+{
+    NetGetResult result;
+    HttpResponseResult response; // with NET_GET_RESPONSE
+    int status;                  // the HTTP status, once read (else 0)
+    uint64_t body_bytes;
+    bool have_address;
+    IPAddress address; // connected to
+} NetGet;
+
+// only_status: not 0, a response with another status ends after its
+// headers, the sink never called (NET_GET_OK; status says which).
+void net_http_get(const char *url, const char *ca, uint32_t timeout_ms, int only_status,
+                  HttpSink sink, void *context, NetGet *get, NetTiming *timing);
+// Why a GET failed, or "HTTP <status>", in text.
+void net_get_describe(const NetGet *get, char *text, size_t size);
+
 // Connects for a GET of url (http:// or https://, a name, an IPv4 literal
 // or a bracketed IPv6 one, an optional port) by the first of its addresses
 // that answers: secure, verified against ca for the URL's host name, or
 // plain. Then http.begin() on the same client and url reuses the
 // connection. used: the address connected to. False if none answered.
 bool net_http_connect(NetworkClientSecure &secure, NetworkClient &plain, const char *url,
-                      const char *ca, uint32_t timeout_ms, IPAddress *used);
+                      const char *ca, uint32_t timeout_ms, IPAddress *used,
+                      NetTiming *timing = NULL);
 
 // host as it goes in a URL: an IPv6 literal in brackets, anything else as
 // it is.

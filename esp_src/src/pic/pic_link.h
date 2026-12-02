@@ -87,10 +87,6 @@ typedef void (*PicFrameHook)(const SmlFrame *frame);
 
 void pic_link_init(void);
 void pic_link_service(void);
-// pic_link_service() from inside long blocking work (a download): frames are
-// read and kept, so the receive buffer does not overflow, but a command from
-// the PIC is answered BUSY rather than carried out there.
-void pic_link_poll(void);
 void pic_link_set_command_handler(PicCommandHandler handler);
 void pic_link_set_frame_hook(PicFrameHook hook);
 

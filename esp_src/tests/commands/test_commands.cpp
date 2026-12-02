@@ -311,6 +311,14 @@ void ntp_print_tracking(Stream *output)
     output->printf("(ntp tracking)\n");
 }
 
+bool net_task_busy(void)
+{
+    return false;
+}
+uint32_t net_task_stack_free(void)
+{
+    return 4096;
+}
 bool tzinfo_update(Stream *)
 {
     called("tz-lookup");
@@ -1181,7 +1189,7 @@ static void test_alarm(void)
 }
 
 
-// Raw text and the link polled from blocking work.
+// Raw text, and a command from the PIC handled.
 static uint16_t handled;
 static uint16_t esp_command(uint16_t, uint32_t, uint16_t *, bool *)
 {
@@ -1195,7 +1203,7 @@ static void test_text_and_poll(void)
     SML_CMD_USER_PAYLOAD command;
     const SML_CMD_RESPONSE_PAYLOAD *response;
 
-    printf("Raw text and polling\n");
+    printf("Raw text, and commands from the PIC\n");
     pic_text.clear();
     // Split in the middle of a control sequence, as the UART may deliver it.
     link_uart->rx.insert(link_uart->rx.end(), raw, raw + 6);
@@ -1250,19 +1258,6 @@ static void test_text_and_poll(void)
     command.command = SML_USER_ESP_FIRST;
     command.token = 0x1234;
     collect();
-    {
-        uint8_t frame[SML_MAX_FRAME_BYTES];
-        uint16_t length = sml_frame_message(SML_CLASS_CMD, SML_CMD_USER, &command, frame);
-        link_uart->rx.insert(link_uart->rx.end(), frame, frame + length);
-    }
-    pic_link_poll();
-    collect();
-    response = sent.size() == 1 && sent[0].class_id == SML_CLASS_CMD &&
-                       sent[0].message_id == SML_CMD_RESPONSE
-                   ? (const SML_CMD_RESPONSE_PAYLOAD *)sent[0].payload
-                   : NULL;
-    CHECK(response != NULL && response->token == 0x1234 && response->status == SML_RESULT_NACK &&
-          response->detail == SML_ERROR_BUSY && handled == 0);
     from_pic(SML_CLASS_CMD, SML_CMD_USER, &command);
     collect();
     response = sent.size() == 1 ? (const SML_CMD_RESPONSE_PAYLOAD *)sent[0].payload : NULL;

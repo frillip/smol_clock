@@ -71,7 +71,6 @@ static uint32_t last_byte_ms;
 static uint32_t last_frame_ms;
 static uint32_t last_service_ms;
 static bool backlog; // this service found the loop had been held up
-static bool polling; // pic_link_poll(): commands from the PIC answered BUSY
 
 static Held *find_held(uint8_t class_id, uint8_t message_id, bool create)
 {
@@ -370,11 +369,6 @@ static void handle_command(const SML_CMD_USER_PAYLOAD *command)
     bool restart = false;
 
     stats.commands++;
-    if (polling)
-    {
-        respond(command->token, command->command, SML_RESULT_NACK, SML_ERROR_BUSY);
-        return;
-    }
     if (command->command >= SML_USER_ESP_FIRST && command_handler != NULL)
     {
         detail = SML_ERROR_NONE;
@@ -679,17 +673,6 @@ void pic_link_service(void)
         sml_stream_timeout(&stream);
     }
     expire_requests();
-}
-
-void pic_link_poll(void)
-{
-    if (polling)
-    {
-        return;
-    }
-    polling = true;
-    pic_link_service();
-    polling = false;
 }
 
 void pic_link_set_command_handler(PicCommandHandler handler)

@@ -1,7 +1,6 @@
 #include "updater.h"
 
 #include <ArduinoJson.h>
-#include <HTTPClient.h>
 #include <Update.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -16,6 +15,7 @@
 #include "../version.h"
 #include "manifest.h"
 #include "net_connect.h"
+#include "net_task.h"
 #include "root_ca.h"
 
 extern "C"
@@ -40,11 +40,9 @@ enum
 
 #define HTTP_TIMEOUT_MS       15000U
 #define DOWNLOAD_IDLE_MS      30000U
-#define DOWNLOAD_BUFFER_BYTES 1024U
 
 typedef bool (*Sink)(void *context, const uint8_t *data, size_t length);
 
-static Stream *progress_output;
 // The PIC's updates to follow an ESP update's restart ("update install", the
 // daily check): which of the PIC's files staged before it, in NVS, kept over
 // the restart into the new image (and a power cut), cleared as it is read.
@@ -121,11 +119,11 @@ static uint8_t resume_tries;
 static uint32_t resume_ms;
 static bool available;
 static bool pic_available;
-static bool running;
 static bool day_known;
 static uint32_t checked_day; // local day number of the last automatic check
 static char last_address[48]; // the server the latest request connected to
 static char last_failure[64]; // why it failed, if it did
+static NetTiming last_timing; // the latest request's parts, timed (net_connect.h)
 
 static String url(void)
 {
@@ -204,166 +202,176 @@ static void print_result(Stream *output, const char *what, int result)
         output->printf(", %s", last_address);
     }
     output->printf("\n");
+    if (last_timing.have)
+    {
+        output->printf("  took: ");
+        net_timing_print(output, &last_timing);
+    }
 }
 
-// ---- Requests --------------------------------------------------------------
+// ---- Requests, in the network task (net_task.h) --------------------------------
+//
+// Every request runs in the network task, so loop() (the console, SML, Telnet,
+// TIME-NTP) carries on through the handshakes and downloads: the manifest
+// as a body job, each file as a stream job whose bytes go straight to
+// picfw or the OTA slot from the task, their size and SHA-256 checked there
+// as they pass. The operation that asked (Op, below) takes each result on a
+// later pass and goes on.
 
-// A GET of url on a connection made with fallback (net_connect.h): the
-// status, or 0 if no connection.
-static int get(HTTPClient &http, NetworkClientSecure &secure, NetworkClient &plain, const char *url)
+// A download under way: what the manifest says of it, and what has come.
+// Touched only by the task while its job runs, by loop() only after.
+typedef struct
 {
-    IPAddress address;
-    int status;
-
-    http.setConnectTimeout(HTTP_TIMEOUT_MS);
-    http.setTimeout(HTTP_TIMEOUT_MS);
-    if (!net_http_connect(secure, plain, url, root_ca_pem, HTTP_TIMEOUT_MS, &address))
-    {
-        snprintf(last_failure, sizeof(last_failure), "no connection");
-        return 0;
-    }
-    snprintf(last_address, sizeof(last_address), "%s", address.toString().c_str());
-    if (!(strncmp(url, "https://", 8) == 0 ? http.begin(secure, url) : http.begin(plain, url)))
-    {
-        snprintf(last_failure, sizeof(last_failure), "bad URL");
-        return 0;
-    }
-    status = http.GET();
-    if (status < 0)
-    {
-        snprintf(last_failure, sizeof(last_failure), "%s",
-                 HTTPClient::errorToString(status).c_str());
-    }
-    return status;
-}
-
-
-/* The file a component names, to sink, as it arrives: its size checked
- * against the manifest's before anything is written, its SHA-256 after.
- * A sink's false stops it (RESULT_WRITE_ERROR). The caller discards what
- * the sink took on any result but RESULT_UPDATE_OK. */
-static int download(const ManifestComponent *component, Sink sink, void *context)
-{
-    NetworkClientSecure secure;
-    NetworkClient plain;
-    HTTPClient http;
-    NetworkClient *stream;
-    uint8_t buffer[DOWNLOAD_BUFFER_BYTES];
-    uint8_t digest[SHA256_BYTES];
     Sha256 sha;
-    uint32_t total = component->size;
-    uint32_t offset = 0;
-    uint32_t last_progress_ms;
-    int previous_percent = -1;
-    int status = get(http, secure, plain, component->url);
+    uint32_t total;  // the manifest's size
+    uint32_t offset; // written so far
+    bool too_long;   // more came than the manifest says
+    uint8_t expected[SHA256_BYTES];
+    Sink sink;
+    void *context;
+} Download;
 
-    if (status != HTTP_CODE_OK)
-    {
-        http.end();
-        return status > 0 ? status : RESULT_HTTP_FAILED;
-    }
-    if (http.getSize() != (int)total)
-    {
-        http.end();
-        return RESULT_SIZE;
-    }
-    stream = http.getStreamPtr();
-    if (stream == NULL)
-    {
-        http.end();
-        return RESULT_WRITE_ERROR;
-    }
-    sha256_start(&sha);
-    last_progress_ms = millis();
-    while (offset < total)
-    {
-        size_t waiting;
-        size_t wanted;
-        size_t got;
-        int percent;
+static Download download_state;
 
-        if (!http.connected() && stream->available() == 0)
+// An operation: a command's, the daily check's, or the PIC's updates' after
+// an ESP update's restart (Operations, below). One at a time.
+typedef enum
+{
+    OP_NONE,
+    OP_CHECK,  // "update check"
+    OP_PULL,   // "update install"
+    OP_AUTO,   // the daily check
+    OP_RESUME, // after an ESP update's restart, without the files staged
+    OP_ESP,    // "update esp", or the ESP's image after the PIC's updates
+    OP_PIC,    // "update pic"
+    OP_SPL,    // "update spl"
+} OpKind;
+
+typedef enum
+{
+    STEP_FETCH, // the manifest
+    STEP_STAGE, // the PIC's files no slot holds, into picfw
+    STEP_ESP,   // the ESP's image, into the other OTA slot
+} OpStep;
+
+#define STAGE_APP 0x01U
+#define STAGE_SPL 0x02U
+
+typedef struct
+{
+    OpKind kind;
+    OpStep step;
+    bool force;
+    bool waiting;          // its job started, the result awaited
+    uint32_t job;          // the job's id (net_task_start)
+    ManifestEntry entry;   // fetched
+    uint8_t stage;         // STAGE_*: still to be looked at
+    PicFileKind file_kind; // the file being staged
+    uint8_t slot;          // ... into this slot
+    bool restart;          // the ESP's: restart once installed
+    bool then_pic;         // ... and the PIC's updates follow
+    int percent;           // of the download, last said
+} Op;
+
+static Op op;
+
+static bool download_sink(void *context, const uint8_t *data, size_t length)
+{
+    Download *download = (Download *)context;
+
+    if (length > download->total - download->offset)
+    {
+        download->too_long = true;
+        return false;
+    }
+    sha256_update(&download->sha, data, length);
+    if (!download->sink(download->context, data, length))
+    {
+        return false;
+    }
+    download->offset += (uint32_t)length;
+    return true;
+}
+
+
+// A request's address and timing, kept for the result line (print_result).
+static void note_request(const NetResult *done)
+{
+    last_timing = done->timing;
+    if (done->get.have_address)
+    {
+        snprintf(last_address, sizeof(last_address), "%s",
+                 done->get.address.toString().c_str());
+    }
+    if (done->get.result != NET_GET_OK)
+    {
+        net_get_describe(&done->get, last_failure, sizeof(last_failure));
+    }
+}
+
+
+// A download job's result: RESULT_UPDATE_OK only for the whole file the
+// manifest names, else why not (an HTTP status above 0).
+static int download_result(const NetResult *done)
+{
+    uint8_t digest[SHA256_BYTES];
+    Download *download = &download_state;
+
+    note_request(done);
+    if (done->get.result == NET_GET_OK && done->get.status != 200)
+    {
+        return done->get.status > 0 ? done->get.status : RESULT_HTTP_FAILED;
+    }
+    if (done->get.result == NET_GET_SINK)
+    {
+        return download->too_long ? RESULT_SIZE : RESULT_WRITE_ERROR;
+    }
+    if (done->get.result != NET_GET_OK)
+    {
+        if (download->offset != 0)
         {
-            break;
-        }
-        // Drain the PIC link: a download holds up loop() for many seconds,
-        // longer than its receive buffer lasts.
-        pic_link_poll();
-        waiting = (size_t)stream->available();
-        if (waiting == 0)
-        {
-            if (millis() - last_progress_ms >= DOWNLOAD_IDLE_MS)
-            {
-                break;
-            }
-            delay(1);
-            continue;
-        }
-        wanted = waiting < sizeof(buffer) ? waiting : sizeof(buffer);
-        if (wanted > total - offset)
-        {
-            wanted = total - offset;
-        }
-        got = stream->readBytes(buffer, wanted);
-        if (got == 0)
-        {
-            break;
-        }
-        sha256_update(&sha, buffer, got);
-        if (!sink(context, buffer, got))
-        {
-            http.end();
+            snprintf(last_failure, sizeof(last_failure), "%lu of %lu bytes",
+                     (unsigned long)download->offset, (unsigned long)download->total);
             return RESULT_WRITE_ERROR;
         }
-        offset += (uint32_t)got;
-        last_progress_ms = millis();
-        percent = (int)(100ULL * offset / total);
-        if (progress_output != NULL && percent / 10 != previous_percent / 10)
-        {
-            progress_output->printf("Downloading: %lu of %lu bytes (%d%%)\n",
-                                    (unsigned long)offset, (unsigned long)total, percent);
-            previous_percent = percent;
-        }
+        return RESULT_HTTP_FAILED;
     }
-    http.end();
-    if (offset != total)
+    if (download->offset != download->total)
     {
-        snprintf(last_failure, sizeof(last_failure), "%lu of %lu bytes", (unsigned long)offset,
-                 (unsigned long)total);
-        return RESULT_WRITE_ERROR;
+        snprintf(last_failure, sizeof(last_failure), "%lu of %lu bytes",
+                 (unsigned long)download->offset, (unsigned long)download->total);
+        return RESULT_SIZE;
     }
-    sha256_finish(&sha, digest);
-    return memcmp(digest, component->sha256, SHA256_BYTES) == 0 ? RESULT_UPDATE_OK : RESULT_SHA256;
+    sha256_finish(&download->sha, digest);
+    return memcmp(digest, download->expected, SHA256_BYTES) == 0 ? RESULT_UPDATE_OK
+                                                                : RESULT_SHA256;
 }
 
 
-// The manifest's configuration for this clock.
-static int fetch(ManifestEntry *entry)
+// The manifest job's result: RESULT_UPDATE_OK with the configuration for
+// this clock in *entry.
+static int manifest_result(const NetResult *done, ManifestEntry *entry)
 {
-    NetworkClientSecure secure;
-    NetworkClient plain;
-    HTTPClient http;
     JsonDocument doc;
     DeserializationError error;
-    String manifest_url = url();
-    int status = get(http, secure, plain, manifest_url.c_str());
-    int length;
     ManifestResult result;
 
-    if (status != HTTP_CODE_OK)
+    note_request(done);
+    if (done->get.result != NET_GET_OK)
     {
-        http.end();
-        return status > 0 ? status : RESULT_HTTP_FAILED;
+        return RESULT_HTTP_FAILED;
     }
-    length = http.getSize();
-    if (length <= 0 || length > MANIFEST_MAX_BYTES)
+    if (done->get.status != 200)
     {
-        http.end();
-        snprintf(last_failure, sizeof(last_failure), "%d bytes", length);
+        return done->get.status;
+    }
+    if (done->body == NULL || done->body_length == 0)
+    {
+        snprintf(last_failure, sizeof(last_failure), "%s",
+                 done->body == NULL ? "out of memory" : "empty");
         return RESULT_JSON_PROBLEM;
     }
-    error = deserializeJson(doc, http.getStream());
-    http.end();
+    error = deserializeJson(doc, done->body, done->body_length);
     if (error)
     {
         snprintf(last_failure, sizeof(last_failure), "%s", error.c_str());
@@ -395,9 +403,8 @@ static bool esp_due(const ManifestEntry *entry, bool any_version)
 // The PIC's application as the PIC reports it: STAT-SYS from the running
 // application, or BOOT-STATUS from the SPL (0: none there). False if the
 // PIC has not been heard from.
-// The PIC as heard just before the manifest's request (note_pic): a TLS
-// request holds up loop() for seconds, by which time the PIC's latest
-// STAT-SYS is too old for pic_link_get().
+// The PIC as heard when an operation's install is decided (note_pic), and
+// again whenever a pass of the PIC's updates starts.
 static bool pic_heard;
 static uint32_t pic_version_heard; // 0: in its SPL without a valid application
 
@@ -517,35 +524,6 @@ static bool esp_sink(void *context, const uint8_t *data, size_t length)
 }
 
 
-// The ESP's image into the other OTA slot; restart if asked.
-static int install_esp(const ManifestEntry *entry, bool restart)
-{
-    int result;
-
-    if (!Update.begin(entry->esp.size))
-    {
-        return RESULT_OTA_FAILED;
-    }
-    result = download(&entry->esp, esp_sink, NULL);
-    if (result != RESULT_UPDATE_OK)
-    {
-        Update.abort();
-        return result;
-    }
-    if (!Update.end())
-    {
-        Update.abort();
-        return RESULT_OTA_FAILED;
-    }
-    if (restart)
-    {
-        delay(1000);
-        ESP.restart();
-    }
-    return RESULT_UPDATE_OK;
-}
-
-
 static bool pic_sink(void *context, const uint8_t *data, size_t length)
 {
     PicStoreWriter *writer = (PicStoreWriter *)context;
@@ -554,40 +532,14 @@ static bool pic_sink(void *context, const uint8_t *data, size_t length)
 }
 
 
-// A PIC file the manifest names (the application's, or the SPL's) downloaded
-// into a slot of its kind, checked. what prefixes what is printed. False,
-// said why, if it failed.
-static bool stage_file(const ManifestComponent *component, PicFileKind kind, uint8_t slot,
-                       PicStoredFile *file, const char *what, Stream *output)
+// A PIC file the manifest names, needed now (to install it) but not staged.
+// Downloads are made before any install is decided (the operation's STAGE
+// step, Op below); one still missing here is one whose download failed,
+// already reported. False, always.
+static bool not_staged(const ManifestComponent *component, const char *what, Stream *output)
 {
-    static PicStoreWriter writer; // big: not on the stack
-    PicStoreResult stored;
-    int result;
-
-    stored = pic_store_begin(&writer, kind, slot, component->size);
-    if (stored != PIC_STORE_OK)
-    {
-        output->printf("%s: staging: %s\n", what, pic_store_result_name(stored));
-        return false;
-    }
-    progress_output = output;
-    result = download(component, pic_sink, &writer);
-    progress_output = NULL;
-    if (result != RESULT_UPDATE_OK)
-    {
-        char text[48];
-
-        snprintf(text, sizeof(text), "%s: download", what);
-        print_result(output, text, result);
-        return false;
-    }
-    stored = pic_store_finish(&writer, component->sha256, file);
-    if (stored != PIC_STORE_OK)
-    {
-        output->printf("%s: staging: %s\n", what, pic_store_result_name(stored));
-        return false;
-    }
-    return true;
+    output->printf("%s: %s not staged (its download failed)\n", what, component->version);
+    return false;
 }
 
 
@@ -624,13 +576,8 @@ static bool stage_app(const ManifestEntry *entry, uint32_t running, PicStoredFil
     }
     else
     {
-        uint8_t slot = pic_store_choose(PIC_FILE_APP, running);
-
-        output->printf("PIC update: downloading %s into slot %u\n", entry->pic.version, slot);
-        if (!stage_file(&entry->pic, PIC_FILE_APP, slot, file, "PIC update", output))
-        {
-            return false;
-        }
+        (void)running;
+        return not_staged(&entry->pic, "PIC update", output);
     }
     if (file->header.version != offered)
     {
@@ -741,16 +688,9 @@ static bool install_spl(const ManifestEntry *entry, bool force, Stream *output)
     }
     else
     {
-        uint8_t slot;
-
-        (void)spl_running(&running, &trusted);
-        slot = pic_store_choose(PIC_FILE_SPL, running);
-        output->printf("SPL update: downloading %s into SPL slot %u\n", entry->pic_spl.version,
-                       slot);
-        if (!stage_file(&entry->pic_spl, PIC_FILE_SPL, slot, &file, "SPL update", output))
-        {
-            return false;
-        }
+        (void)running;
+        (void)trusted;
+        return not_staged(&entry->pic_spl, "SPL update", output);
     }
     if (file.header.version != offered)
     {
@@ -763,9 +703,6 @@ static bool install_spl(const ManifestEntry *entry, bool force, Stream *output)
     return pic_boot_update_spl(&file, force, output);
 }
 
-
-static void stage_offered(const ManifestEntry *entry, Stream *output);
-static void stage_offered_spl(const ManifestEntry *entry, Stream *output);
 
 // The PIC's files, staged: an SPL update, then the application chained
 // after it if it is newer than the one the PIC runs; else the application
@@ -842,7 +779,7 @@ static void pic_updates(const ManifestEntry *entry, Stream *output)
 
     if ((due == SPL_DUE || due == SPL_NOT_KNOWN) && pic_store_present())
     {
-        stage_offered_spl(entry, output);
+        // Staged by the operation's STAGE step if it could be.
         have_spl = pic_file_version(entry->pic_spl.version, &offered) &&
                    pic_store_find(PIC_FILE_SPL, offered, entry->pic_spl.sha256, &spl_file);
     }
@@ -852,7 +789,6 @@ static void pic_updates(const ManifestEntry *entry, Stream *output)
     }
     if (!have_spl && !have_app)
     {
-        stage_offered(entry, output);
         return;
     }
     pic_updates_from(have_spl ? &spl_file : NULL, have_app ? &app_file : NULL, output);
@@ -973,83 +909,13 @@ static void chain_service(void)
 
     chain_app(output);
     pass_service(output);
-    if (esp_after_pic && !app_after_spl && !pic_boot_updating() && !pass.active)
+    if (esp_after_pic && !app_after_spl && !pic_boot_updating() && !pass.active &&
+        op.kind == OP_NONE)
     {
         esp_after_pic = false;
         console_printf("Update: the PIC's updates have ended: the ESP's next\n");
         install_esp_reported(output, &chained_esp, true, false);
     }
-}
-
-
-// The manifest's PIC application into picfw, if no slot holds it: the file
-// for its install, fetched ahead, or, when it is the one the PIC runs, a copy
-// to reinstall without the network (update pic force offline, and pic_boot's
-// recovery of a PIC left without an application). The slot holding the
-// version the PIC runs is kept (pic_store_choose()).
-static void stage_offered(const ManifestEntry *entry, Stream *output)
-{
-    PicStoredFile file;
-    uint32_t offered = 0;
-    uint32_t running = pic_heard ? pic_version_heard : 0U;
-    uint8_t slot;
-
-    if (!pic_store_present() || pic_boot_updating() || !entry->pic.present ||
-        !pic_file_version(entry->pic.version, &offered) ||
-        pic_store_find(PIC_FILE_APP, offered, entry->pic.sha256, &file))
-    {
-        return;
-    }
-    slot = pic_store_choose(PIC_FILE_APP, running);
-    output->printf("PIC: staging %s%s into slot %u\n", entry->pic.version,
-                   offered == running ? ", the application it runs," : "", slot);
-    if (!stage_file(&entry->pic, PIC_FILE_APP, slot, &file, "PIC staging", output))
-    {
-        return;
-    }
-    if (file.header.version != offered)
-    {
-        (void)pic_store_erase(PIC_FILE_APP, slot);
-        output->printf("PIC staging: the file holds another version than the manifest says: "
-                       "slot %u emptied\n",
-                       slot);
-        return;
-    }
-    output->printf("PIC: %s staged in slot %u\n", entry->pic.version, slot);
-}
-
-
-// The manifest's SPL into picfw likewise, if no slot holds it.
-static void stage_offered_spl(const ManifestEntry *entry, Stream *output)
-{
-    PicStoredFile file;
-    uint32_t offered = 0;
-    uint32_t running = 0;
-    bool trusted;
-    uint8_t slot;
-
-    if (!pic_store_present() || pic_boot_updating() || !entry->pic_spl.present ||
-        !pic_file_version(entry->pic_spl.version, &offered) ||
-        pic_store_find(PIC_FILE_SPL, offered, entry->pic_spl.sha256, &file))
-    {
-        return;
-    }
-    (void)spl_running(&running, &trusted);
-    slot = pic_store_choose(PIC_FILE_SPL, running);
-    output->printf("PIC: staging SPL %s into SPL slot %u\n", entry->pic_spl.version, slot);
-    if (!stage_file(&entry->pic_spl, PIC_FILE_SPL, slot, &file, "SPL staging", output))
-    {
-        return;
-    }
-    if (file.header.version != offered)
-    {
-        (void)pic_store_erase(PIC_FILE_SPL, slot);
-        output->printf("SPL staging: the file holds another version than the manifest says: SPL "
-                       "slot %u emptied\n",
-                       slot);
-        return;
-    }
-    output->printf("PIC: SPL %s staged in SPL slot %u\n", entry->pic_spl.version, slot);
 }
 
 
@@ -1158,29 +1024,10 @@ static void print_offers(Stream *output, const ManifestEntry *entry)
 }
 
 
-// The manifest; its result printed. True with the entry.
-static bool start(Stream *output, ManifestEntry *entry)
-{
-    int result;
-
-    last_address[0] = '\0';
-    last_failure[0] = '\0';
-    note_pic();
-    running = true;
-    result = fetch(entry);
-    running = false;
-    if (result != RESULT_UPDATE_OK)
-    {
-        print_result(output, "Update server", result);
-        return false;
-    }
-    return true;
-}
-
-
-// What is offered, said, and the PIC's files staged: "update check", and
-// the first part of "update install" and the daily check.
-static void check_and_stage(const ManifestEntry *entry, Stream *output)
+// What is offered, said: "update check", and the first part of "update
+// install" and the daily check. (The PIC's files are staged by the
+// operation's STAGE step, after this.)
+static void note_offers(const ManifestEntry *entry, Stream *output)
 {
     uint32_t running_version;
 
@@ -1188,12 +1035,10 @@ static void check_and_stage(const ManifestEntry *entry, Stream *output)
     pic_available = pic_due(entry, false, &running_version) == PIC_DUE ||
                     spl_due(entry, false, &running_version) == SPL_DUE;
     print_offers(output, entry);
-    stage_offered(entry, output);
-    stage_offered_spl(entry, output);
 }
 
 
-// Everything due, after check_and_stage(). The PIC first while this ESP is
+// Everything due, once the PIC's files are staged (Op). The PIC first while this ESP is
 // talking to it (heard from, in its application or its SPL): the link is
 // proven, and this ESP can update the PIC whatever the new ESP turns out to
 // do. Then the ESP's, chained once the PIC's have ended (chain_service()),
@@ -1234,29 +1079,452 @@ static void install_due(const ManifestEntry *entry, Stream *output)
 }
 
 
-bool updater_check(Stream *output)
-{
-    ManifestEntry entry;
-    uint32_t running_version;
+// ---- Operations ------------------------------------------------------------------
+//
+// Each command, the daily check, and the PIC's updates after an ESP update's
+// restart is an operation (Op), run a step at a time from updater_poll()
+// while the network task makes its requests:
+//
+//   FETCH  the manifest;
+//   STAGE  the PIC's files it names that no slot holds, one at a time,
+//          straight into picfw ("update check" too, so a failed install is
+//          tried again without the network);
+//   then what was asked, decided as it always was, from the staged files;
+//   ESP    the ESP's image into the other OTA slot, if it is installed.
+//
+// One at a time: a command meanwhile is refused. Everything after the
+// command's own first lines goes to the console (console_stream()): the
+// stream the command came on (Telnet, an SML request) may be gone by then.
 
-    print_version(output);
-    if (!start(output, &entry))
+// After an ESP update's restart, without the files staged: the manifest
+// again once the network is up, every 30 s until it comes, RESUME_TRIES
+// times at most (resume_service()).
+#define RESUME_WAIT_MS 30000U
+#define RESUME_TRIES   5U
+
+static PicStoreWriter writer; // big: not on the stack
+
+static bool op_begin(OpKind kind, bool force, Stream *output)
+{
+    if (op.kind != OP_NONE)
     {
+        output->printf("Update: one is under way\n");
         return false;
     }
-    (void)running_version;
-    check_and_stage(&entry, output);
-    return available || pic_available;
+    op = Op();
+    op.kind = kind;
+    op.force = force;
+    op.step = STEP_FETCH;
+    return true;
+}
+
+
+static void op_end(void)
+{
+    op.kind = OP_NONE;
+    op.waiting = false;
+}
+
+
+static void download_prepare(const ManifestComponent *component, Sink sink, void *context)
+{
+    Download *download = &download_state;
+
+    memset(download, 0, sizeof(*download));
+    sha256_start(&download->sha);
+    download->total = component->size;
+    memcpy(download->expected, component->sha256, SHA256_BYTES);
+    download->sink = sink;
+    download->context = context;
+}
+
+
+static void op_fetched(const NetResult *done);
+static void op_staged(const NetResult *done);
+static void op_esp_done(const NetResult *done);
+
+static void op_finished(const NetResult *done)
+{
+    switch (op.step)
+    {
+    case STEP_FETCH: op_fetched(done); break;
+    case STEP_STAGE: op_staged(done); break;
+    case STEP_ESP: op_esp_done(done); break;
+    }
+}
+
+
+// The step's request handed to the network task: a body job for the
+// manifest (max_body), else a download through download_sink, its body only
+// with 200. One that cannot be started ends at once, as a request that
+// failed.
+static void op_job(const char *address, uint32_t timeout_ms, size_t max_body)
+{
+    NetJob job = NetJob();
+    int length = snprintf(job.url, sizeof(job.url), "%s", address);
+
+    last_address[0] = '\0';
+    last_failure[0] = '\0';
+    last_timing.have = false;
+    job.ca = root_ca_pem;
+    job.timeout_ms = timeout_ms;
+    job.max_body = max_body;
+    if (max_body == 0)
+    {
+        job.only_status = 200;
+        job.sink = download_sink;
+        job.context = &download_state;
+    }
+    op.percent = -1;
+    if (length > 0 && (size_t)length < sizeof(job.url) && net_task_start(&job, &op.job))
+    {
+        op.waiting = true;
+        return;
+    }
+    NetResult failed = NetResult();
+
+    failed.get.result = length > 0 && (size_t)length < sizeof(job.url) ? NET_GET_NO_CONNECTION
+                                                                       : NET_GET_BAD_URL;
+    op_finished(&failed);
+}
+
+
+// The next of the PIC's files to stage, its download started. None left: on
+// to what was asked (op_decide()).
+static void op_decide(void);
+
+static void op_stage_next(void)
+{
+    Stream *output = console_stream();
+
+    while (op.stage != 0U)
+    {
+        bool spl = (op.stage & STAGE_APP) == 0U; // the application's first
+        const ManifestComponent *component = spl ? &op.entry.pic_spl : &op.entry.pic;
+        PicFileKind kind = spl ? PIC_FILE_SPL : PIC_FILE_APP;
+        PicStoredFile file;
+        PicStoreResult stored;
+        uint32_t offered = 0;
+        uint32_t running = pic_heard ? pic_version_heard : 0U;
+        bool trusted;
+
+        op.stage &= (uint8_t)~(spl ? STAGE_SPL : STAGE_APP);
+        if (!pic_store_present() || pic_boot_updating() || !component->present ||
+            !pic_file_version(component->version, &offered) ||
+            pic_store_find(kind, offered, component->sha256, &file))
+        {
+            continue;
+        }
+        if (spl)
+        {
+            running = 0;
+            (void)spl_running(&running, &trusted);
+        }
+        op.file_kind = kind;
+        op.slot = pic_store_choose(kind, running);
+        stored = pic_store_begin(&writer, kind, op.slot, component->size);
+        if (stored != PIC_STORE_OK)
+        {
+            output->printf("%s: staging: %s\n", spl ? "SPL" : "PIC", pic_store_result_name(stored));
+            continue;
+        }
+        if (spl)
+        {
+            output->printf("PIC: downloading SPL %s into SPL slot %u\n", component->version,
+                           op.slot);
+        }
+        else
+        {
+            output->printf("PIC: downloading %s%s into slot %u\n", component->version,
+                           offered == running ? ", the application it runs," : "", op.slot);
+        }
+        download_prepare(component, pic_sink, &writer);
+        op_job(component->url, DOWNLOAD_IDLE_MS, 0);
+        return;
+    }
+    op_decide();
+}
+
+
+// The ESP's image: the OTA slot made ready, then its download.
+static void op_esp_finish(int result);
+
+static void op_esp_start(void)
+{
+    if (!Update.begin(op.entry.esp.size))
+    {
+        op_esp_finish(RESULT_OTA_FAILED);
+        return;
+    }
+    download_prepare(&op.entry.esp, esp_sink, NULL);
+    op_job(op.entry.esp.url, DOWNLOAD_IDLE_MS, 0);
+}
+
+
+// The step's request started, once the network task is free (tzinfo's may
+// be running: the next pass, then).
+static void op_step(void)
+{
+    if (net_task_busy())
+    {
+        return;
+    }
+    switch (op.step)
+    {
+    case STEP_FETCH: op_job(url().c_str(), HTTP_TIMEOUT_MS, MANIFEST_MAX_BYTES); break;
+    case STEP_STAGE: op_stage_next(); break;
+    case STEP_ESP: op_esp_start(); break;
+    }
+}
+
+
+// A download's progress, every 10%; none for a small file (an SPL's 8 KB
+// arrives in a few TLS records, each its own uneven step).
+#define PROGRESS_MIN_BYTES 65536U
+
+static void op_progress(void)
+{
+    uint32_t total = download_state.total;
+    uint32_t got = net_task_progress();
+    int percent;
+
+    if (total < PROGRESS_MIN_BYTES)
+    {
+        return;
+    }
+    if (got > total)
+    {
+        got = total;
+    }
+    percent = (int)(100ULL * got / total);
+    if (percent / 10 != op.percent / 10)
+    {
+        console_printf("Downloading: %lu of %lu bytes (%d%%)\n", (unsigned long)got,
+                       (unsigned long)total, percent);
+        op.percent = percent;
+    }
+}
+
+
+static void op_service(void)
+{
+    NetResult done;
+
+    if (op.kind == OP_NONE)
+    {
+        return;
+    }
+    // Everything after the manifest's request looks at the slots: once
+    // they are checked (pic_store_service()), a few ms after a restart.
+    if (!op.waiting)
+    {
+        if (op.step == STEP_FETCH || pic_store_settled())
+        {
+            op_step();
+        }
+        return;
+    }
+    if (op.step != STEP_FETCH)
+    {
+        op_progress();
+    }
+    if (!pic_store_settled() || !net_task_take(op.job, &done))
+    {
+        return;
+    }
+    op.waiting = false;
+    op_finished(&done);
+    net_task_release(&done);
+}
+
+
+// No manifest: a staged file for "update pic" and "update spl", and the
+// count of tries after an ESP update's restart.
+static void op_fetch_failed(void)
+{
+    Stream *output = console_stream();
+    OpKind kind = op.kind;
+
+    op_end();
+    switch (kind)
+    {
+    case OP_PIC: install_offline(output, op.force); break;
+    case OP_SPL: install_spl_offline(output, op.force); break;
+    case OP_RESUME:
+        if (resume_tries >= RESUME_TRIES)
+        {
+            resuming = false;
+            console_printf("Update: the PIC's updates given up: \"update install\" to try again\n");
+        }
+        break;
+    default: break;
+    }
+}
+
+
+// The ESP's image asked for alone ("update esp").
+static void op_esp_asked(void)
+{
+    Stream *output = console_stream();
+
+    op_end();
+    if (!op.entry.esp.present)
+    {
+        output->printf("ESP: nothing offered\n");
+        return;
+    }
+    if (!esp_due(&op.entry, op.force))
+    {
+        output->printf("ESP: %s offered, up to date (force to install it anyway)\n",
+                       op.entry.esp.version);
+        return;
+    }
+    install_esp_reported(output, &op.entry, op.force, false);
+}
+
+
+// The manifest: what is offered said, and which of the PIC's files to stage.
+static void op_fetched(const NetResult *done)
+{
+    Stream *output = console_stream();
+    int result = manifest_result(done, &op.entry);
+    uint32_t running_version;
+
+    if (result != RESULT_UPDATE_OK)
+    {
+        print_result(output, "Update server", result);
+        op_fetch_failed();
+        return;
+    }
+    note_pic();
+    switch (op.kind)
+    {
+    case OP_ESP: op_esp_asked(); return;
+    case OP_RESUME:
+        resuming = false;
+        note_offers(&op.entry, output);
+        op.stage = STAGE_APP | STAGE_SPL;
+        break;
+    case OP_PIC:
+        switch (pic_due(&op.entry, op.force, &running_version))
+        {
+        case PIC_DUE:
+        case PIC_CURRENT: op.stage = STAGE_APP; break;
+        default: break;
+        }
+        break;
+    case OP_SPL:
+        switch (spl_due(&op.entry, op.force, &running_version))
+        {
+        case SPL_DUE:
+        case SPL_NOT_KNOWN:
+        case SPL_CURRENT: op.stage = STAGE_SPL; break;
+        default: break;
+        }
+        break;
+    default:
+        note_offers(&op.entry, output);
+        op.stage = STAGE_APP | STAGE_SPL;
+        break;
+    }
+    op.step = STEP_STAGE;
+}
+
+
+// A file staged: kept if it is the version the manifest says.
+static void op_staged(const NetResult *done)
+{
+    Stream *output = console_stream();
+    bool spl = op.file_kind == PIC_FILE_SPL;
+    const ManifestComponent *component = spl ? &op.entry.pic_spl : &op.entry.pic;
+    const char *what = spl ? "SPL" : "PIC";
+    int result = download_result(done);
+    PicStoredFile file;
+    PicStoreResult stored;
+    uint32_t offered = 0;
+
+    if (result != RESULT_UPDATE_OK)
+    {
+        char text[32];
+
+        snprintf(text, sizeof(text), "%s: download", what);
+        print_result(output, text, result);
+        return;
+    }
+    stored = pic_store_finish(&writer, component->sha256, &file);
+    if (stored != PIC_STORE_OK)
+    {
+        output->printf("%s: staging: %s\n", what, pic_store_result_name(stored));
+        return;
+    }
+    (void)pic_file_version(component->version, &offered);
+    if (file.header.version != offered)
+    {
+        (void)pic_store_erase(op.file_kind, op.slot);
+        output->printf("%s: the file holds another version than the manifest says: %sslot %u "
+                       "emptied\n",
+                       what, spl ? "SPL " : "", op.slot);
+        return;
+    }
+    if (spl)
+    {
+        output->printf("PIC: SPL %s staged in SPL slot %u\n", component->version, op.slot);
+    }
+    else
+    {
+        output->printf("PIC: %s staged in slot %u\n", component->version, op.slot);
+    }
+}
+
+
+// The files staged: what was asked, decided from them as before.
+static void op_decide(void)
+{
+    Stream *output = console_stream();
+    OpKind kind = op.kind;
+    uint32_t running_version;
+
+    op_end(); // op.entry kept: the ESP's install may start from it
+    note_pic();
+    switch (kind)
+    {
+    case OP_PULL:
+    case OP_AUTO: install_due(&op.entry, output); break;
+    case OP_RESUME:
+        if (pic_wanted(&op.entry))
+        {
+            pic_updates(&op.entry, output);
+        }
+        break;
+    case OP_PIC:
+        switch (pic_due(&op.entry, op.force, &running_version))
+        {
+        case PIC_DUE: (void)install_pic(&op.entry, running_version, op.force, output); break;
+        case PIC_NOT_OFFERED: output->printf("PIC: nothing offered\n"); break;
+        case PIC_NOT_HEARD: output->printf("PIC: not heard from: its version is not known\n"); break;
+        case PIC_CURRENT: output->printf("PIC: up to date (force to install it again)\n"); break;
+        }
+        break;
+    case OP_SPL:
+        switch (spl_due(&op.entry, op.force, &running_version))
+        {
+        case SPL_DUE:
+        case SPL_NOT_KNOWN: (void)install_spl(&op.entry, op.force, output); break;
+        case SPL_NOT_OFFERED: output->printf("SPL: nothing offered\n"); break;
+        case SPL_CURRENT: output->printf("SPL: up to date (force to install it again)\n"); break;
+        }
+        break;
+    default: break; // "update check": the offers said, the files staged
+    }
 }
 
 
 // restart: at once once installed. then_pic: the PIC's updates follow the
-// restart (updater_poll()).
+// restart (updater_poll()). Started as an operation of its own (none runs:
+// install_due() and chain_service() come after one has ended).
 static void install_esp_reported(Stream *output, const ManifestEntry *entry, bool restart,
                                  bool then_pic)
 {
-    int result;
-
     output->printf("ESP: installing %s%s\n", entry->esp.version,
                    !restart  ? ""
                    : then_pic ? ", then restarting; the PIC's updates follow"
@@ -1282,123 +1550,102 @@ static void install_esp_reported(Stream *output, const ManifestEntry *entry, boo
         }
         resume_save(&record);
     }
-    running = true;
-    progress_output = output;
-    result = install_esp(entry, restart);
-    progress_output = NULL;
-    running = false;
-    if (restart && then_pic)
+    if (entry != &op.entry)
     {
-        resume_clear(); // not restarted: nothing to resume
+        op.entry = *entry;
+    }
+    op.kind = OP_ESP;
+    op.step = STEP_ESP;
+    op.waiting = false;
+    op.restart = restart;
+    op.then_pic = then_pic;
+}
+
+
+static void op_esp_done(const NetResult *done)
+{
+    int result = download_result(done);
+
+    if (result == RESULT_UPDATE_OK && !Update.end())
+    {
+        result = RESULT_OTA_FAILED;
+    }
+    if (result != RESULT_UPDATE_OK)
+    {
+        Update.abort();
+    }
+    op_esp_finish(result);
+}
+
+
+static void op_esp_finish(int result)
+{
+    Stream *output = console_stream();
+
+    op_end();
+    if (op.restart && op.then_pic && result != RESULT_UPDATE_OK)
+    {
+        resume_clear(); // not restarting: nothing to resume
     }
     print_result(output, "ESP update", result);
-    if (result == RESULT_UPDATE_OK)
+    if (result != RESULT_UPDATE_OK)
     {
-        available = false;
-        output->printf("Use \"esp reset\" to finish the update\n");
+        return;
     }
+    available = false;
+    if (op.restart)
+    {
+        output->printf("ESP: restarting\n");
+        delay(1000);
+        ESP.restart();
+    }
+    output->printf("Use \"esp reset\" to finish the update\n");
+}
+
+
+bool updater_check(Stream *output)
+{
+    print_version(output);
+    return op_begin(OP_CHECK, false, output);
 }
 
 
 void updater_pull(Stream *output)
 {
-    ManifestEntry entry;
-
     print_version(output);
     if (pic_boot_updating() || app_after_spl || resuming || esp_after_pic || pass.active)
     {
         output->printf("Update: the PIC's updates are under way\n");
         return;
     }
-    if (!start(output, &entry))
-    {
-        return;
-    }
-    check_and_stage(&entry, output);
-    install_due(&entry, output);
+    (void)op_begin(OP_PULL, false, output);
 }
 
 
 void updater_esp(Stream *output, bool force)
 {
-    ManifestEntry entry;
-
     print_version(output);
-    if (!start(output, &entry))
-    {
-        return;
-    }
-    if (!entry.esp.present)
-    {
-        output->printf("ESP: nothing offered\n");
-        return;
-    }
-    if (!esp_due(&entry, force))
-    {
-        output->printf("ESP: %s offered, up to date (force to install it anyway)\n",
-                       entry.esp.version);
-        return;
-    }
-    install_esp_reported(output, &entry, force, false);
+    (void)op_begin(OP_ESP, force, output);
 }
 
 
 void updater_spl(Stream *output, bool force)
 {
-    ManifestEntry entry;
-    uint32_t running_version;
-
-    if (!start(output, &entry))
-    {
-        install_spl_offline(output, force);
-        return;
-    }
-    switch (spl_due(&entry, force, &running_version))
-    {
-    case SPL_DUE:
-    case SPL_NOT_KNOWN: (void)install_spl(&entry, force, output); break;
-    case SPL_NOT_OFFERED: output->printf("SPL: nothing offered\n"); break;
-    case SPL_CURRENT:
-        output->printf("SPL: up to date (force to install it again)\n");
-        stage_offered_spl(&entry, output);
-        break;
-    }
+    (void)op_begin(OP_SPL, force, output);
 }
 
 
 void updater_pic(Stream *output, bool force)
 {
-    ManifestEntry entry;
-    uint32_t running_version;
-
-    if (!start(output, &entry))
-    {
-        install_offline(output, force);
-        return;
-    }
-    switch (pic_due(&entry, force, &running_version))
-    {
-    case PIC_DUE: (void)install_pic(&entry, running_version, force, output); break;
-    case PIC_NOT_OFFERED: output->printf("PIC: nothing offered\n"); break;
-    case PIC_NOT_HEARD: output->printf("PIC: not heard from: its version is not known\n"); break;
-    case PIC_CURRENT:
-        output->printf("PIC: up to date (force to install it again)\n");
-        stage_offered(&entry, output);
-        break;
-    }
+    (void)op_begin(OP_PIC, force, output);
 }
 
 
 // After an ESP update's restart: the PIC's updates from the files staged
 // before it, once the PIC's application answers. Without them (not staged,
-// or gone since), the manifest again once the network is up, every 30 s
-// until it comes, RESUME_TRIES times at most.
-#define RESUME_WAIT_MS 30000U
-#define RESUME_TRIES   5U
-
+// or gone since), the manifest again (OP_RESUME).
 static void resume_service(bool network_up)
 {
-    ManifestEntry entry;
     PicStoredFile spl_file;
     PicStoredFile app_file;
     bool have_spl;
@@ -1415,7 +1662,8 @@ static void resume_service(bool network_up)
             console_printf("Update: the PIC's updates follow, once the PIC answers\n");
         }
     }
-    if (!resuming || pic_boot_updating() || pic_link_in_spl() ||
+    if (!resuming || op.kind != OP_NONE || !pic_store_settled() || pic_boot_updating() ||
+        pic_link_in_spl() ||
         !pic_link_get(SML_CLASS_STAT, SML_STAT_SYS, NULL, PIC_LINK_STATE_TIMEOUT_MS))
     {
         return;
@@ -1440,26 +1688,18 @@ static void resume_service(bool network_up)
     resume_ms = millis();
     resume_tries++;
     console_printf("Update: continuing with the PIC, from the update server\n");
-    if (!start(output, &entry))
-    {
-        if (resume_tries >= RESUME_TRIES)
-        {
-            resuming = false;
-            console_printf("Update: the PIC's updates given up: \"update install\" to try again\n");
-        }
-        return;
-    }
-    resuming = false;
-    check_and_stage(&entry, output);
-    if (pic_wanted(&entry))
-    {
-        pic_updates(&entry, output);
-    }
+    (void)op_begin(OP_RESUME, false, output);
 }
 
 
+// Flash read a pass while the slots are checked after a restart: about 8 ms
+// of CRC and SHA-256 (the whole application's took 0.6 s at once).
+#define CHECK_BYTES_PER_PASS 4096U
+
 void updater_poll(bool network_up)
 {
+    pic_store_service(CHECK_BYTES_PER_PASS);
+    op_service();
     resume_service(network_up);
     chain_service();
 }
@@ -1469,8 +1709,6 @@ void updater_service(bool have_local, uint32_t local_seconds)
 {
     uint32_t day = local_seconds / 86400;
     uint32_t hour = local_seconds / 3600 % 24;
-    ManifestEntry entry;
-    Stream *output = console_stream();
 
     if (!have_local)
     {
@@ -1482,20 +1720,16 @@ void updater_service(bool have_local, uint32_t local_seconds)
         day_known = true;
         checked_day = hour == user_prefs.fields.updater.flags.auto_time ? day : day - 1;
     }
+    // One under way: tried again next minute, still in the hour.
     if (!user_prefs.fields.updater.flags.auto_enabled || checked_day == day ||
         hour != user_prefs.fields.updater.flags.auto_time || pic_boot_updating() || app_after_spl ||
-        resuming || esp_after_pic || pass.active)
+        resuming || esp_after_pic || pass.active || op.kind != OP_NONE)
     {
         return;
     }
     checked_day = day;
     console_printf("Automatic update check\n");
-    if (!start(output, &entry))
-    {
-        return;
-    }
-    check_and_stage(&entry, output);
-    install_due(&entry, output);
+    (void)op_begin(OP_AUTO, false, console_stream());
 }
 
 
@@ -1513,6 +1747,6 @@ bool updater_pic_is_available(void)
 
 bool updater_is_running(void)
 {
-    return running || pic_boot_updating() || app_after_spl || resuming || esp_after_pic ||
-           pass.active;
+    return op.kind != OP_NONE || pic_boot_updating() || app_after_spl || resuming ||
+           esp_after_pic || pass.active;
 }

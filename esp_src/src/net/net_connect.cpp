@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "../util/time_text.h"
+#include "../version.h"
 
 enum
 {
@@ -21,6 +22,9 @@ typedef struct
 } Family;
 
 static Family families[FAMILIES];
+// Lookups run in the NTP client's task as well as the loop's (both read and
+// clear the holds; the loop notes results): a few words, under a spinlock.
+static portMUX_TYPE families_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static int family_of(const IPAddress &address)
 {
@@ -43,12 +47,14 @@ static bool held(int family)
 // IPv6 first, unless it failed lately and IPv4 has not failed since.
 static bool prefer_ipv6(void)
 {
-    if (!held(FAMILY_IPV6))
-    {
-        return true;
-    }
-    return held(FAMILY_IPV4) &&
-           (int32_t)(families[FAMILY_IPV4].failed_ms - families[FAMILY_IPV6].failed_ms) > 0;
+    bool prefer;
+
+    portENTER_CRITICAL(&families_lock);
+    prefer = !held(FAMILY_IPV6) ||
+             (held(FAMILY_IPV4) &&
+              (int32_t)(families[FAMILY_IPV4].failed_ms - families[FAMILY_IPV6].failed_ms) > 0);
+    portEXIT_CRITICAL(&families_lock);
+    return prefer;
 }
 
 
@@ -138,15 +144,20 @@ bool net_ipv6_ready(void)
 void net_note_result(const IPAddress &address, bool worked)
 {
     Family *state = &families[family_of(address)];
+    uint32_t now = millis();
 
+    portENTER_CRITICAL(&families_lock);
     if (worked)
     {
         state->failed = false;
-        return;
     }
-    state->failed = true;
-    state->failed_ms = millis();
-    state->failures++;
+    else
+    {
+        state->failed = true;
+        state->failed_ms = now;
+        state->failures++;
+    }
+    portEXIT_CRITICAL(&families_lock);
 }
 
 
@@ -217,28 +228,37 @@ static bool parse_url(const char *url, char *host, size_t size, uint16_t *port, 
 
 
 bool net_http_connect(NetworkClientSecure &secure, NetworkClient &plain, const char *url,
-                      const char *ca, uint32_t timeout_ms, IPAddress *used)
+                      const char *ca, uint32_t timeout_ms, IPAddress *used, NetTiming *timing)
 {
     IPAddress addresses[NET_ADDRESSES];
+    NetTiming unused;
     char host[128];
     uint16_t port;
     bool tls;
     int count;
     int index;
+    uint32_t mark;
 
+    if (timing == NULL)
+    {
+        timing = &unused;
+    }
+    *timing = NetTiming(); // not memset: IPAddress has a vtable
+    timing->have = true;
+    timing->started_ms = millis();
     if (!parse_url(url, host, sizeof(host), &port, &tls))
     {
         return false;
     }
     count = net_resolve(host, addresses);
+    timing->dns_ms = millis() - timing->started_ms;
     for (index = 0; index < count; index++)
     {
         bool connected;
 
+        mark = millis();
         if (tls)
         {
-            // Should HTTPClient connect again itself (it reconnects by name
-            // if it finds the connection closed), that is verified too.
             secure.setCACert(ca);
             secure.setConnectionTimeout(timeout_ms);
             // The host name for SNI and the certificate, whichever address.
@@ -248,6 +268,10 @@ bool net_http_connect(NetworkClientSecure &secure, NetworkClient &plain, const c
         {
             connected = plain.connect(addresses[index], port, (int32_t)timeout_ms) == 1;
         }
+        timing->address[index] = addresses[index];
+        timing->connect_ms[index] = millis() - mark;
+        timing->connected[index] = connected;
+        timing->tried = (uint8_t)(index + 1);
         // Only the connection counts against a family: a server that then
         // refuses the request would refuse it on either.
         net_note_result(addresses[index], connected);
@@ -258,6 +282,55 @@ bool net_http_connect(NetworkClientSecure &secure, NetworkClient &plain, const c
         }
     }
     return false;
+}
+
+
+static void print_ms(Stream *output, uint32_t ms)
+{
+    char text[TIME_NS_TEXT];
+
+    time_format_ns(text, (int64_t)ms * 1000000, false);
+    output->print(text);
+}
+
+
+void net_timing_end(NetTiming *timing)
+{
+    timing->total_ms = millis() - timing->started_ms;
+}
+
+
+void net_timing_print(Stream *output, const NetTiming *timing)
+{
+    output->printf("DNS ");
+    print_ms(output, timing->dns_ms);
+    for (int index = 0; index < timing->tried; index++)
+    {
+        output->printf(", %s ", timing->address[index].toString().c_str());
+        if (!timing->connected[index])
+        {
+            output->printf("failed after ");
+        }
+        print_ms(output, timing->connect_ms[index]);
+    }
+    if (timing->tried == 0)
+    {
+        output->printf(", no address");
+    }
+    if (timing->requested)
+    {
+        output->printf(", request ");
+        print_ms(output, timing->request_ms);
+    }
+    if (timing->read_body)
+    {
+        output->printf(", body ");
+        print_ms(output, timing->body_ms);
+        output->printf(" (%lu B)", (unsigned long)timing->body_bytes);
+    }
+    output->printf(", ");
+    print_ms(output, timing->total_ms);
+    output->printf(" in all\n");
 }
 
 
@@ -278,20 +351,165 @@ void net_connect_print(Stream *output)
     static const char *const names[FAMILIES] = {"IPv6", "IPv4"};
     int family;
 
+    Family copy[FAMILIES];
+    bool is_held[FAMILIES];
+
     output->printf("Prefer: %s first", prefer_ipv6() ? "IPv6" : "IPv4");
+    portENTER_CRITICAL(&families_lock);
     for (family = 0; family < FAMILIES; family++)
     {
-        if (held(family))
+        is_held[family] = held(family);
+        copy[family] = families[family];
+    }
+    portEXIT_CRITICAL(&families_lock);
+    for (family = 0; family < FAMILIES; family++)
+    {
+        if (is_held[family])
         {
             output->printf("; %s failed ", names[family]);
-            time_print_duration(output, (millis() - families[family].failed_ms) / 1000U);
+            time_print_duration(output, (millis() - copy[family].failed_ms) / 1000U);
             output->printf(" ago");
         }
-        if (families[family].failures != 0)
+        if (copy[family].failures != 0)
         {
             output->printf("; %s %lu failures", names[family],
-                           (unsigned long)families[family].failures);
+                           (unsigned long)copy[family].failures);
         }
     }
     output->printf("\n");
+}
+
+
+void net_http_get(const char *url, const char *ca, uint32_t timeout_ms, int only_status,
+                  HttpSink sink, void *context, NetGet *get, NetTiming *timing)
+{
+    NetworkClientSecure secure;
+    NetworkClient plain;
+    NetworkClient *client;
+    HttpResponse response;
+    IPAddress address;
+    char request[512];
+    uint8_t buffer[512];
+    uint32_t mark;
+    uint32_t last;
+    HttpResponseResult state = HTTP_RESPONSE_MORE;
+
+    *get = NetGet();
+    get->result = NET_GET_BAD_URL;
+    if (!http_request_build(url, ESP_USER_AGENT_STRING, request, sizeof(request)))
+    {
+        if (timing != NULL)
+        {
+            *timing = NetTiming();
+        }
+        return;
+    }
+    secure.setCACert(ca);
+    if (!net_http_connect(secure, plain, url, ca, timeout_ms, &address, timing))
+    {
+        get->result = NET_GET_NO_CONNECTION;
+        return;
+    }
+    get->have_address = true;
+    get->address = address;
+    client = strncmp(url, "https://", 8) == 0 ? (NetworkClient *)&secure : &plain;
+    mark = millis();
+    size_t length = strlen(request);
+    if (client->write((const uint8_t *)request, length) != length)
+    {
+        client->stop();
+        get->result = NET_GET_SEND_FAILED;
+        return;
+    }
+    if (timing != NULL)
+    {
+        timing->requested = true;
+    }
+    http_response_start(&response, sink, context);
+    response.only_status = only_status;
+    last = millis();
+    for (;;)
+    {
+        int available = client->available();
+
+        if (available > 0)
+        {
+            int got = client->read(buffer, available < (int)sizeof(buffer) ? (size_t)available
+                                                                           : sizeof(buffer));
+            if (got > 0)
+            {
+                bool had_headers = response.headers_done;
+                size_t used;
+
+                state = http_response_feed(&response, buffer, (size_t)got, &used);
+                last = millis();
+                if (!had_headers && response.headers_done && timing != NULL)
+                {
+                    timing->request_ms = last - mark;
+                    mark = last;
+                }
+                if (state != HTTP_RESPONSE_MORE)
+                {
+                    break;
+                }
+                continue;
+            }
+        }
+        if (!client->connected())
+        {
+            state = http_response_closed(&response);
+            break;
+        }
+        if (millis() - last > timeout_ms)
+        {
+            break; // state still MORE: a timeout
+        }
+        delay(2);
+    }
+    client->stop();
+    get->status = response.status > 0 ? response.status : 0;
+    get->body_bytes = response.body_bytes;
+    if (timing != NULL)
+    {
+        if (response.headers_done)
+        {
+            timing->read_body = true;
+            timing->body_ms = millis() - mark;
+            timing->body_bytes = (uint32_t)response.body_bytes;
+        }
+        else
+        {
+            timing->request_ms = millis() - mark;
+        }
+    }
+    switch (state)
+    {
+        case HTTP_RESPONSE_DONE: get->result = NET_GET_OK; break;
+        case HTTP_RESPONSE_MORE: get->result = NET_GET_TIMEOUT; break;
+        case HTTP_RESPONSE_SINK: get->result = NET_GET_SINK; break;
+        default:
+            get->result = NET_GET_RESPONSE;
+            get->response = state;
+            break;
+    }
+}
+
+
+void net_get_describe(const NetGet *get, char *text, size_t size)
+{
+    switch (get->result)
+    {
+        case NET_GET_OK: snprintf(text, size, "HTTP %d", get->status); break;
+        case NET_GET_BAD_URL: snprintf(text, size, "bad URL"); break;
+        case NET_GET_NO_CONNECTION: snprintf(text, size, "no connection"); break;
+        case NET_GET_SEND_FAILED: snprintf(text, size, "request not sent"); break;
+        case NET_GET_TIMEOUT:
+            snprintf(text, size, get->status != 0 ? "timed out in the body" : "no answer");
+            break;
+        case NET_GET_RESPONSE:
+            snprintf(text, size, "%s", http_response_name(get->response));
+            break;
+        case NET_GET_SINK: snprintf(text, size, "write failed"); break;
+        default: snprintf(text, size, "?"); break;
+    }
 }

@@ -2,7 +2,11 @@
  * Updates pulled from https://<updater.server><updater.path>: the update
  * manifest, format 2 (manifest.h), then the files its configuration for this
  * clock names: the ESP's image, the PIC's application and the PIC's SPL.
- * Every request connects with IPv6/IPv4 fallback (net_connect.h).
+ * Every request connects with IPv6/IPv4 fallback (net_connect.h) and runs
+ * in the network task (net_task.h), so loop() carries on meanwhile: each
+ * command starts an operation that updater_poll() moves on a step at a time
+ * (the manifest, the PIC's files staged, then the installs), reporting on
+ * the console. One at a time: another command meanwhile is refused.
  *
  * Newer only, unless forced. The PIC first, while this ESP is talking to it:
  * the link is proven, so this ESP can update the PIC whatever a new ESP turns
@@ -42,12 +46,14 @@ void updater_set_config(const char *config);
 
 // Once a minute; local_seconds is local civil time, valid if have_local.
 void updater_service(bool have_local, uint32_t local_seconds);
-// Every pass of the main loop: the PIC's application after its SPL, the ESP's
-// after the PIC's, and the PIC's after an ESP update's restart.
+// Every pass of the main loop: the operation under way, the PIC's application
+// after its SPL, the ESP's after the PIC's, and the PIC's after an ESP
+// update's restart.
 void updater_poll(bool network_up);
 
-// Reports to output. check: what is offered, for the ESP and the PIC (and
-// stages the PIC's files if no slot holds them). pull: everything due: the
+// Start an operation, its first lines to output, the rest to the console
+// (check: true if started). check: what is offered, for the ESP and the PIC
+// (and stages the PIC's files if no slot holds them). pull: everything due: the
 // PIC's SPL, then its application, then the ESP's (restarting at once).
 // esp: the ESP's image if newer (restart later); force: whatever its version,
 // and restart. pic: the PIC's application if newer; force: whatever its

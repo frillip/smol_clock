@@ -20,6 +20,7 @@
 #include "../tz/leap.h"
 #include "../tz/tzinfo.h"
 #include "../util/loop_timing.h"
+#include "../net/net_task_status.h"
 #include "../util/parse.h"
 #include "../util/time_text.h"
 #include "../version.h"
@@ -1727,6 +1728,8 @@ static void print_loop_timing(Stream *output, bool verbose)
         }
     }
     output->printf("\n");
+    output->printf("  network task: %s, stack %lu B free at least\n",
+                   net_task_busy() ? "BUSY" : "idle", (unsigned long)net_task_stack_free());
 }
 
 static void bare_esp(Stream *output, bool verbose)
@@ -2319,6 +2322,8 @@ uint16_t commands_from_pic(uint16_t command, uint32_t argument, uint16_t *detail
             tzinfo_set_enabled(argument != 0);
             return SML_RESULT_ACK;
         case SML_USER_ESP_TZ_LOOKUP:
+            // ACK: started (the network task does it; the result follows as
+            // TZ-STATE). NACK STATE: could not start.
             if (tzinfo_update(output))
             {
                 return SML_RESULT_ACK;

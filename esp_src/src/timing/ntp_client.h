@@ -4,18 +4,15 @@
  * never blocks the main loop. The exchange with the shortest round trip is
  * the poll's sample (the least queueing, so the least asymmetry).
  *
- * The server's name is resolved by the caller, in the loop task, not here.
- * The Arduino core's Network.hostByName() (used by HTTPClient) calls lwIP's
- * dns_clear_cache() without the TCPIP core lock the first time after the
- * addresses change (so at least once after every start). dns_clear_cache()
- * aborts any query still pending, removing its UDP pcb, and lwIP asserts
- * in udp_remove(). A lookup pending in this task when the loop starts its
- * first HTTPS request crashed the ESP. With every DNS lookup in the loop
- * task, none is ever pending when that happens.
- *
- * The server may be IPv4 or IPv6: ntp.cpp resolves both (net_connect.h),
- * polls the preferred family's address, and the other's if that one never
- * answers.
+ * The server's name is looked up here too, as a job of its own
+ * (ntp_client_resolve), so a slow or unanswered DNS query never holds up
+ * the main loop either: both families, the preferred first (net_connect.h);
+ * ntp.cpp polls the preferred family's address, and the other's if that
+ * one never answers. (Until esp32 core 3.3.13, Network.hostByName(), used
+ * by HTTPClient in the loop task, called lwIP's dns_clear_cache() without
+ * the TCPIP core lock, aborting a query pending here: lwIP asserted, the
+ * ESP restarted. Every lookup was in the loop task to avoid it. Fixed by
+ * arduino-esp32 #13092, which takes the lock.)
  *
  * T1 and T4 are esp_timer microseconds, as close to the wire as lwIP lets
  * them be (2026-11-11, was around sendto and recvfrom): T1 once udp_sendto
@@ -29,6 +26,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "../net/net_connect.h"
 #include "esp_clock.h"
 #include "ntp_packet.h"
 
@@ -75,6 +73,12 @@ void ntp_client_init(void);
 // one is running.
 bool ntp_client_poll(const NtpServerAddress *address);
 bool ntp_client_busy(void);
+// Starts a lookup of host's addresses (net_resolve) unless a poll or lookup
+// is running. False if one is (or host is too long).
+bool ntp_client_resolve(const char *host);
+// A finished lookup's addresses, once, the preferred first; count 0 if the
+// name did not resolve.
+bool ntp_client_take_addresses(IPAddress addresses[NET_ADDRESSES], int *count);
 // The result of a finished poll, once.
 bool ntp_client_take(NtpPollResult *result);
 const NtpClientStats *ntp_client_stats(void);

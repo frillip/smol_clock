@@ -68,6 +68,7 @@ class String
 
 extern uint32_t fake_millis;
 static inline uint32_t millis(void) { return fake_millis; }
+static inline void delay(uint32_t ms) { fake_millis += ms; }
 
 enum IPType { IPv4, IPv6 };
 
@@ -113,5 +114,11 @@ class IPAddress
     String toString() const { return String(text); }
     bool operator==(const IPAddress &other) const { return kind == other.kind && text == other.text; }
 };
+
+// FreeRTOS's spinlock: one thread here.
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(lock) ((void)(lock))
+#define portEXIT_CRITICAL(lock)  ((void)(lock))
 
 #endif
