@@ -37,6 +37,7 @@
 #include "src/tz/leap.h"
 #include "src/tz/tzinfo.h"
 #include "src/util/loop_timing.h"
+#include "src/util/watchdog.h"
 #include "src/version.h"
 
 #define LED_PULSE_MS 100U
@@ -52,6 +53,7 @@ static uint32_t last_minute_ms;
 
 void setup()
 {
+    watchdog_note_reset(); // before the reset is reported
     Serial.begin(BOARD_CONSOLE_BAUD);
     Serial.printf("\nSmol Clock ESP %s (reset: %s)\n", ESP_VERSION, commands_reset_reason());
     pinMode(BOARD_STATUS_LED_PIN, OUTPUT);
@@ -65,8 +67,9 @@ void setup()
     wifi_link_init(&Serial);
     telnet_init(&Serial);
     ntp_init();
-    net_task_init(); // HTTPS off loop(): tzinfo's lookups (net_task.h)
+    net_task_init(); // HTTPS off loop(): tzinfo's and the updater's (net_task.h)
     tzinfo_init(&Serial);
+    watchdog_start();
     Serial.print("> ");
 }
 
@@ -106,9 +109,11 @@ static void service_ntp_report(void)
 
 
 // Each service timed as it returns: the longest pass and its cause in esp -v.
+// Entered first, so a watchdog restart can say which never returned.
 #define TIMED(name, call)                                    \
     do                                                       \
     {                                                        \
+        loop_timing_enter(name);                             \
         call;                                                \
         loop_timing_note(name, esp_timer_get_time());        \
     } while (0)
@@ -132,6 +137,7 @@ void loop()
     TIMED("net_status", net_status_service());
     TIMED("updater_poll", updater_poll(network_up));
 
+    loop_timing_enter("serial");
     if (console_read_line(&serial_line, &Serial, true))
     {
         commands_execute(&Serial, serial_line.text);
@@ -141,6 +147,7 @@ void loop()
     loop_timing_note("serial", esp_timer_get_time());
     TIMED("telnet", telnet_service());
 
+    loop_timing_enter("led");
     if (led_on_ms != 0)
     {
         uint32_t lit_ms = millis() - led_on_ms;
@@ -171,5 +178,6 @@ void loop()
         last_minute_ms = millis();
         TIMED("updater", updater_service(have_local, local));
     }
+    loop_timing_enter("loop");
     loop_timing_end(esp_timer_get_time(), esp_time_utc_now(&utc), utc);
 }

@@ -46,9 +46,10 @@ int64_t esp_timer_get_time(void)
 {
     return (int64_t)fake_millis * 1000;
 }
+static esp_reset_reason_t reset_reason = ESP_RST_POWERON;
 esp_reset_reason_t esp_reset_reason(void)
 {
-    return ESP_RST_POWERON;
+    return reset_reason;
 }
 
 // ---- Stand-ins for the ESP's modules, recording what they were asked ---------------
@@ -318,6 +319,15 @@ bool net_task_busy(void)
 uint32_t net_task_stack_free(void)
 {
     return 4096;
+}
+static const char *watchdog_text = "task watchdog";
+const char *watchdog_reset_text(void)
+{
+    return watchdog_text;
+}
+bool watchdog_running(void)
+{
+    return true;
 }
 bool tzinfo_update(Stream *)
 {
@@ -1036,6 +1046,48 @@ static void test_esp(void)
     out = run("esp -v");
     CHECK(contains(out, "  longest: pic_link 1.000 ms, tzinfo 2.300 s (1 over 1 s), loop 1.000 ms, "
                         "telnet 500.0 ms \"update check\"\n"));
+    CHECK(contains(out, "  watchdog: 10 s on loop() and core 0's idle task\n"));
+
+    printf("The watchdog's record of what loop() was doing\n");
+    {
+        LoopBreadcrumb crumb;
+        char service[LOOP_TIMING_SERVICE_NAME];
+        char detail[LOOP_TIMING_DETAIL];
+
+        memset(&crumb, 0xA5, sizeof(crumb)); // as RTC memory after a power cut
+        CHECK(!loop_timing_breadcrumb_read(&crumb, service, detail));
+        loop_timing_keep(&crumb);
+        CHECK(!loop_timing_breadcrumb_read(&crumb, service, detail)); // cleared: nothing yet
+        loop_timing_start(0);
+        loop_timing_enter("pic_link");
+        CHECK(loop_timing_breadcrumb_read(&crumb, service, detail) &&
+              strcmp(service, "pic_link") == 0 && detail[0] == '\0');
+        loop_timing_note("pic_link", 10);
+        loop_timing_enter("telnet");
+        loop_timing_detail("update erase all and a much longer line than fits");
+        CHECK(loop_timing_breadcrumb_read(&crumb, service, detail) &&
+              strcmp(service, "telnet") == 0 &&
+              strncmp(detail, "update erase all", 16) == 0 &&
+              strlen(detail) == LOOP_TIMING_DETAIL - 1);
+        // The next service clears the detail.
+        loop_timing_note("telnet", 20);
+        loop_timing_enter("a_service_with_a_long_name");
+        CHECK(loop_timing_breadcrumb_read(&crumb, service, detail) &&
+              strcmp(service, "a_service_with_") == 0 && detail[0] == '\0');
+        // A record changed outside it (half written) reads as none.
+        crumb.service[0] = 'X';
+        CHECK(!loop_timing_breadcrumb_read(&crumb, service, detail));
+        loop_timing_keep(NULL);
+        loop_timing_enter("led"); // kept nowhere: no effect
+        CHECK(!loop_timing_breadcrumb_read(&crumb, service, detail));
+        loop_timing_end(30, false, 0);
+        // The reset reason says where loop() was.
+        watchdog_text = "task watchdog (in telnet: update erase all)";
+        reset_reason = ESP_RST_TASK_WDT;
+        out = run("esp");
+        CHECK(contains(out, "last reset: task watchdog (in telnet: update erase all)"));
+        reset_reason = ESP_RST_POWERON;
+    }
     run("esp save");
     CHECK(prefs_saves == 2 && sent.empty());
     run("defaults");
@@ -1118,6 +1170,8 @@ static void test_grammar(void)
     CHECK(contains(out, "  tz ") && contains(out, "  esp ") && contains(out, "Times:"));
     out = run("help tz");
     CHECK(contains(out, "tz offset auto|+/-hh:mm") && contains(out, "tz lookup [check]"));
+    // Marked as needing a login: bare, it applies.
+    CHECK(contains(out, "* tz lookup [check]"));
     out = run("help debug");
     CHECK(contains(out, "names: timing gnss"));
     out = run("help nothing");
@@ -1379,6 +1433,11 @@ static void test_telnet_login(void)
     out = run_telnet("ntp gnss -v");
     CHECK(contains(out, "(ntp gnss -v)"));
     out = run_telnet("ntp gnss reset");
+    CHECK(contains(out, "log in first") && calls.empty());
+    // tz lookup check only prints; tz lookup applies.
+    out = run_telnet("tz lookup check");
+    CHECK(!contains(out, "log in first") && calls == "tz-check ");
+    out = run_telnet("tz lookup");
     CHECK(contains(out, "log in first") && calls.empty());
     out = run("ntp gnss reset");
     CHECK(contains(out, "started again") && calls == "ntp-gnss-reset ");

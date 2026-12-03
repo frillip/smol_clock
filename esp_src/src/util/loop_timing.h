@@ -47,6 +47,28 @@ void loop_timing_detail(const char *text);
 void loop_timing_note(const char *service, int64_t now_us);
 void loop_timing_end(int64_t now_us, bool utc_known, uint32_t utc_seconds);
 
+// What loop() is doing now, kept where a reset leaves it (the ESP's RTC
+// memory: loop_timing_keep()), so that after the task watchdog restarts the
+// ESP it can say which service never returned, and what it was doing.
+#define LOOP_TIMING_SERVICE_NAME 16
+
+typedef struct
+{
+    uint32_t magic;
+    char service[LOOP_TIMING_SERVICE_NAME];
+    char detail[LOOP_TIMING_DETAIL];
+    uint32_t check; // of the above: a record half written, or never, reads as none
+} LoopBreadcrumb;
+
+// Where to keep it from now on (NULL: nowhere); cleared.
+void loop_timing_keep(LoopBreadcrumb *breadcrumb);
+// service is about to run (its detail, if any, follows).
+void loop_timing_enter(const char *service);
+// A kept record: true with what was running, if it is one.
+bool loop_timing_breadcrumb_read(const LoopBreadcrumb *breadcrumb,
+                                 char service[LOOP_TIMING_SERVICE_NAME],
+                                 char detail[LOOP_TIMING_DETAIL]);
+
 const LoopTiming *loop_timing(void);
 // The services noted, in the order first seen; *count of them.
 const LoopService *loop_timing_services(int *count);

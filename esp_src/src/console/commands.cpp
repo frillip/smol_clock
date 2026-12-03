@@ -23,6 +23,7 @@
 #include "../net/net_task_status.h"
 #include "../util/parse.h"
 #include "../util/time_text.h"
+#include "../util/watchdog.h"
 #include "../version.h"
 
 // The PIC's limits, checked again there: offsets and the manual brightness.
@@ -327,7 +328,7 @@ const char *commands_reset_reason(void)
         case ESP_RST_SW: return "software";
         case ESP_RST_PANIC: return "panic";
         case ESP_RST_INT_WDT: return "interrupt watchdog";
-        case ESP_RST_TASK_WDT: return "task watchdog";
+        case ESP_RST_TASK_WDT: return watchdog_reset_text(); // where loop() was
         case ESP_RST_WDT: return "watchdog";
         case ESP_RST_DEEPSLEEP: return "deep sleep";
         case ESP_RST_BROWNOUT: return "brownout";
@@ -1730,6 +1731,15 @@ static void print_loop_timing(Stream *output, bool verbose)
     output->printf("\n");
     output->printf("  network task: %s, stack %lu B free at least\n",
                    net_task_busy() ? "BUSY" : "idle", (unsigned long)net_task_stack_free());
+    if (watchdog_running())
+    {
+        output->printf("  watchdog: %u s on loop() and core 0's idle task\n",
+                       (unsigned)(WATCHDOG_TIMEOUT_MS / 1000U));
+    }
+    else
+    {
+        output->printf("  watchdog: NOT RUNNING\n");
+    }
 }
 
 static void bare_esp(Stream *output, bool verbose)
@@ -1961,6 +1971,11 @@ static bool needs_login(const Noun *noun, const Entry *entry, const Value *value
     {
         return false; // a setting, shown
     }
+    // The option only shows: "tz lookup check" prints, "tz lookup" applies.
+    if (entry->word != NULL && strcmp(noun->name, "tz") == 0 && strcmp(entry->word, "lookup") == 0)
+    {
+        return !value->given;
+    }
     for (index = 0; index < sizeof(open_actions) / sizeof(open_actions[0]); index++)
     {
         if (entry->word != NULL && strcmp(noun->name, open_actions[index][0]) == 0 &&
@@ -1973,14 +1988,21 @@ static bool needs_login(const Noun *noun, const Entry *entry, const Value *value
 }
 
 
-// For help: whether the entry, used, needs a login on telnet.
+// For help: whether the entry, used, needs a login on telnet (an option's
+// either way: "pic boot" is open, "pic boot run" not; "tz lookup check"
+// open, "tz lookup" not).
 static bool entry_needs_login(const Noun *noun, const Entry *entry)
 {
     Value used;
 
     memset(&used, 0, sizeof(used));
     used.given = entry->kind != VALUE_NONE;
-    return needs_login(noun, entry, &used);
+    if (needs_login(noun, entry, &used))
+    {
+        return true;
+    }
+    used.given = false;
+    return entry->kind == VALUE_OPTION && needs_login(noun, entry, &used);
 }
 
 
