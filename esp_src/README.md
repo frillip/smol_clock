@@ -31,15 +31,20 @@ The ESP's host tests (`tests/commands`, `tests/pic_update`) run `--check` first,
 
 ## Tests and formatting
 
-The portable parts of the firmware have host tests: the clock model, NTP packet handling, tzinfo parsing (including a byte-for-byte check of the TZ-STATE frame against the protocol document), the frame and text splitter, and argument parsing. They build with gcc and run under the address and undefined-behaviour sanitisers:
+The portable parts of the firmware have host tests, built with gcc and g++ and run under the address and undefined-behaviour sanitisers, one folder per area, each run with `make test` in its folder. [tools/run_tests.py](../tools/run_tests.py) runs every suite of both chips in one go, and is what CI runs.
 
-```
-cd tests/host && make
-```
+| Folder | Covers |
+| --- | --- |
+| `tests/commands` | Every console command against a PIC played by the test: the grammar, the CMD-USER each PIC action sends, settings written whole with CMD-SETTINGS and their answers, the Telnet login and lockout, the value parsers, the frame and text splitter, the status lines from the PIC's messages, and the `loop()` breadcrumb a watchdog restart reports |
+| `tests/net` | Dual-stack connections (the order addresses are tried in, a failed family held back and given back, URLs, the timing line and a failed handshake's TLS error) and the HTTP response parser, fed its bytes cut up every way |
+| `tests/ntp` | NTP packets, each server's statistics, the choice between servers that agree or not and their combination, the clock model and its bound against a simulated crystal and server, the crystal's temperature compensation and its learning, the phase statistics, and the NTP service against fake servers that agree, lie, go quiet, change and turn out to be one host |
+| `tests/settings` | The settings in NVS: kept from older firmware, repaired, and the NTP servers' defaults |
+| `tests/manifest` | The update manifest's parsing and selection (needs the ArduinoJson submodule) |
+| `tests/pic_update` | The `picfw` slots against a model of NOR flash, and the PIC's updates against the real SPL core from `dspic_spl`: frames lost and damaged, PIC resets and power cut at every step; the SPL's update end to end against the IPL's choice of what starts, the SPL core and the application's SPL writer, kept, rejected and put back |
 
-The console commands and the PIC link have their own, in `tests/commands`: every command against a PIC played by the test, the settings written whole and their answers, and the value parsers (`cd tests/commands && make`). The dual-stack fallback has its own too, in `tests/net`: the order addresses are tried in, a failed family held back and given back, and URLs (`cd tests/net && make`). So do the NTP servers, in `tests/ntp`: the choice between servers that agree or not, their combination, the clock's bound against a simulated crystal and server, the phase statistics, and the NTP service against fake servers that agree (combined), lie, go quiet and change (`cd tests/ntp && make`). And the settings, in `tests/settings`: kept from older firmware, and the NTP servers' defaults (`cd tests/settings && make`). The update manifest's parsing and selection are in `tests/manifest`, which needs the ArduinoJson submodule. The PIC's updates are in `tests/pic_update`: the `picfw` slots against a model of NOR flash, and the whole bootloader exchange against the real SPL core from `dspic_spl`, with frames lost and damaged, PIC resets and power cut at every step. The SPL's update runs end to end against the IPL's choice of what starts, the SPL core and the application's SPL writer: kept, rejected and put back, and power cut at the application's flash work.
+The commands and pic_update suites check the shared copies with `tools/sync_common.py --check` first.
 
-[tools/format.sh](tools/format.sh) applies the same house style as the dsPIC sources.
+The sources follow the dsPIC's house style: clang-format with [.clang-format](.clang-format), then [dspic_src/tools/style.py](../dspic_src/tools/style.py) over the same files (`clang-format -i FILES && python3 ../dspic_src/tools/style.py FILES`).
 
 # Layout
 
@@ -47,14 +52,13 @@ The console commands and the PIC link have their own, in `tests/commands`: every
 | --- | --- |
 | `esp_src.ino` | `setup()` and `loop()` |
 | `src/board.h`, `src/version.h` | Pin map and baud rates, firmware version |
-| `src/common/` | Links to the shared protocol definitions |
 | `src/pic/` | The PIC link: SML framing, the PIC's console text, its held state, commands in both directions, pairing TIME-AUTH with the epoch edge. Also the PIC state report, and the PIC's updates: its files (`pic_file`), their staging in `picfw` (`pic_store`), the bootloader exchange (`pic_update`), the SPL's update (`spl_update`) and their console glue (`pic_boot`). `sml/` holds copies of the shared SML codec and boot layout (`tools/sync_common.py`) |
-| `src/timing/` | NTP client and packet handling, the clock model, ESP PPS output, PIC epoch and GNSS PPS capture |
+| `src/timing/` | NTP client and packet handling, each server's statistics (`ntp_stats`), their selection and combination (`ntp_select`), the clock model (`esp_clock`), the crystal's temperature compensation (`temp_comp`), NTP against GNSS (`ntp_gnss`, `phase_stats`), ESP PPS output, PIC epoch and GNSS PPS capture |
 | `src/tz/` | tzinfo lookups and cache, TZ-STATE assembly, TIME-LEAP |
-| `src/net/` | WiFi, dual-stack connections with fallback, Telnet and its password, the update manifest and updates, STAT-NET |
+| `src/net/` | WiFi, NTP server from DHCP, dual-stack connections with fallback and our own HTTPS GET (`net_connect`, `http_response`), the network task that runs every HTTPS request (`net_task`), Telnet and its password, the update manifest and updates, STAT-NET |
 | `src/console/` | Console line input and output, the command table |
 | `src/settings/` | Preferences stored in NVS |
-| `src/util/` | Argument parsing, time formatting, SHA-256 |
+| `src/util/` | Argument parsing, time formatting, SHA-256, the task watchdog (`watchdog`) and each service's time in `loop()` with the breadcrumb a watchdog restart leaves (`loop_timing`) |
 
 | Pin | Function |
 | --- | --- |
@@ -296,64 +300,7 @@ The updater ([src/net/updater.cpp](src/net/updater.cpp)) reads the manifest at `
 
 Every configuration is checked before any is used, and a manifest with a malformed one is refused whole. The clock takes the first configuration whose `hardware` is `v2`, whose `config` matches `update config` (absent means the default, none), and whose `devices`, if given, include its MAC address (any case). Each component is optional, but a configuration needs at least one. Versions are dotted numbers, compared numerically (`1.10` is newer than `1.9`). A download must match the manifest's size and SHA-256, or it is discarded. `issued` (UTC) records when: the manifest's own when it was last written, each configuration's when it was last built. The clock does not read them.
 
-[tools/make_manifest.py](../tools/make_manifest.py) writes the manifest for a set of files, reading each version from the file itself (the PIC's headers, the ESP's user agent string), and adds to or replaces a configuration in an existing one with `--merge`. The `issued` times are the time it runs, or `SOURCE_DATE_EPOCH`'s, or `--issued`:
-
-```
-make_manifest.py --base-url https://rubidium.darksky.io/smol_clock/v2plus/dev/ --esp esp_src.ino.bin --pic app.smolpic --pic-spl spl.smolspl -o manifest.json
-```
-
-[tools/make_dist.py](../tools/make_dist.py) does the whole release from the latest builds: the released IPL hex, the SPL and application files, the first-installation hex and the ESP's image, each named after the version read from it, into `dist/<folder>/`, and their configuration into `dist/manifest.json`. A version header edited after its build is reported. With no arguments it uses the MPLAB X production builds and the Arduino build folder, and writes the default configuration (no `update config`) with its files in `prod/`. `--config dev` writes the configuration an ESP set to `update config dev` takes, with its files in `dev/`. The manifest is updated, not replaced: only that configuration changes. Upload `dist/` as it is to `https://rubidium.darksky.io/smol_clock/v2plus/`:
-
-```
-python tools/make_dist.py                # prod/, the default configuration
-python tools/make_dist.py --config dev   # dev/, for update config dev
-python tools/make_dist.py --config dev --device EC:64:C9:06:D3:50   # dev/EC64C906D350/, that clock alone
-```
-
-Each component is compared with what the manifest offered that configuration before. A different build under the same version is warned of (`warning: ESP 0.3.69: another build under the same version: clocks at 0.3.69 keep theirs (update esp force installs it), or bump the version`), as `update install` takes only newer versions. `--check` writes nothing: it compares the builds with what the manifest offers (`--manifest` a file, by default `dist/manifest.json`, or a URL, such as the live one) and says, component by component, whether it offers them, exiting 1 if not. Run it before updating the clocks to catch a build that never reached the manifest, or a manifest not uploaded:
-
-```
-python tools/make_dist.py --check --manifest https://rubidium.darksky.io/smol_clock/v2plus/manifest.json
-```
-
-`--device` (repeatable) limits a configuration to those clocks, by the Wi-Fi MAC address `wifi -v` prints. It is a configuration of its own, put ahead of the ones without devices so those clocks take it first, but only while their `update config` matches too. Its files go in a folder named after the addresses, inside the config's, so the configuration everyone else takes keeps its own.
-
-[tools/release.py](../tools/release.py) does all of it, and the rest, in one command on Windows or Linux: refuses a working tree with uncommitted changes, runs every host test ([tools/run_tests.py](../tools/run_tests.py)), builds the ESP with arduino-cli ([tools/build_esp.py](../tools/build_esp.py), below) and the IPL, SPL and application with XC16 alone ([tools/build_pic.py](../tools/build_pic.py), below) or, with `"pic_build": "mplabx"`, with MPLAB X's own Makefiles (headless, production, as the IDE builds them), downloads the live manifest so a new configuration is merged into what the clocks see now (not into an older copy left on this machine), runs make_dist.py, uploads with [tools/upload_dist.py](../tools/upload_dist.py) (below), downloads every file back to check it, and with `--tag v1.2.3` makes a GitHub release of the commit with the files attached (the GitHub CLI, `gh`). The upload puts the files first and the manifest last, beside the old one and renamed over it, so no clock ever reads a manifest that names a file not there yet, or half of one. It builds and releases only what is new: each component (the ESP, the PIC application, the SPL) whose version.h differs from the live manifest's entry for the configuration. The others keep their live entries and files, which are downloaded back and checked against the manifest's SHA-256 rather than rebuilt (a rebuild would change the build stamp, and every clock would take it as an update). With nothing new it says so and stops. `--allow-dirty` builds and releases everything, whatever the version headers say, and with uncommitted changes. It takes `--config` and `--device` as make_dist.py does, and `--dry-run` prints what it would do. The machine's own settings (the SSH target and key, and where arduino-cli, XC16 and the device family pack are, if not in their usual places) go in `tools/release.local.json`, which git ignores. [tools/release.sample.json](../tools/release.sample.json) is a sample to copy, with each setting explained.
-
-[tools/build_esp.py](../tools/build_esp.py) builds the ESP with arduino-cli: `python3 tools/build_esp.py`. The board, flash size, partition scheme and libraries are set in it, and the images are exported to `build/esp32.esp32.esp32/`, where make_dist.py looks. The build is verbose, every command shown, as the PIC builds are. arduino-cli comes from `--cli`, or `arduino_cli` in the release settings, or the PATH. `--config-file` (or `arduino_config`) gives arduino-cli a configuration of its own, so the cores and toolchains for this firmware can be kept apart from the machine's others. The esp32 core is checked first: `--core` (or `esp32_core`) names the exact version wanted; without it, the version the firmware is built with is wanted, a later 3.3.x gives a warning and any other series stops the build. A core before 3.3.13 always stops it. `--print` prints the command.
-
-[tools/build_pic.py](../tools/build_pic.py) builds a PIC project with XC16 and the device family pack alone, no MPLAB X and no make: `python3 tools/build_pic.py dspic_src dspic_spl dspic_ipl`. It reads the project's `nbproject/configurations.xml` (the device, the sources in the project tree's order, which is the link order, the linker script, and the options) and runs the commands MPLAB X 6.20's generated Makefiles run for the production image, the outputs where MPLAB puts them. Each option is turned into the flags MPLAB writes for it; an option set to something its table does not know stops the build rather than build something MPLAB would not. For all three projects the commands are checked against MPLAB's own builds ([tools/tests/test_build_pic.py](../tools/tests/test_build_pic.py)); built on Linux, the SPL and IPL hex files are the same as MPLAB's on Windows, and the application's the same apart from the order of two pairs of independent instructions in two functions (XC16's Linux and Windows builds order them differently). Windows' bin2hex also ends its lines with CR LF, which make_image.py does not mind. XC16 and the pack: `--xc16` and `--dfp`, or `xc16` and `dfp` in the release settings, or the usual places; `--print` prints the commands.
-
-[tools/upload_dist.py](../tools/upload_dist.py) is the upload on its own, for a `dist/` made by hand with make_dist.py. It sends the files the manifest names (or the files given, or `--all` of `dist/`), then the manifest last, beside the old one and renamed over it, so a failure part way leaves the clocks on the old manifest. Files the server already has are skipped: the live manifest is read first (over SFTP), and a file it offers at the same path with the same SHA-256 is read back over SFTP and not sent again if the server's copy matches, so an ordinary release sends the new builds and the manifest. One the manifest offers but the server no longer has, or has a different copy of (cut short by an upload that failed), is sent again. A file it does not offer (an install hex given by name) always goes, and when nothing has changed, the manifest included, nothing is sent. `--force` (`release.py --force-upload`) sends everything. It uses SFTP only, never a shell or scp, so an account chrooted to `internal-sftp` will do; the folder is then the path inside the chroot (`smol@rubidium.darksky.io:/v2plus`). OpenSSH's `sftp` replaces the old manifest in a single step (OpenSSH's posix-rename extension). WinSCP does not use that extension, so the server refuses its rename over an existing file: then the old manifest is renamed aside to a name of its own (`manifest.json.old-YYYYMMDDHHMMSS`), the new one into place, and the old one removed, leaving a moment without a manifest but never a wrong one; if the second rename fails, the old one is put back. For the single step on Windows, use `"upload_method": "sftp"` with an OpenSSH key (Windows 10 and 11 have OpenSSH's `sftp`). Public-key authentication only: no password is ever asked for. On Windows it uses WinSCP's console (`WinSCP.com`) with a PuTTY `.ppk` key or Pageant, and checks the server against `hostkey` (`winscp_hostkey` also read; WinSCP does not read `known_hosts`: the `SHA256:...` that `ssh HOST` shows on a first connection, or WinSCP's form from Session > Generate Session URL/Code). Elsewhere, or on Windows without WinSCP, it uses OpenSSH's `sftp` in batch mode with an OpenSSH key or the agent. With `hostkey` set, a first connection that does nothing else learns the server's key into a `known_hosts` of its own, it is checked against `hostkey`, and only that key is trusted for the upload (`ssh-keyscan` is not used: the Windows build fails on OpenSSH 8.9's key exchange offer); without it, the server must already be in `known_hosts`, as batch mode never prompts. It reads the same `tools/release.local.json`:
-
-```
-{
-  "upload": "user@rubidium.darksky.io:/var/www/smol_clock/v2plus",
-  "ssh_port": 22,
-  "ssh_key": "C:/Users/me/.ssh/rubidium.ppk",
-  "upload_method": "auto",
-  "hostkey": "SHA256:..."
-}
-```
-
-```
-python tools/make_dist.py
-python tools/upload_dist.py --dry-run      # what would go, and how (reads the live manifest)
-python tools/upload_dist.py
-```
-
-```
-python tools/release.py --tag v1.0.0                                # tests, builds, prod/, upload, GitHub
-python tools/release.py --config dev --device EC:64:C9:06:D3:50   # one clock's dev build, no GitHub release
-```
-
-The host tests need make, gcc and g++: on Windows from MSYS2 or WSL. Where they are not, `--skip-tests` leaves them to CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)), which runs every host test and builds the ESP on every push. The PIC's builds are not in CI: they need MPLAB X and XC16.
-
-[tools/clock_monitor.py](../tools/clock_monitor.py) samples clocks over telnet, for long runs: every minute (`--interval`) it connects, reads the status (an empty line, resent if nothing comes), `ntp tracking`, `ntp gnss`, `osc` and `esp`, disconnects, and appends a CSV row: the PIC's frequency and lock, the oscillator measured and stored, the ESP's frequency, skew, bound and last sample, NTP against GNSS, the longest loop pass, and the BME280's board temperature, pressure and humidity. A file begun by an older version keeps its columns (new ones are left out, with a warning): start a new file for them. `--raw` keeps everything received as well, and `--temp-file` adds a temperature from the monitoring host. It needs no login (every command it uses is open), and leaves telnet free between samples. Python 3, standard library only.
-
-```
-python tools/clock_monitor.py 192.168.3.146 192.168.3.147 --out clocks.csv --raw clocks.log
-```
+The manifest, the files it names and their upload are made by the release tools: [tools/README.md](../tools/README.md#releases).
 
 ## Order
 

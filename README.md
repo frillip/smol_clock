@@ -103,7 +103,9 @@ The same GM document also describes the one-shot OC interrupt hazard in issue 24
 
 The PIC disciplines the epoch with a PI servo on top of a Kalman estimate of the oscillator's frequency, all in fixed point. The aim is to follow the oscillator's drift without treating every noisy measurement as a reason to move the clock. GNSS gets a tight profile that also learns the oscillator's frequency, NTP a gentle one that averages out the jitter on the ESP's PPS.
 
-Acquisition, tracking and holdover are handled explicitly. Getting the clock aligned at startup, maintaining that alignment, and carrying on when the reference disappears need different behaviour. Holdover still depends on the local oscillator, no amount of software will turn it into a Rubidium standard. The learnt frequency is kept in flash, so a clock that starts without a reference keeps time at it rather than at nominal.
+Acquisition, tracking and holdover are handled explicitly. Getting the clock aligned at startup, maintaining that alignment, and carrying on when the reference disappears need different behaviour. Holdover still depends on the local oscillator, no amount of software will turn it into a Rubidium standard.
+
+The oscillator's frequency is also learnt from NTP, by counting its ticks between the ESP's PPS edges over hours: about 25ppb in 6 hours, which a clock without GNSS could never get from its control loop. It follows the board temperature at about -20ppb/°C, so every figure is referred to 30°C and brought back to the temperature at the time it is used. Both values, from GNSS and from NTP, are kept in flash with their temperature and date, so a clock that starts without a reference keeps time at the better of them rather than at nominal, and holdover after NTP holds the 6-hour mean, corrected for the temperature now, rather than whatever the control loop was doing when NTP went away.
 
 On a V2 board against the NEO-M9N, the PIC measures its epoch at 0 or +1 tick (25ns) from the GNSS PPS in 90–98% of seconds, and the receiver's own timing of the epoch edge has a standard deviation of 12–15ns.
 
@@ -138,7 +140,7 @@ Over Telnet, anything that changes something needs `telnet login <password>` fir
 
 ## OTA firmware updates
 
-The [ESP updater](esp_src/src/net/updater.cpp) pulls firmware over WiFi from an HTTPS update manifest, `/smol_clock/v2plus/manifest.json` by default. The hostname and path of the manifest are configurable. An optional configuration string selects an update profile, for example `development`, with `default` clearing that selection. The manifest names the ESP's image and the PIC's application for each configuration, each with its version, size and SHA-256 (the [ESP README](esp_src/README.md#updates) has the format).
+The [ESP updater](esp_src/src/net/updater.cpp) pulls firmware over WiFi from an HTTPS update manifest, `/smol_clock/v2plus/manifest.json` by default. The hostname and path of the manifest are configurable. An optional configuration string selects an update profile, for example `development`, with `default` clearing that selection. The manifest names the ESP's image, the PIC's application and the PIC's bootloader (its SPL) for each configuration, each with its version, size and SHA-256 (the [ESP README](esp_src/README.md#updates) has the format).
 
 `update check` checks what is available for both chips without installing anything. `update install` checks first, as `update check` does, staging the PIC's files, then installs everything due in one go: the PIC's bootloader (its SPL), then the PIC's application, then the ESP's, restarting the ESP at once. The PIC goes first because the link to it is known to work with the ESP running now, and the ESP can always update itself, link or not. Only when the PIC's updates cannot start (the PIC not heard from, or a new application the running ESP cannot talk to) does the ESP go first, carrying on by itself after the restart from the staged files as soon as the PIC answers, without waiting for the network, and reporting on the serial console and any telnet client that has reconnected. A clock that should not take every version offered is given a configuration of its own (`update config`). Each part also has its own command: `update esp` (newer only, finished by `esp reset`), `update esp force` (whatever version is offered, the running one included, and an immediate restart: useful when testing, though somewhat more committed than merely checking), `update pic` and `update pic force`, and `update spl` and `update spl force` for the PIC's bootloader (its SPL).
 
@@ -146,9 +148,7 @@ The PIC's application goes in through its bootloader: the ESP stages the file in
 
 The PIC's bootloader (its SPL) is updated through the running application, which has to have run for a minute first. The new SPL is written, started, made to erase, write and commit a test page, and confirmed once the application has run 10 s after it. A new SPL that does not come up or fails its test is rejected, the PIC carries on without it, and the ESP puts the previous one back by itself. The automatic update and `update install` do the SPL first, then the application. The ESP also asks the PIC about its SPL after each restart and hourly: one missing, rejected, or left unconfirmed by a cut-short update is installed again from the staged files by itself.
 
-Automatic updates are enabled by default. The ESP checks once a day at the start of a chosen local hour, defaulting to 04:00. It installs an ESP update and reboots, or else installs the PIC's. An ESP that starts within that hour skips that day's check, in case it has just installed the update. `update auto 4` turns it on for that hour, save changes with `save`. They can be disabled with `update auto off`.
-
-The PIC's application is only installed by an ESP at or past the ESP version its configuration names, so the ESP always goes first. Updating the PIC's bootloader itself is not supported yet.
+Automatic updates are enabled by default. The ESP checks once a day at the start of a chosen local hour, defaulting to 04:00, and installs whatever is due as `update install` does: the PIC's SPL, then its application, then the ESP's own image, restarting. An ESP that starts within that hour skips that day's check, in case it has just installed the update. `update auto 4` turns it on for that hour, save changes with `save`. They can be disabled with `update auto off`.
 
 ## Remote timezone information
 
@@ -174,6 +174,19 @@ A timezone lookup does not need to know which corner of the desk the clock is on
 These are grid spacings, not claims about GNSS accuracy. Longitude spacing also depends on latitude. Setting `none` suppresses GNSS location sharing with this service and leaves IP-based GeoIP lookup to the server, as does a clock without a GNSS fix. It does not disable local GNSS timekeeping. The server still sees the public IP address of requests, and rounding coordinates does not make them anonymous.
 
 `tz remote off` turns off periodic timezone requests and forwarding of remote timezone information. An explicit `tz lookup` or `tz lookup check` still makes a request even while the feature is disabled. Automatic OTA requests are controlled separately with `update auto off`, and NTP has its own server setting. Save preferences with `save`.
+
+# Getting started
+
+A V2 board takes the V2+ firmware in two one-off steps, after which both chips update themselves over the network. This replaces the V2 firmware on both chips: the V2+ ESP no longer speaks the V2 protocol, so do both.
+
+1. **The PIC, with a PICkit.** Program the first-installation hex, `merged-iX.Y.Z-sX.Y.Z-aX.Y.Z.hex` in each release: the PIC's first-stage loader, its bootloader (the SPL) and the application, ready to run. It is made by [tools/make_dist.py](tools/make_dist.py), or by `make_image.py install` from builds of your own ([tools/README.md](tools/README.md#a-new-clock)). The first-stage loader is never written again.
+2. **The ESP, over USB.** Build and upload [esp_src](esp_src) once from the Arduino IDE or arduino-cli, with the *Custom* partition scheme ([ESP README](esp_src/README.md#building)): this writes the partition table with the slots where the PIC's files are staged, which the over-the-air updates cannot change. Wi-Fi details saved by the V2 firmware are kept; its other settings are not.
+3. **Wi-Fi.** With no network saved, the ESP opens an access point named after the clock, `SMOL_CLOCK_XXXXXX` (from its MAC address): join it and choose the network in the page that opens (or at 192.168.4.1). `wifi setup` opens it again later. The USB-UART console at 921600 baud shows the clock's address once connected.
+4. **Time.** Nothing to set. A clock with GNSS locks to it once the receiver has a fix. Every clock also takes NTP from the server DHCP offers, if any, and three public servers by default (`ntp server`), and looks up its time zone from its position or, without one, from its public IP address ([Location privacy](#location-privacy)). The PIC's RTC carries the time across power cuts.
+5. **Telnet, if wanted.** Off by default: `telnet on` and `save` on the USB console, then `telnet passwd <password>` to replace the default password before relying on it.
+6. **Updates.** Daily at 04:00 local time by default (`update auto`), both chips. `update check` shows what is offered now.
+
+`status` (or an empty line), `sources` and `osc` show how the clock is doing. `save` keeps console changes over a restart.
 
 # Console commands
 
@@ -227,7 +240,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `alarm off\|on\|hh:mm[:ss]\|<seconds>` | The alarm, in local time, a time, or seconds past midnight, sets it and turns it on. The switch arms it, and `alarm` shows whether it is ARMED, DISARMED or SOUNDING |
 | `rtc` | The RTC: its time, its second and rate, its last setting and next check, and its bound and predicted offset from UTC |
 | `rtc set now\|<Unix seconds>` | Set the RTC: the ESP's NTP time, or Unix seconds (from 2000). Not a date, deliberately: a wrong time takes a conversion first |
-| `osc` | The oscillator: the baseline setting, the loop's measured frequency, and what is stored |
+| `osc [-v]` | The oscillator: the baseline setting, the loop's measured frequency, its frequency against NTP over hours (the 6-hour mean, at the board temperature and at 30°C, what NTP holdover would hold, and the combined estimate), and both stored values with the one a start would use. `-v` adds what the NTP measurement left out and why |
 | `osc baseline <Hz>` | The oscillator baseline setting, within 1000ppm of 40MHz |
 | `gnss` | The GNSS receiver |
 | `sensors` | The light sensor and the BME280: lux, the board's temperature, pressure and humidity |

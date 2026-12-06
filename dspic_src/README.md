@@ -48,7 +48,9 @@ Most of the firmware has host tests, built with gcc against stand-ins for the ha
 - the SML codec, including golden frames and a 20000-frame fuzz test;
 - the ESP link and payloads, the time zone schedule, the calendar (every day from 1970 to 2106) and the report formatter;
 - the I2C master, the PCF8563 driver and the RTC source: its second searched for, its rate, the anchor and bound, and setting it;
-- the settings and the flash journal, through simulated power cuts;
+- the settings and the flash journal, through simulated power cuts, and the oscillator record: both entries, the one a start uses, and referring them to 30°C;
+- the oscillator against NTP: a simulated oscillator following the board temperature, ESP edge jitter, gaps, ESP restarts and reference changes, the 6-hour windows and what NTP holdover holds;
+- the console's print queue and formatter, the fault handlers and the boot-time checks;
 - the light sensor and brightness, the button and switch, the menu (and setting the time from it), the alarm, beeps and buzzer;
 - the bootloader's shared layout and checksums ([common/boot_layout.h](../common/boot_layout.h), [common/boot_crc.c](../common/boot_crc.c)) against its specification.
 
@@ -56,7 +58,7 @@ Most of the firmware has host tests, built with gcc against stand-ins for the ha
 cd tests/host && make
 ```
 
-The image tool has Python tests of its own: `python3 -m unittest discover -s tests/tools -t tests/tools`.
+The image tool has Python tests of its own: `python3 -m unittest discover -s tests/tools -t tests/tools`. [tools/run_tests.py](../tools/run_tests.py) runs these, the IPL's, the SPL's and the ESP's in one go.
 
 [tools/format.sh](tools/format.sh) applies the house style: clang-format with [.clang-format](.clang-format), then [tools/style.py](tools/style.py). Firmware sources use CRLF line endings, the host tests LF.
 
