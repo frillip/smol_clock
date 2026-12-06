@@ -11,6 +11,7 @@
 #define NTP_KEY   "NTP_SERVERS"
 #define ASYM_KEY  "NTP_ASYM"
 #define DHCP_KEY  "NTP_DHCP"
+#define IPV6_KEY  "WIFI_IPV6"
 #define OFFS_KEY  "NTP_OFFS"
 #define TCO_KEY   "ESP_TCOMP"
 
@@ -18,6 +19,7 @@ UserPrefs user_prefs;
 UserPrefsNtp user_prefs_ntp;
 int32_t user_prefs_ntp_asymmetry_us;
 int32_t user_prefs_ntp_dhcp;
+int32_t user_prefs_wifi_ipv6;
 int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
 UserPrefsTcomp user_prefs_esp_tcomp;
 
@@ -26,6 +28,7 @@ static UserPrefs saved; // as last loaded or saved, to tell what is unsaved
 static UserPrefsNtp saved_ntp;
 static int32_t saved_asymmetry_us;
 static int32_t saved_dhcp;
+static int32_t saved_ipv6;
 static int32_t saved_offset_us[NTP_SERVERS + 1];
 static UserPrefsTcomp saved_tcomp;
 
@@ -80,6 +83,7 @@ void user_prefs_reset(void)
     user_prefs_set_string(p->fields.updater.config, UPDATER_CONFIG_DEFAULT);
     user_prefs_ntp_asymmetry_us = NTP_ASYMMETRY_DEFAULT_US;
     user_prefs_ntp_dhcp = NTP_DHCP_DEFAULT;
+    user_prefs_wifi_ipv6 = WIFI_IPV6_DEFAULT;
     memset(user_prefs_ntp_offset_us, 0, sizeof(user_prefs_ntp_offset_us));
     // The defaults keep what was learnt: it is this clock's, not a setting.
     user_prefs_esp_tcomp.enabled = 1;
@@ -117,6 +121,8 @@ static unsigned repair(Stream *output)
            "ntp.asymmetry", user_prefs_ntp_asymmetry_us = NTP_ASYMMETRY_DEFAULT_US);
     REPAIR(user_prefs_ntp_dhcp >= NTP_DHCP_DISABLED && user_prefs_ntp_dhcp <= NTP_DHCP_PREFERRED,
            "ntp.dhcp", user_prefs_ntp_dhcp = NTP_DHCP_DEFAULT);
+    REPAIR(user_prefs_wifi_ipv6 == 0 || user_prefs_wifi_ipv6 == 1, "wifi.ipv6",
+           user_prefs_wifi_ipv6 = WIFI_IPV6_DEFAULT);
     for (int index = 0; index <= NTP_SERVERS; index++)
     {
         REPAIR(user_prefs_ntp_offset_us[index] >= -NTP_OFFSET_MAX_US &&
@@ -185,6 +191,7 @@ void user_prefs_init(Stream *output)
     user_prefs_ntp_asymmetry_us =
         store.isKey(ASYM_KEY) ? store.getInt(ASYM_KEY, NTP_ASYMMETRY_DEFAULT_US) : NTP_ASYMMETRY_DEFAULT_US;
     user_prefs_ntp_dhcp = store.isKey(DHCP_KEY) ? store.getInt(DHCP_KEY, NTP_DHCP_DEFAULT) : (int32_t)NTP_DHCP_DEFAULT;
+    user_prefs_wifi_ipv6 = store.isKey(IPV6_KEY) ? store.getInt(IPV6_KEY, WIFI_IPV6_DEFAULT) : (int32_t)WIFI_IPV6_DEFAULT;
     // Not stored (older firmware) or another size: none.
     memset(user_prefs_ntp_offset_us, 0, sizeof(user_prefs_ntp_offset_us));
     if (store.getBytesLength(OFFS_KEY) == sizeof(user_prefs_ntp_offset_us))
@@ -238,6 +245,7 @@ void user_prefs_init(Stream *output)
     saved_ntp = user_prefs_ntp;
     saved_asymmetry_us = user_prefs_ntp_asymmetry_us;
     saved_dhcp = user_prefs_ntp_dhcp;
+    saved_ipv6 = user_prefs_wifi_ipv6;
     memcpy(saved_offset_us, user_prefs_ntp_offset_us, sizeof(saved_offset_us));
     saved_tcomp = user_prefs_esp_tcomp;
 }
@@ -248,6 +256,7 @@ bool user_prefs_unsaved(void)
     return memcmp(saved.raw, user_prefs.raw, sizeof(saved.raw)) != 0 ||
            memcmp(&saved_ntp, &user_prefs_ntp, sizeof(saved_ntp)) != 0 ||
            saved_asymmetry_us != user_prefs_ntp_asymmetry_us || saved_dhcp != user_prefs_ntp_dhcp ||
+           saved_ipv6 != user_prefs_wifi_ipv6 ||
            memcmp(saved_offset_us, user_prefs_ntp_offset_us, sizeof(saved_offset_us)) != 0 ||
            memcmp(&saved_tcomp, &user_prefs_esp_tcomp, sizeof(saved_tcomp)) != 0;
 }
@@ -260,6 +269,7 @@ void user_prefs_save(void)
     store.putBytes(NTP_KEY, &user_prefs_ntp, sizeof(user_prefs_ntp));
     store.putInt(ASYM_KEY, user_prefs_ntp_asymmetry_us);
     store.putInt(DHCP_KEY, user_prefs_ntp_dhcp);
+    store.putInt(IPV6_KEY, user_prefs_wifi_ipv6);
     store.putBytes(OFFS_KEY, user_prefs_ntp_offset_us, sizeof(user_prefs_ntp_offset_us));
     store.putBytes(TCO_KEY, &user_prefs_esp_tcomp, sizeof(user_prefs_esp_tcomp));
     store.end();
@@ -267,6 +277,7 @@ void user_prefs_save(void)
     saved_ntp = user_prefs_ntp;
     saved_asymmetry_us = user_prefs_ntp_asymmetry_us;
     saved_dhcp = user_prefs_ntp_dhcp;
+    saved_ipv6 = user_prefs_wifi_ipv6;
     memcpy(saved_offset_us, user_prefs_ntp_offset_us, sizeof(saved_offset_us));
     saved_tcomp = user_prefs_esp_tcomp;
 }
@@ -340,6 +351,7 @@ void user_prefs_print(Stream *output)
     {
         output->printf("OFF\n");
     }
+    output->printf("  Wi-Fi: IPv6 %s\n", user_prefs_wifi_ipv6 ? "ON" : "OFF");
     output->printf("  Telnet: start-up %s, port %u\n",
                    p->fields.telnet.flags.enabled ? "ON" : "OFF", p->fields.telnet.port);
     output->printf("  Crystal temperature compensation: %s", user_prefs_esp_tcomp.enabled ? "ON" : "OFF");

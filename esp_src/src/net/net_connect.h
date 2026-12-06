@@ -34,6 +34,11 @@ int net_resolve(const char *host, IPAddress addresses[NET_ADDRESSES]);
 // The clock has a global IPv6 address (SLAAC done): until it has, names
 // resolve to IPv4 only.
 bool net_ipv6_ready(void);
+// IPv6 allowed (the wifi ipv6 setting; on until set): off, nothing is
+// looked up or tried over IPv6 and net_ipv6_ready() is false, at once,
+// whatever addresses the interface still has until it reconnects.
+void net_set_ipv6_allowed(bool allowed);
+bool net_ipv6_allowed(void);
 
 // How a connection or poll to address went: a failure holds its family back.
 void net_note_result(const IPAddress &address, bool worked);

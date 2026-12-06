@@ -130,6 +130,10 @@ bool net_ipv6_ready(void)
 {
     return true;
 }
+bool net_ipv6_allowed(void)
+{
+    return true;
+}
 
 
 void net_note_result(const IPAddress &, bool)

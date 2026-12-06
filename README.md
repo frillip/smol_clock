@@ -269,6 +269,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `wifi [-v]` | Connection status, SSID, IPv4 and IPv6 addresses and signal, `-v` adds every IPv6 address, gateway, DNS servers, which address family is preferred, channel, power save (always off, for timing) and MAC |
 | `wifi scan` | Scan nearby networks |
 | `wifi connect`, `wifi disconnect` | Reconnect, or disconnect (the reconnect task may reconnect later) |
+| `wifi ipv6 on\|off` | Use IPv6, on by default. Off: IPv4 only from now, and no IPv6 addresses from the next connection (`wifi connect` reconnects now) |
 | `wifi setup` | Open the WiFiManager setup access point |
 | `wifi forget` | Forget the network and restart |
 | `telnet` | Telnet status |

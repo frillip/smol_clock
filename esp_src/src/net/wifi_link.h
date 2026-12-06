@@ -34,6 +34,9 @@ void wifi_link_clear(Stream *output);
 // Open the setup access point now (credentials kept until replaced).
 void wifi_link_setup(Stream *output);
 void wifi_link_reconnect(void);
+// IPv6 on or off (wifi ipv6): not used from now, addresses from the next
+// connection. Not saved (save does).
+void wifi_link_set_ipv6(Stream *output, bool on);
 void wifi_link_disconnect(void);
 
 // SSID, state, addresses and signal; never the passphrase.

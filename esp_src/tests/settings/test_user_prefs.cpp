@@ -216,6 +216,30 @@ int main(void)
     user_prefs_print(&out);
     CHECK(out.out.find("0: DHCP's, enable; 1: ") != std::string::npos);
 
+    printf("Wi-Fi IPv6: on if never stored, kept, repaired if neither on nor off\n");
+    fake_nvs.erase("WIFI_IPV6");
+    user_prefs_init(&out);
+    CHECK(user_prefs_wifi_ipv6 == 1 && !user_prefs_unsaved());
+    user_prefs_wifi_ipv6 = 0;
+    CHECK(user_prefs_unsaved());
+    user_prefs_save();
+    user_prefs_wifi_ipv6 = 1;
+    user_prefs_init(&out);
+    CHECK(user_prefs_wifi_ipv6 == 0);
+    out.out.clear();
+    user_prefs_print(&out);
+    CHECK(out.out.find("  Wi-Fi: IPv6 OFF\n") != std::string::npos);
+    {
+        int32_t bad = 2;
+        fake_nvs["WIFI_IPV6"].assign((unsigned char *)&bad, (unsigned char *)&bad + 4);
+    }
+    out.out.clear();
+    user_prefs_init(&out);
+    CHECK(user_prefs_wifi_ipv6 == 1 && out.out.find("wifi.ipv6 invalid") != std::string::npos);
+    user_prefs_reset();
+    CHECK(user_prefs_wifi_ipv6 == 1);
+    user_prefs_save();
+
     printf("Anything else: the defaults\n");
     user_prefs.fields.header = 0x12345678;
     user_prefs_save();

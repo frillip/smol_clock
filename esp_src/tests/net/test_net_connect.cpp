@@ -158,6 +158,21 @@ int main(void)
     WiFi.STA.global_ipv6 = false; // no global IPv6 address: IPv6 unreachable
     CHECK(order("dual.example") == "192.0.2.1" && order("six.example") == "");
     WiFi.STA.global_ipv6 = true;
+    // IPv6 off (wifi ipv6 off): IPv4 only, at once, whatever the interface
+    // has; an IPv6 literal gives no address.
+    CHECK(net_ipv6_allowed());
+    net_set_ipv6_allowed(false);
+    CHECK(!net_ipv6_ready() && !net_ipv6_allowed());
+    CHECK(order("dual.example") == "192.0.2.1" && order("six.example") == "");
+    CHECK(order("2001:db8::9") == "" && order("[2001:db8::9]") == "" && order("192.0.2.9") == "192.0.2.9");
+    {
+        Stream off;
+
+        net_connect_print(&off);
+        CHECK(off.out == "Prefer: IPv4 only (wifi ipv6 off)\n");
+    }
+    net_set_ipv6_allowed(true);
+    CHECK(net_ipv6_ready() && order("dual.example") == "2001:db8::1 192.0.2.1");
 
     printf("Fallback\n");
     fake_reachable = {"192.0.2.1"}; // IPv6 does not route

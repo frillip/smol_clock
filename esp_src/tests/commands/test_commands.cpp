@@ -255,6 +255,12 @@ void wifi_link_reconnect(void)
 {
     called("wifi-connect");
 }
+void wifi_link_set_ipv6(Stream *output, bool on)
+{
+    user_prefs_wifi_ipv6 = on ? 1 : 0;
+    called(on ? "ipv6-on" : "ipv6-off");
+    output->printf("wifi ipv6: %s\n", on ? "ON" : "OFF");
+}
 void wifi_link_disconnect(void)
 {
     called("wifi-disconnect");
@@ -274,6 +280,7 @@ const char *wifi_link_hostname(void)
 
 int32_t user_prefs_ntp_asymmetry_us;
 int32_t user_prefs_ntp_dhcp = NTP_DHCP_ENABLED;
+int32_t user_prefs_wifi_ipv6 = 1;
 const char *user_prefs_ntp_dhcp_name(int32_t mode)
 {
     return mode == NTP_DHCP_DISABLED ? "disable" : mode == NTP_DHCP_PREFERRED ? "prefer" : "enable";
@@ -1032,6 +1039,17 @@ static void test_esp(void)
     CHECK(calls == "wifi-clear ");
     out = run("wifi scan now");
     CHECK(calls.empty() && contains(out, "expected nothing"));
+    // IPv6: on by default, off and on again by command.
+    out = run("wifi ipv6");
+    CHECK(calls.empty() && contains(out, "wifi ipv6: ON"));
+    out = run("wifi ipv6 off");
+    CHECK(calls == "ipv6-off " && user_prefs_wifi_ipv6 == 0 && contains(out, "wifi ipv6: OFF"));
+    out = run("wifi ipv6");
+    CHECK(calls.empty() && contains(out, "wifi ipv6: OFF"));
+    out = run("wifi ipv6 maybe");
+    CHECK(calls.empty() && user_prefs_wifi_ipv6 == 0);
+    run("wifi ipv6 on");
+    CHECK(calls == "ipv6-on " && user_prefs_wifi_ipv6 == 1);
 
     // save, defaults, reset: both chips; esp ... the ESP only.
     prefs_saves = 0;
@@ -1569,7 +1587,7 @@ static void test_telnet_login(void)
     for (const char *line : {"reset", "save", "defaults", "esp reset", "esp factory", "pic reset",
                              "pic boot run", "pic bootloader", "update install", "update pic force",
                              "update erase all", "update server x.example", "wifi forget",
-                             "wifi disconnect", "telnet off", "telnet port 2323",
+                             "wifi disconnect", "wifi ipv6 off", "telnet off", "telnet port 2323",
                              "telnet passwd hunter22", "ntp server 2 x.example", "tz server x.example",
                              "tz offset +1", "brightness 100", "alarm off", "rtc set now",
                              "osc baseline 40000000", "pic resync"})

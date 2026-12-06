@@ -1940,7 +1940,8 @@ void ntp_service(bool network_up)
     }
     // The first poll on this link: once there is a global IPv6 address, or
     // it is clear there will not be one soon (an IPv4-only network).
-    if (!ntp.polled_on_link && !net_ipv6_ready() && millis() - ntp.network_up_ms < IPV6_WAIT_MS)
+    if (!ntp.polled_on_link && net_ipv6_allowed() && !net_ipv6_ready() &&
+        millis() - ntp.network_up_ms < IPV6_WAIT_MS)
     {
         return;
     }

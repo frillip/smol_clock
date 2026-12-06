@@ -9,6 +9,7 @@
 
 #include "../console/console.h"
 #include "net_connect.h"
+#include "../settings/user_prefs.h"
 
 extern "C"
 {
@@ -70,7 +71,9 @@ void wifi_link_init(Stream *output)
 
     power_save_off();
     WiFi.mode(WIFI_STA);
-    WiFi.enableIPv6(); // SLAAC once connected
+    // SLAAC once connected, unless the setting says not (wifi ipv6 off).
+    WiFi.enableIPv6(user_prefs_wifi_ipv6 != 0);
+    net_set_ipv6_allowed(user_prefs_wifi_ipv6 != 0);
     dhcp_ntp_init(); // before the first lease
     manager.setConfigPortalBlocking(false);
     manager.setConfigPortalTimeout(PORTAL_TIMEOUT_S);
@@ -157,9 +160,28 @@ bool wifi_link_is_up(void)
 }
 
 
+void wifi_link_set_ipv6(Stream *output, bool on)
+{
+    bool changed = (user_prefs_wifi_ipv6 != 0) != on;
+
+    user_prefs_wifi_ipv6 = on ? 1 : 0;
+    WiFi.enableIPv6(on);
+    // Not used from now: nothing looked up or tried over IPv6. The interface
+    // keeps or gains its addresses only at the next connection.
+    net_set_ipv6_allowed(on);
+    output->printf("wifi ipv6: %s", on ? "ON" : "OFF");
+    if (changed && wifi_link_is_up())
+    {
+        output->printf(" (%s from the next connection: \"wifi connect\" reconnects now)",
+                       on ? "addresses" : "no addresses");
+    }
+    output->printf("\n");
+}
+
+
 bool wifi_link_ipv6(IPAddress *address)
 {
-    if (!WiFi.STA.hasGlobalIPv6())
+    if (!net_ipv6_allowed() || !WiFi.STA.hasGlobalIPv6())
     {
         return false;
     }
@@ -217,6 +239,11 @@ static void print_ipv6_all(Stream *output)
     int index;
 
     output->printf("IPv6:  ");
+    if (!net_ipv6_allowed())
+    {
+        output->printf("OFF (wifi ipv6)%s\n", count > 0 ? ", addresses kept until reconnected" : "");
+        return;
+    }
     if (count <= 0)
     {
         output->printf(" none\n");

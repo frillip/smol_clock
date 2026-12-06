@@ -1410,7 +1410,19 @@ static void wifi_action(Stream *output, const Entry *entry, const Value *value)
     }
 }
 
+static void wifi_ipv6(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (!value->given)
+    {
+        output->printf("wifi ipv6: %s\n", user_prefs_wifi_ipv6 ? "ON" : "OFF");
+        return;
+    }
+    wifi_link_set_ipv6(output, value->number != 0);
+}
+
 static const Entry wifi_entries[] = {
+    {"ipv6", VALUE_BOOL, NULL, 0, 1, "on|off", "Use IPv6 (on by default)", wifi_ipv6},
     {"scan", VALUE_NONE, NULL, 0, 0, "", "Scan for networks", wifi_action},
     {"connect", VALUE_NONE, NULL, 0, 0, "", "Reconnect", wifi_action},
     {"disconnect", VALUE_NONE, NULL, 0, 0, "", "Disconnect", wifi_action},

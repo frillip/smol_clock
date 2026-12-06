@@ -86,6 +86,10 @@ static bool lookup(const char *host, int family, IPAddress *address)
 }
 
 
+// The wifi ipv6 setting (net_set_ipv6_allowed).
+static volatile bool ipv6_allowed = true;
+
+
 int net_resolve(const char *host, IPAddress addresses[NET_ADDRESSES])
 {
     IPAddress ipv6;
@@ -106,14 +110,15 @@ int net_resolve(const char *host, IPAddress addresses[NET_ADDRESSES])
             literal[length] = '\0';
             if (addresses[0].fromString(literal) && addresses[0].type() == IPv6)
             {
-                return 1;
+                return ipv6_allowed ? 1 : 0;
             }
         }
         return 0;
     }
     if (addresses[0].fromString(host))
     {
-        return 1;
+        // An IPv6 literal with IPv6 off: no address.
+        return addresses[0].type() == IPv6 && !ipv6_allowed ? 0 : 1;
     }
     // Without a global IPv6 address of our own, IPv6 could not be reached.
     have_ipv6 = net_ipv6_ready() && lookup(host, FAMILY_IPV6, &ipv6);
@@ -135,9 +140,21 @@ int net_resolve(const char *host, IPAddress addresses[NET_ADDRESSES])
 }
 
 
+void net_set_ipv6_allowed(bool allowed)
+{
+    ipv6_allowed = allowed;
+}
+
+
+bool net_ipv6_allowed(void)
+{
+    return ipv6_allowed;
+}
+
+
 bool net_ipv6_ready(void)
 {
-    return WiFi.STA.hasGlobalIPv6();
+    return ipv6_allowed && WiFi.STA.hasGlobalIPv6();
 }
 
 
@@ -372,6 +389,11 @@ void net_connect_print(Stream *output)
     Family copy[FAMILIES];
     bool is_held[FAMILIES];
 
+    if (!ipv6_allowed)
+    {
+        output->printf("Prefer: IPv4 only (wifi ipv6 off)\n");
+        return;
+    }
     output->printf("Prefer: %s first", prefer_ipv6() ? "IPv6" : "IPv4");
     portENTER_CRITICAL(&families_lock);
     for (family = 0; family < FAMILIES; family++)

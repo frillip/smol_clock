@@ -63,6 +63,7 @@
 #define UPDATER_PATH_FORMAT_1        "/smol_clock/v2plus/update.json"
 #define UPDATER_CONFIG_DEFAULT       ""
 #define UPDATER_AUTO_ENABLED_DEFAULT 1
+#define WIFI_IPV6_DEFAULT            1
 #define UPDATER_AUTO_HOUR_DEFAULT    4
 #define UPDATER_AUTO_HOUR_MAX        23
 
@@ -172,6 +173,8 @@ extern UserPrefsNtp user_prefs_ntp;
 extern UserPrefsTcomp user_prefs_esp_tcomp;
 extern int32_t user_prefs_ntp_asymmetry_us;
 extern int32_t user_prefs_ntp_dhcp; // NtpDhcpMode
+// Wi-Fi: IPv6 (SLAAC) on the next connection, 1 or 0; key WIFI_IPV6.
+extern int32_t user_prefs_wifi_ipv6;
 extern int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
 
 // Loads, checks and repairs; saves if anything was repaired.
