@@ -23,6 +23,7 @@
 
 #define NET_ADDRESSES      2                      // one per family
 #define NET_FAMILY_HOLD_MS (60UL * 60UL * 1000UL) // 1 h
+#define NET_TLS_TEXT       64                     // a TLS error's text, kept
 
 // host's addresses in the order to try them: a literal as it is (IPv6
 // bracketed or not), else its
@@ -53,6 +54,16 @@ typedef struct
     IPAddress address[NET_ADDRESSES];
     uint32_t connect_ms[NET_ADDRESSES];
     bool connected[NET_ADDRESSES];
+    // Why a secure connection failed: mbedTLS's error (negative; or the
+    // socket's, as the core reports it) and its text, cut short. 0: none
+    // reported (a plain connection, or a timeout).
+    int tls_error[NET_ADDRESSES];
+    char tls_text[NET_ADDRESSES][NET_TLS_TEXT];
+    // The heap as the request began (the network task fills them), shown
+    // when no address connected: a handshake needs some 40 KB, ~17 KB of it
+    // in one block. 0: not known.
+    uint32_t heap_free;
+    uint32_t heap_largest;
     bool requested;      // the request was sent
     uint32_t request_ms; // sent to the status line and headers read
     bool read_body;
@@ -63,6 +74,8 @@ typedef struct
 
 // timing's parts on one line: "DNS 12 ms, 2001:db8::1 failed after 8.000 s,
 // 192.0.2.1 1.412 s, request 312 ms, body 4.812 s (2481 B), 14.55 s in all".
+// A failed secure connection with its TLS error: "192.0.2.1 failed after
+// 41.00 ms (TLS -0x2700: X509 - Certificate verification failed, ...)".
 void net_timing_print(Stream *output, const NetTiming *timing);
 // The time since timing started, as its total.
 void net_timing_end(NetTiming *timing);

@@ -263,6 +263,12 @@ bool net_http_connect(NetworkClientSecure &secure, NetworkClient &plain, const c
             secure.setConnectionTimeout(timeout_ms);
             // The host name for SNI and the certificate, whichever address.
             connected = secure.connect(addresses[index], port, host, ca, NULL, NULL) == 1;
+            if (!connected)
+            {
+                timing->tls_text[index][0] = '\0';
+                timing->tls_error[index] =
+                    secure.lastError(timing->tls_text[index], sizeof(timing->tls_text[index]));
+            }
         }
         else
         {
@@ -312,10 +318,22 @@ void net_timing_print(Stream *output, const NetTiming *timing)
             output->printf("failed after ");
         }
         print_ms(output, timing->connect_ms[index]);
+        if (!timing->connected[index] && timing->tls_error[index] != 0)
+        {
+            int code = timing->tls_error[index];
+
+            output->printf(" (TLS %s0x%04X: %s)", code < 0 ? "-" : "",
+                           (unsigned)(code < 0 ? -code : code), timing->tls_text[index]);
+        }
     }
     if (timing->tried == 0)
     {
         output->printf(", no address");
+    }
+    else if (!timing->connected[timing->tried - 1] && timing->heap_largest != 0)
+    {
+        output->printf(", heap %lu B free, largest block %lu B",
+                       (unsigned long)timing->heap_free, (unsigned long)timing->heap_largest);
     }
     if (timing->requested)
     {

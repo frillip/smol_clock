@@ -89,9 +89,22 @@ class NetworkClient
     }
 };
 
+// The TLS error a failed secure connection leaves (lastError), 0 for none.
+inline int fake_tls_error = 0;
+inline std::string fake_tls_text;
+
 class NetworkClientSecure : public NetworkClient
 {
   public:
+    int lastError(char *buf, const size_t size)
+    {
+        if (fake_tls_error == 0)
+        {
+            return 0;
+        }
+        snprintf(buf, size, "%s", fake_tls_text.c_str());
+        return fake_tls_error;
+    }
     void setConnectionTimeout(uint32_t ms) { (void)ms; }
     void setCACert(const char *ca) { (void)ca; }
     int connect(IPAddress ip, uint16_t port, const char *host, const char *ca, const char *cert,

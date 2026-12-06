@@ -251,6 +251,30 @@ int main(void)
         net_timing_print(&text, &timing);
         printf("  %s", text.out.c_str());
         CHECK(text.out == "DNS 24.00 ms, no address, 24.00 ms in all\n");
+
+        // A handshake refused: its TLS error shown with the address.
+        text.out.clear();
+        fake_reachable = {};
+        fake_connect_fail_ms = 41;
+        fake_tls_error = -0x2700;
+        fake_tls_text = "X509 - Certificate verification failed, e.g. CRL, CA or signature check failed";
+        CHECK(!net_http_connect(secure, plain, "https://dual.example/", "CA", 8000, &used,
+                                &timing));
+        net_timing_end(&timing);
+        net_timing_print(&text, &timing);
+        printf("  %s", text.out.c_str());
+        CHECK(timing.tls_error[0] == -0x2700 && timing.tls_error[1] == -0x2700);
+        CHECK(text.out.find("heap") == std::string::npos); // not known
+        timing.heap_free = 61234;
+        timing.heap_largest = 15348;
+        text.out.clear();
+        net_timing_print(&text, &timing);
+        CHECK(text.out.find(", heap 61234 B free, largest block 15348 B, 106.0 ms in all\n") !=
+              std::string::npos);
+        CHECK(text.out.find("192.0.2.1 failed after 41.00 ms (TLS -0x2700: X509 - Certificate "
+                            "verification failed, e.g. CRL, CA or signatu)") !=
+              std::string::npos);
+        fake_tls_error = 0;
         fake_lookup_ms = 0;
         fake_connect_fail_ms = 0;
         fake_connect_ok_ms = 0;

@@ -39,11 +39,20 @@ static NetResult result;
 // 32 bits, so loop() never reads it half written.
 static volatile uint32_t progress;
 
+// A body job's buffer starts at this and doubles as the body arrives, up to
+// the job's max_body: allocated only once the connection is up. Taking
+// max_body (16 KB for the manifest) before connecting left too little
+// contiguous heap for mbedTLS on a clock whose heap was fragmented: every
+// handshake failed within ~25 ms, while tz lookups (8 KB) still connected
+// (2026-12-04, the NTP-only clock).
+#define BODY_FIRST_BYTES 1024U
+
 typedef struct
 {
     char *buffer;
     size_t length;
     size_t capacity;
+    size_t limit;  // a body job's max_body
     HttpSink sink; // a stream job's
     void *context;
 } Collect;
@@ -59,9 +68,27 @@ static bool take_body(void *context, const uint8_t *data, size_t length)
     {
         return collect->sink(collect->context, data, length);
     }
-    if (collect->length + length > collect->capacity)
+    if (collect->length + length > collect->limit)
     {
         return false;
+    }
+    if (collect->length + length > collect->capacity)
+    {
+        size_t capacity = collect->capacity != 0 ? collect->capacity : BODY_FIRST_BYTES;
+        char *grown;
+
+        while (capacity < collect->length + length)
+        {
+            capacity *= 2;
+        }
+        capacity = capacity < collect->limit ? capacity : collect->limit;
+        grown = (char *)realloc(collect->buffer, capacity + 1);
+        if (grown == NULL)
+        {
+            return false; // the old buffer kept, freed with the result
+        }
+        collect->buffer = grown;
+        collect->capacity = capacity;
     }
     memcpy(collect->buffer + collect->length, data, length);
     collect->length += length;
@@ -75,6 +102,8 @@ static void net_task(void *)
     {
         NetResult done;
         Collect collect;
+        uint32_t heap_free;
+        uint32_t heap_largest;
 
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         memset(&collect, 0, sizeof(collect));
@@ -83,17 +112,25 @@ static void net_task(void *)
         progress = 0;
         if (job.max_body > 0)
         {
-            collect.buffer = (char *)malloc(job.max_body + 1);
-            collect.capacity = collect.buffer != NULL ? job.max_body : 0;
+            collect.limit = job.max_body;
         }
         else
         {
             collect.sink = job.sink;
             collect.context = job.context;
         }
+        heap_free = ESP.getFreeHeap();
+        heap_largest = ESP.getMaxAllocHeap();
         net_http_get(job.url, job.ca, job.timeout_ms, job.only_status, take_body, &collect,
                      &done.get, &done.timing);
         net_timing_end(&done.timing);
+        // The heap as the connection began: shown when it failed.
+        done.timing.heap_free = heap_free;
+        done.timing.heap_largest = heap_largest;
+        if (job.max_body > 0 && collect.buffer == NULL)
+        {
+            collect.buffer = (char *)malloc(1); // an empty body, as before
+        }
         if (collect.buffer != NULL)
         {
             collect.buffer[collect.length] = '\0';
