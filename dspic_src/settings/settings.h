@@ -35,6 +35,9 @@
  *    SETTINGS_OSCILLATOR_CHANGE_Q16, at most every SETTINGS_OSCILLATOR_EPOCHS;
  *    and by a save (settings_save), if it differs at all, once the loop has
  *    tracked that long.
+ *    One saved before the loop had tracked SETTINGS_OSCILLATOR_SETTLED_EPOCHS
+ *    is written again once it has, if it differs at all: the first, after
+ *    10 min, can be 10-25 ppb from where the loop settles.
  *  - NTP: osc_ntp's estimate, each time a 6 h window closes (every clock,
  *    GNSS or not: 4 writes a day).
  * The start seeds with the one of less uncertainty: its own (GNSS
@@ -113,6 +116,7 @@
 #define SETTINGS_OSC_AGEING_PPB_PER_DAY  8U    // 3 ppm a year
 #define SETTINGS_OSC_UNDATED_PPB         1000UL // an entry of unknown age, against a dated one
 #define SETTINGS_OSCILLATOR_TRACK_EPOCHS 600UL                 // 10 min: the filter has settled
+#define SETTINGS_OSCILLATOR_SETTLED_EPOCHS 86400UL             // a day: one saved before, again
 #define SETTINGS_OSCILLATOR_EPOCHS       3600UL                // at most hourly
 #define SETTINGS_OSCILLATOR_CHANGE_Q16   ((int32_t)2 << 16)    // 2 ticks a second: 50 ppb
 #define SETTINGS_OSCILLATOR_LIMIT_Q16    ((int32_t)4000 << 16) // 100 ppm: anything more is not ours

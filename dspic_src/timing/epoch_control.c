@@ -503,6 +503,12 @@ void epoch_control_set_hold(bool valid, int32_t offset_q16)
 }
 
 
+bool epoch_control_hold_available(void)
+{
+    return use_hold();
+}
+
+
 bool epoch_control_holding_ntp(void)
 {
     return loop.holding;

@@ -734,6 +734,13 @@ static bool oscillator_due(uint32_t epoch, bool asked, SettingsOscEntry *entry)
     {
         return change != 0;
     }
+    // One saved early (after 10 min) is replaced once the loop has tracked
+    // a day, however little it moved.
+    if (stored_entry->span < SETTINGS_OSCILLATOR_SETTLED_EPOCHS &&
+        control->reference_epochs >= SETTINGS_OSCILLATOR_SETTLED_EPOCHS)
+    {
+        return change != 0;
+    }
     return change >= SETTINGS_OSCILLATOR_CHANGE_Q16 &&
            (!oscillator_saved || epoch - oscillator_saved_epoch >= SETTINGS_OSCILLATOR_EPOCHS);
 }

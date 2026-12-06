@@ -399,6 +399,26 @@ int main(void)
             restart();
             CHECK(fake_control_seed_q16 == estimate - 65536);
         }
+        // A GNSS entry saved after 10 min is written again once the loop
+        // has tracked a day, however little it moved, then not again for so
+        // little.
+        fake_flash_wipe(0xFFFFU);
+        restart();
+        settings_epoch_time(true, 1764800000UL);
+        settings_oscillator_temperature(true, OSC_T_REF_CENTIC);
+        fake_control_tracking(estimate, SETTINGS_OSCILLATOR_TRACK_EPOCHS);
+        settings_service(epoch++, true);
+        CHECK(settings_stats()->oscillator_saves == 1);
+        fake_control_tracking(estimate + 65536 / 2, SETTINGS_OSCILLATOR_SETTLED_EPOCHS - 1U);
+        settings_service(epoch + SETTINGS_OSCILLATOR_EPOCHS, true);
+        CHECK(settings_stats()->oscillator_saves == 1); // 12 ppb, under a day
+        fake_control_tracking(estimate + 65536 / 2, SETTINGS_OSCILLATOR_SETTLED_EPOCHS);
+        settings_service(epoch + SETTINGS_OSCILLATOR_EPOCHS + 1U, true);
+        CHECK(settings_stats()->oscillator_saves == 2);
+        CHECK(settings_oscillator_stored(&value, &entry) && value == estimate + 65536 / 2);
+        fake_control_tracking(estimate + 65536, 2U * SETTINGS_OSCILLATOR_SETTLED_EPOCHS);
+        settings_service(epoch + 3U * SETTINGS_OSCILLATOR_EPOCHS, true);
+        CHECK(settings_stats()->oscillator_saves == 2); // the stored one has a day behind it
     }
     // The RTC's record: written at once after the RTC was written, else at
     // most every SETTINGS_RTC_EPOCHS; given back at the next start.

@@ -186,6 +186,9 @@ void epoch_control_seed(int32_t offset_q16);
 void epoch_control_set_hold(bool valid, int32_t offset_q16);
 // The latest period requested was the hold.
 bool epoch_control_holding_ntp(void);
+// Holdover now would hold the hold: there is one, and the profile never
+// teaches the filter (sync.c: the holdover bound).
+bool epoch_control_hold_available(void);
 
 // The offset from nominal the loop would hold in holdover now: the hold
 // (above), or the Kalman estimate less the servo integral, Q16 ticks.

@@ -596,6 +596,11 @@ static void follow_holdover(const EpochUpdate *update)
         holdover->base_ns = saturate((uint64_t)status.sources[status.source].bound_ns +
                                      ticks_to_ns(update->utc_offset_ticks));
         holdover->frequency_ns = sources[status.source].holdover_frequency_ns;
+        // NTP with its 6 h mean to hold: the tighter bound.
+        if (status.source == SYNC_SOURCE_NTP && epoch_control_hold_available())
+        {
+            holdover->frequency_ns = SYNC_HOLDOVER_FREQUENCY_NTP_MEAN;
+        }
     }
     else if (holdover->ready && holdover->age < UINT32_MAX)
     {

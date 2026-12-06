@@ -498,6 +498,42 @@ static void test_ntp_clock(void)
     CHECK(fabs(epoch_control_state()->pi.integral_q16 / 65536.0) < 16.0);
     // So no excursion of offset / Kp (76 x 64 = 4900 ticks) after locking.
     CHECK(excursion < 1500.0);
+
+    // Holdover after NTP: bounded at 1 us/s with no 6 h mean to hold, at
+    // SYNC_HOLDOVER_FREQUENCY_NTP_MEAN with one, and the mean held.
+    CHECK(status->holdover.ready && status->holdover.frequency_ns == SYNC_HOLDOVER_FREQUENCY_NTP);
+    {
+        const int32_t hold = (int32_t)(-76.25 * 65536.0);
+        uint32_t bound_at_60 = 0;
+
+        epoch_control_set_hold(true, hold);
+        for (; k < 2400 + 70; k++)
+        {
+            TimingSnapshot snap;
+
+            now.ntp = k < 2405;
+            (void)model_epoch(&m, &snap);
+            (void)sync_update(&snap, (uint32_t)k * 1000U);
+            status = sync_status();
+            if (k == 2404)
+            {
+                CHECK(status->holdover.frequency_ns == SYNC_HOLDOVER_FREQUENCY_NTP_MEAN);
+            }
+            if (status->state == SYNC_HOLDOVER && status->holdover.age == 60U)
+            {
+                bound_at_60 = status->holdover.bound_ns;
+            }
+            model_advance(&m);
+        }
+        printf("  NTP lost, the 6 h mean held: %s, bound after 60 s %lu ns\n",
+               epoch_control_holding_ntp() ? "yes" : "no", (unsigned long)bound_at_60);
+        CHECK(status->state == SYNC_HOLDOVER && epoch_control_holding_ntp() &&
+              epoch_control_state()->commanded_offset_q16 == hold);
+        printf("  grew %lu ns in 60 s\n", (unsigned long)(bound_at_60 - status->holdover.base_ns));
+        CHECK(bound_at_60 > status->holdover.base_ns &&
+              bound_at_60 - status->holdover.base_ns <= 60U * SYNC_HOLDOVER_FREQUENCY_NTP_MEAN + 100U);
+        epoch_control_set_hold(false, 0);
+    }
 }
 
 

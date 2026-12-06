@@ -197,6 +197,17 @@ typedef enum
 #ifndef SYNC_HOLDOVER_FREQUENCY_NTP
 #define SYNC_HOLDOVER_FREQUENCY_NTP 1000UL // ns/s
 #endif
+/* After NTP, holding the oscillator as measured against NTP over 6 h at the
+ * board temperature now (epoch_control_set_hold, osc_ntp.h) rather than the
+ * loop's frequency. On the GNSS clock, the hold against the Kalman's GNSS
+ * frequency over 38 h (2026-12-04/06): mean -0.4 ppb, sd 10, worst 47 ppb;
+ * the phase it would have left RMS / worst 28 / 84 us after an hour, 51 /
+ * 121 after three, 67 / 169 after six. 100 ns/s: twice the worst rate,
+ * four times the worst hour.
+ */
+#ifndef SYNC_HOLDOVER_FREQUENCY_NTP_MEAN
+#define SYNC_HOLDOVER_FREQUENCY_NTP_MEAN 100UL // ns/s
+#endif
 #ifndef SYNC_HOLDOVER_DRIFT_PPT_PER_S
 #define SYNC_HOLDOVER_DRIFT_PPT_PER_S 5UL
 #endif
