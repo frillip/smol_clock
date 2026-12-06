@@ -9,6 +9,7 @@
 #include "../drivers/tubes.h"
 #include "../platform/clock.h"
 #include "../platform/utc.h"
+#include "../sync/osc_ntp.h"
 #include "../sync/source_rtc.h"
 #include "../timing/epoch_control.h"
 #include "../ui/alarm.h"
@@ -44,11 +45,19 @@ static bool timezone_pending;
 static uint32_t timezone_changed_epoch;
 static SettingsStats stats;
 
-// The oscillator record: what is stored, and when it was written this run.
-static bool have_oscillator;
-static int32_t oscillator_q16;
+// The oscillator record: what is stored, and when the GNSS entry was
+// written this run; the NTP windows already stored; the entry seeded from.
+static SettingsOscEntry oscillator[SETTINGS_OSC_ENTRIES];
 static bool oscillator_saved;
 static uint32_t oscillator_saved_epoch;
+static uint32_t oscillator_ntp_windows;
+static bool oscillator_seeded;
+static uint8_t oscillator_seed_entry;
+static bool oscillator_temperature_seen;
+static bool board_valid; // the latest board temperature
+static int32_t board_centic;
+static bool time_known;
+static uint32_t time_utc;
 
 // The RTC record: what of the RTC source's it holds, and when it was
 // written this run.
@@ -196,47 +205,203 @@ static void restore_timezone(void)
 }
 
 
-// The oscillator record: version, flags (0), the Kalman estimate (period -
-// nominal, Q16 ticks), and how many epochs it had tracked for.
-static void encode_oscillator(int32_t offset_q16, uint32_t epochs, uint8_t *record)
+// The oscillator record (settings.h).
+static void encode_oscillator(const SettingsOscEntry *entries, uint8_t *record)
 {
+    uint8_t index;
+
     memset(record, 0, SETTINGS_OSCILLATOR_BYTES);
     sml_put_u16(&record[0], SETTINGS_OSCILLATOR_VERSION);
-    sml_put_u32(&record[4], (uint32_t)offset_q16);
-    sml_put_u32(&record[8], epochs);
+    for (index = 0; index < SETTINGS_OSC_ENTRIES; index++)
+    {
+        const SettingsOscEntry *entry = &entries[index];
+        uint8_t *at = &record[4U + index * SETTINGS_OSC_ENTRY_BYTES];
+
+        sml_put_u32(&at[0], (uint32_t)entry->offset_q16);
+        sml_put_u16(&at[4], (uint16_t)entry->ppb_per_c);
+        sml_put_u16(&at[6], (uint16_t)entry->centic);
+        sml_put_u16(&at[8], entry->uncertainty_ppb);
+        sml_put_u16(&at[10], entry->flags);
+        sml_put_u32(&at[12], entry->utc_seconds);
+        sml_put_u32(&at[16], entry->span);
+    }
 }
 
 
-static bool read_oscillator(int32_t *offset_q16, uint32_t *epochs)
+static bool oscillator_in_range(int32_t offset_q16)
+{
+    return offset_q16 >= -SETTINGS_OSCILLATOR_LIMIT_Q16 &&
+           offset_q16 <= SETTINGS_OSCILLATOR_LIMIT_Q16;
+}
+
+
+// Version 2, or 1 as a GNSS entry with neither temperature nor time. An
+// entry out of range is left out; false with none.
+static bool read_oscillator(SettingsOscEntry *entries)
 {
     uint8_t record[SETTINGS_OSCILLATOR_BYTES];
     uint16_t length;
+    uint8_t index;
+    bool any = false;
 
-    if (!store_read(SETTINGS_RECORD_OSCILLATOR, record, sizeof(record), &length) ||
-        length != SETTINGS_OSCILLATOR_BYTES ||
+    memset(entries, 0, sizeof(SettingsOscEntry) * SETTINGS_OSC_ENTRIES);
+    if (!store_read(SETTINGS_RECORD_OSCILLATOR, record, sizeof(record), &length) || length < 2U)
+    {
+        return false;
+    }
+    if (length == SETTINGS_OSCILLATOR_V1_BYTES && sml_get_u16(&record[0]) == 1U)
+    {
+        SettingsOscEntry *entry = &entries[SETTINGS_OSC_ENTRY_GNSS];
+
+        entry->offset_q16 = (int32_t)sml_get_u32(&record[4]);
+        entry->span = sml_get_u32(&record[8]);
+        entry->uncertainty_ppb = SETTINGS_OSC_GNSS_PPB;
+        entry->flags = oscillator_in_range(entry->offset_q16) ? SETTINGS_OSC_VALID : 0U;
+        return entry->flags != 0U;
+    }
+    if (length != SETTINGS_OSCILLATOR_BYTES ||
         sml_get_u16(&record[0]) != SETTINGS_OSCILLATOR_VERSION)
     {
         return false;
     }
-    *offset_q16 = (int32_t)sml_get_u32(&record[4]);
-    *epochs = sml_get_u32(&record[8]);
-    return *offset_q16 >= -SETTINGS_OSCILLATOR_LIMIT_Q16 &&
-           *offset_q16 <= SETTINGS_OSCILLATOR_LIMIT_Q16;
+    for (index = 0; index < SETTINGS_OSC_ENTRIES; index++)
+    {
+        SettingsOscEntry *entry = &entries[index];
+        const uint8_t *at = &record[4U + index * SETTINGS_OSC_ENTRY_BYTES];
+
+        entry->offset_q16 = (int32_t)sml_get_u32(&at[0]);
+        entry->ppb_per_c = (int16_t)sml_get_u16(&at[4]);
+        entry->centic = (int16_t)sml_get_u16(&at[6]);
+        entry->uncertainty_ppb = sml_get_u16(&at[8]);
+        entry->flags = sml_get_u16(&at[10]);
+        entry->utc_seconds = sml_get_u32(&at[12]);
+        entry->span = sml_get_u32(&at[16]);
+        if (!oscillator_in_range(entry->offset_q16))
+        {
+            entry->flags = 0;
+        }
+        any = any || (entry->flags & SETTINGS_OSC_VALID) != 0U;
+    }
+    return any;
 }
 
 
-// The loop starts from the stored estimate rather than from nominal.
+// An entry's frequency at T_ref by the coefficient in use now: one stored
+// with another coefficient is taken back to the temperature it was measured
+// at first. As stored, with no temperature.
+static int32_t entry_at_ref(const SettingsOscEntry *entry)
+{
+    if ((entry->flags & SETTINGS_OSC_TEMPERATURE) == 0U ||
+        entry->ppb_per_c == (int16_t)OSC_TCOMP_PPB_PER_C)
+    {
+        return entry->offset_q16;
+    }
+    // f(T) = f(T_ref) + k_then x (T - T_ref); f(T_ref) now = f(T) - k_now x (T - T_ref).
+    return entry->offset_q16 +
+           osc_ntp_ppb_q16((int32_t)(((int32_t)entry->ppb_per_c - OSC_TCOMP_PPB_PER_C) *
+                                     ((int32_t)entry->centic - OSC_T_REF_CENTIC) / 100));
+}
+
+
+// An entry's uncertainty for a start: its own, and the ageing over how much
+// older it is than the newest (an undated one against a dated one: a
+// fixed penalty).
+static uint32_t entry_score(const SettingsOscEntry *entry, const SettingsOscEntry *entries)
+{
+    uint32_t newest = 0;
+    bool any_dated = false;
+    uint8_t index;
+
+    for (index = 0; index < SETTINGS_OSC_ENTRIES; index++)
+    {
+        if ((entries[index].flags & (SETTINGS_OSC_VALID | SETTINGS_OSC_UTC)) ==
+            (SETTINGS_OSC_VALID | SETTINGS_OSC_UTC))
+        {
+            any_dated = true;
+            newest = entries[index].utc_seconds > newest ? entries[index].utc_seconds : newest;
+        }
+    }
+    if ((entry->flags & SETTINGS_OSC_UTC) == 0U)
+    {
+        return (uint32_t)entry->uncertainty_ppb + (any_dated ? SETTINGS_OSC_UNDATED_PPB : 0UL);
+    }
+    return (uint32_t)entry->uncertainty_ppb +
+           (uint32_t)((newest - entry->utc_seconds) / SECONDS_PER_DAY * SETTINGS_OSC_AGEING_PPB_PER_DAY);
+}
+
+
+// The entry a start would seed with; false with none.
+static bool best_entry(const SettingsOscEntry *entries, uint8_t *best)
+{
+    uint8_t index;
+    bool found = false;
+    uint32_t best_score = 0;
+
+    for (index = 0; index < SETTINGS_OSC_ENTRIES; index++)
+    {
+        uint32_t score;
+
+        if ((entries[index].flags & SETTINGS_OSC_VALID) == 0U)
+        {
+            continue;
+        }
+        score = entry_score(&entries[index], entries);
+        if (!found || score < best_score)
+        {
+            found = true;
+            best_score = score;
+            *best = index;
+        }
+    }
+    return found;
+}
+
+
+// The loop starts from the stored estimate rather than from nominal: at
+// T_ref until there is a board temperature.
 static void restore_oscillator(void)
 {
-    uint32_t epochs;
-
-    have_oscillator = read_oscillator(&oscillator_q16, &epochs);
     oscillator_saved = false;
-    if (have_oscillator)
+    oscillator_ntp_windows = 0;
+    oscillator_temperature_seen = false;
+    board_valid = false;
+    time_known = false;
+    oscillator_seeded = read_oscillator(oscillator) && best_entry(oscillator, &oscillator_seed_entry);
+    if (oscillator_seeded)
     {
-        epoch_control_seed(oscillator_q16);
+        epoch_control_seed(entry_at_ref(&oscillator[oscillator_seed_entry]));
         stats.oscillator_restored = true;
+        stats.oscillator_seeded = oscillator_seed_entry;
     }
+}
+
+
+void settings_oscillator_temperature(bool valid, int32_t centic)
+{
+    const EpochControl *control = epoch_control_state();
+    const SettingsOscEntry *entry = &oscillator[oscillator_seed_entry];
+
+    board_valid = valid;
+    board_centic = centic;
+    if (!valid || oscillator_temperature_seen)
+    {
+        return;
+    }
+    oscillator_temperature_seen = true;
+    // Only before the loop has a reference: then the seed is all it runs at.
+    if (oscillator_seeded && (entry->flags & SETTINGS_OSC_TEMPERATURE) != 0U &&
+        control->state == EPOCH_STATE_ACQUIRE && control->reference_epochs == 0U)
+    {
+        epoch_control_seed(entry_at_ref(entry) + osc_ntp_tcomp_q16(centic));
+        stats.oscillator_reseeded = true;
+    }
+}
+
+
+void settings_epoch_time(bool known, uint32_t utc_seconds)
+{
+    time_known = known;
+    time_utc = utc_seconds;
 }
 
 
@@ -515,14 +680,41 @@ static void save_timezone(uint32_t epoch)
 }
 
 
-// The loop's frequency estimate is worth keeping once it has been learning
-// from a reference that teaches it (GNSS) for a while, and has moved from
-// what is stored; after a write this run, not again for an hour. Asked for
-// (a save): whenever it differs at all.
-static bool oscillator_due(uint32_t epoch, bool asked)
+// The GNSS entry the loop's estimate would make now: at T_ref by the board
+// temperature, if there is one.
+static void gnss_entry(SettingsOscEntry *entry)
 {
     const EpochControl *control = epoch_control_state();
-    int32_t estimate;
+    int32_t estimate = kalman_phase_q16(&control->pps_kf);
+
+    memset(entry, 0, sizeof(*entry));
+    entry->flags = SETTINGS_OSC_VALID;
+    entry->offset_q16 = estimate;
+    entry->ppb_per_c = (int16_t)OSC_TCOMP_PPB_PER_C;
+    entry->uncertainty_ppb = SETTINGS_OSC_GNSS_PPB;
+    entry->span = control->reference_epochs;
+    if (board_valid)
+    {
+        entry->flags |= SETTINGS_OSC_TEMPERATURE;
+        entry->centic = (int16_t)board_centic;
+        entry->offset_q16 = estimate - osc_ntp_tcomp_q16(board_centic);
+    }
+    if (time_known)
+    {
+        entry->flags |= SETTINGS_OSC_UTC;
+        entry->utc_seconds = time_utc;
+    }
+}
+
+
+// The loop's frequency estimate is worth keeping once it has been learning
+// from a reference that teaches it (GNSS) for a while, and has moved from
+// what is stored (both at T_ref); after a write this run, not again for an
+// hour. Asked for (a save): whenever it differs at all.
+static bool oscillator_due(uint32_t epoch, bool asked, SettingsOscEntry *entry)
+{
+    const EpochControl *control = epoch_control_state();
+    const SettingsOscEntry *stored_entry = &oscillator[SETTINGS_OSC_ENTRY_GNSS];
     int32_t change;
 
     if (control->state != EPOCH_STATE_TRACK || !control->profile->learn_frequency ||
@@ -531,12 +723,13 @@ static bool oscillator_due(uint32_t epoch, bool asked)
     {
         return false;
     }
-    if (!have_oscillator)
+    gnss_entry(entry);
+    if ((stored_entry->flags & SETTINGS_OSC_VALID) == 0U)
     {
         return true;
     }
-    estimate = kalman_phase_q16(&control->pps_kf);
-    change = estimate > oscillator_q16 ? estimate - oscillator_q16 : oscillator_q16 - estimate;
+    change = entry_at_ref(entry) - entry_at_ref(stored_entry);
+    change = change < 0 ? -change : change;
     if (asked)
     {
         return change != 0;
@@ -546,21 +739,66 @@ static bool oscillator_due(uint32_t epoch, bool asked)
 }
 
 
-static void save_oscillator(uint32_t epoch)
+// osc_ntp's estimate, each time a 6 h window closes.
+static bool oscillator_ntp_due(SettingsOscEntry *entry)
 {
-    const EpochControl *control = epoch_control_state();
-    uint8_t record[SETTINGS_OSCILLATOR_BYTES];
-    int32_t estimate = kalman_phase_q16(&control->pps_kf);
+    const OscNtpState *ntp = osc_ntp_state();
 
-    encode_oscillator(estimate, control->reference_epochs, record);
-    // Tried again in an hour if it fails.
-    oscillator_saved = true;
-    oscillator_saved_epoch = epoch;
+    if (ntp->windows == 0U || ntp->windows == oscillator_ntp_windows)
+    {
+        return false;
+    }
+    memset(entry, 0, sizeof(*entry));
+    entry->flags = SETTINGS_OSC_VALID;
+    entry->offset_q16 = osc_ntp_ppb_q16(ntp->estimate_ppb);
+    entry->ppb_per_c = (int16_t)OSC_TCOMP_PPB_PER_C;
+    entry->uncertainty_ppb =
+        ntp->windows >= SETTINGS_OSC_NTP_SETTLED ? SETTINGS_OSC_NTP_SETTLED_PPB : SETTINGS_OSC_NTP_PPB;
+    entry->span = ntp->windows;
+    if (ntp->last_temperature_valid)
+    {
+        entry->flags |= SETTINGS_OSC_TEMPERATURE;
+        entry->centic = (int16_t)ntp->last_temperature_centic;
+    }
+    if (time_known)
+    {
+        entry->flags |= SETTINGS_OSC_UTC;
+        entry->utc_seconds = time_utc;
+    }
+    return true;
+}
+
+
+// The record with one entry new, the other as stored. Not again for an
+// hour (GNSS) or until the next window (NTP) if it fails.
+static void save_oscillator(uint32_t epoch, uint8_t which, const SettingsOscEntry *entry)
+{
+    SettingsOscEntry entries[SETTINGS_OSC_ENTRIES];
+    uint8_t record[SETTINGS_OSCILLATOR_BYTES];
+
+    memcpy(entries, oscillator, sizeof(entries));
+    entries[which] = *entry;
+    encode_oscillator(entries, record);
+    if (which == SETTINGS_OSC_ENTRY_GNSS)
+    {
+        oscillator_saved = true;
+        oscillator_saved_epoch = epoch;
+    }
+    else
+    {
+        oscillator_ntp_windows = entry->span;
+    }
     if (store_write(SETTINGS_RECORD_OSCILLATOR, record, sizeof(record)) == STORE_OK)
     {
-        have_oscillator = true;
-        oscillator_q16 = estimate;
-        stats.oscillator_saves++;
+        memcpy(oscillator, entries, sizeof(entries));
+        if (which == SETTINGS_OSC_ENTRY_GNSS)
+        {
+            stats.oscillator_saves++;
+        }
+        else
+        {
+            stats.oscillator_ntp_saves++;
+        }
     }
     else
     {
@@ -644,11 +882,16 @@ void settings_service(uint32_t epoch, bool quiet)
     else
     {
         bool asked = oscillator_requested;
+        SettingsOscEntry entry;
 
         oscillator_requested = false;
-        if (oscillator_due(epoch, asked))
+        if (oscillator_due(epoch, asked, &entry))
         {
-            save_oscillator(epoch);
+            save_oscillator(epoch, SETTINGS_OSC_ENTRY_GNSS, &entry);
+        }
+        else if (oscillator_ntp_due(&entry))
+        {
+            save_oscillator(epoch, SETTINGS_OSC_ENTRY_NTP, &entry);
         }
     }
 }
@@ -789,22 +1032,65 @@ static void print_stored_timezone(void)
 }
 
 
-static void print_stored_oscillator(const char *label)
+static void print_celsius(int32_t centic)
 {
-    int32_t offset_q16;
-    uint32_t epochs;
+    uint32_t size = (uint32_t)(centic < 0 ? -centic : centic);
+
+    printf("%s%lu.%02lu C", centic < 0 ? "-" : "", (unsigned long)(size / 100U),
+           (unsigned long)(size % 100U));
+}
+
+
+// Each entry, a line each, the first after label, the second indented; and
+// which a start would seed with.
+static void print_stored_oscillator(const char *label, const char *indent)
+{
+    static const char *const names[SETTINGS_OSC_ENTRIES] = {"GNSS", "NTP"};
+    SettingsOscEntry entries[SETTINGS_OSC_ENTRIES];
+    uint8_t best = 0;
+    uint8_t index;
 
     printf("%s", label);
-    if (read_oscillator(&offset_q16, &epochs))
-    {
-        print_frequency(offset_q16);
-        printf(", over ");
-        utc_print_duration(epochs);
-        printf("\r\n");
-    }
-    else
+    if (!read_oscillator(entries) || !best_entry(entries, &best))
     {
         printf("NONE\r\n");
+        return;
+    }
+    for (index = 0; index < SETTINGS_OSC_ENTRIES; index++)
+    {
+        const SettingsOscEntry *entry = &entries[index];
+
+        printf("%s%-4s ", index == 0U ? "" : indent, names[index]);
+        if ((entry->flags & SETTINGS_OSC_VALID) == 0U)
+        {
+            printf("NONE\r\n");
+            continue;
+        }
+        print_frequency(entry_at_ref(entry));
+        if ((entry->flags & SETTINGS_OSC_TEMPERATURE) != 0U)
+        {
+            printf(" at ");
+            print_celsius(OSC_T_REF_CENTIC);
+            printf(" (measured at ");
+            print_celsius(entry->centic);
+            printf(")");
+        }
+        printf(", +/-%u ppb", entry->uncertainty_ppb);
+        if (index == SETTINGS_OSC_ENTRY_GNSS)
+        {
+            printf(", over ");
+            utc_print_duration(entry->span);
+        }
+        else
+        {
+            printf(", %lu window%s", (unsigned long)entry->span, entry->span == 1U ? "" : "s");
+        }
+        if ((entry->flags & SETTINGS_OSC_UTC) != 0U)
+        {
+            printf(", ");
+            utc_print(entry->utc_seconds);
+        }
+        printf("%s\r\n", index == best ? " (a start uses this)" : "");
     }
 }
 
@@ -868,7 +1154,7 @@ void settings_print_stored(bool verbose)
         printf("Settings: %s\r\n", rejected ? "UNUSABLE record, DEFAULTS" : "NONE, DEFAULTS");
     }
     print_stored_timezone();
-    print_stored_oscillator("Oscillator: ");
+    print_stored_oscillator("Oscillator: ", "            ");
     print_stored_rtc();
     store_print(record_names, verbose);
     if (verbose)
@@ -879,6 +1165,20 @@ void settings_print_stored(bool verbose)
 
 
 // The loop's estimate now, and what is stored for the next start.
+bool settings_oscillator_stored(int32_t *offset_q16, uint8_t *entry)
+{
+    uint8_t best;
+
+    if (!best_entry(oscillator, &best))
+    {
+        return false;
+    }
+    *offset_q16 = entry_at_ref(&oscillator[best]);
+    *entry = best;
+    return true;
+}
+
+
 void settings_print_oscillator(bool verbose)
 {
     const EpochControl *control = epoch_control_state();
@@ -893,7 +1193,7 @@ void settings_print_oscillator(bool verbose)
     {
         printf("not measured (nominal %lu Hz)\r\n", (unsigned long)FCY);
     }
-    print_stored_oscillator("  Stored: ");
+    print_stored_oscillator("  Stored: ", "          ");
     if (verbose)
     {
         printf("  Baseline setting: %lu Hz (unused)\r\n",
@@ -923,8 +1223,10 @@ void settings_print_start(bool detail)
     }
     if (stats.oscillator_restored)
     {
-        printf("; oscillator from flash, ");
-        print_frequency(oscillator_q16);
+        printf("; oscillator from flash (%s), ",
+               stats.oscillator_seeded == SETTINGS_OSC_ENTRY_NTP ? "NTP" : "GNSS");
+        print_frequency(entry_at_ref(&oscillator[stats.oscillator_seeded]));
+        printf(" at T_ref");
     }
     if (stats.rtc_restored)
     {

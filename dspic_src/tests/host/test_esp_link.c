@@ -14,6 +14,7 @@
 #include "../../drivers/tubes.h"
 #include "../../drivers/uart1.h"
 #include "../../esp/esp_link.h"
+#include "../../sync/osc_ntp.h"
 #include "../../sync/source_ntp.h"
 #include "../../esp/esp_report.h"
 #include "../../../common/boot_layout.h"
@@ -320,6 +321,14 @@ void esp_report_time_rtc(SML_TIME_RTC_PAYLOAD *p)
 {
     memset(p, 0, sizeof *p);
     p->uncertainty_ns = 777000;
+}
+
+
+void esp_report_stat_osc(uint32_t epoch_sequence, SML_STAT_OSC_PAYLOAD *p)
+{
+    memset(p, 0, sizeof *p);
+    p->epoch_sequence = epoch_sequence;
+    p->ntp_blocks = 55;
 }
 
 
@@ -803,6 +812,7 @@ int main(void)
         uint32_t epoch;
         int sources_seen = 0;
         int sys_seen = 0;
+        int osc_seen = 0;
         for (epoch = 43; epoch < 43 + ESP_LINK_SOURCES_EPOCHS; epoch++)
         {
             snapshot.timer.sequence = epoch;
@@ -816,13 +826,22 @@ int main(void)
                     sources_seen++;
                     CHECK(epoch == 45 || epoch == 45 + ESP_LINK_SOURCES_EPOCHS - 0U);
                 }
+                else if (sent[i].class_id == SML_CLASS_STAT && sent[i].message_id == SML_STAT_OSC)
+                {
+                    // Every ESP_LINK_OSC_EPOCHS, at its phase (2.9).
+                    osc_seen++;
+                    CHECK(epoch % ESP_LINK_OSC_EPOCHS == ESP_LINK_OSC_PHASE &&
+                          sent[i].length == SML_STAT_OSC_BYTES &&
+                          sml_get_u32(&sent[i].payload[4]) == epoch &&
+                          sml_get_u32(&sent[i].payload[36]) == 55U);
+                }
                 else if (sent[i].class_id == SML_CLASS_STAT && sent[i].message_id == SML_STAT_SYS)
                 {
                     sys_seen++;
                     CHECK(i == sent_count - 1 && sml_get_u32(&sent[i].payload[4]) == epoch);
                 }
         }
-        CHECK(sources_seen == 1);
+        CHECK(sources_seen == 1 && osc_seen == 1);
         CHECK(sys_seen == (int)ESP_LINK_SOURCES_EPOCHS); // every epoch
         snapshot.timer.sequence = 45 + ESP_LINK_SOURCES_EPOCHS;
         esp_link_epoch(&snapshot, &update, now);
@@ -883,6 +902,37 @@ int main(void)
         CHECK(esp_link_ntp(&back) && back.round_trip_us == 12345);
         CHECK(ntp_calls == 1 && ntp_handed.utc_seconds == 1800000000UL &&
               ntp_handed.round_trip_us == 12345);
+    }
+
+    // TIME-ESP (2.9) goes to the oscillator's measurement against NTP, every
+    // field as sent.
+    {
+        SML_TIME_ESP_PAYLOAD esp;
+        const OscNtpState *osc = osc_ntp_state();
+
+        memset(&esp, 0, sizeof esp);
+        esp.pps_sequence = 4000;
+        esp.flags = SML_ESP_FOLLOWING | SML_ESP_TCOMP_ON | SML_ESP_TCOMP_ACTIVE;
+        esp.followed = 1;
+        esp.combined = 0x03;
+        esp.usable = 0x07;
+        esp.change_cause = SML_ESP_CHANGE_ADDRESS;
+        esp.reference_changes = 7;
+        esp.reference_changed_utc = 1800000000UL;
+        esp.crystal_ppb = -812;
+        esp.tcomp_ppb = -112;
+        esp.tcomp_ppb_per_c = -166;
+        esp.tcomp_reference_centic = 3046;
+        esp.tcomp_source = SML_ESP_TCOMP_LEARNT;
+        osc_ntp_init();
+        receive(frame, sml_frame_message(SML_CLASS_TIME, SML_TIME_ESP, &esp, frame));
+        service();
+        CHECK(osc->have_esp && memcmp(&osc->esp, &esp, sizeof esp) == 0 && osc->changes_seen == 0U);
+        esp.reference_changes = 8;
+        receive(frame, sml_frame_message(SML_CLASS_TIME, SML_TIME_ESP, &esp, frame));
+        service();
+        CHECK(osc->changes_seen == 1U && osc->settling_change &&
+              osc->settle_until == 4000U + OSC_NTP_SETTLE_EDGES);
     }
 
     // Settings, written whole by CMD-SETTINGS as the ESP changes one at a time.
@@ -1012,6 +1062,9 @@ int main(void)
     CHECK(command_result(SML_USER_REQUEST_MESSAGE, 24, SML_CLASS_STAT << 8 | SML_STAT_ENV,
                          SML_RESULT_ACK, SML_ERROR_NONE) &&
           sent[0].message_id == SML_STAT_ENV);
+    CHECK(command_result(SML_USER_REQUEST_MESSAGE, 25, SML_CLASS_STAT << 8 | SML_STAT_OSC,
+                         SML_RESULT_ACK, SML_ERROR_NONE) &&
+          sent[0].message_id == SML_STAT_OSC);
     CHECK(command_result(SML_USER_REQUEST_MESSAGE, 24, SML_CLASS_STAT << 8 | SML_STAT_SUPPLY,
                          SML_RESULT_NACK, SML_ERROR_UNSUPPORTED));
 

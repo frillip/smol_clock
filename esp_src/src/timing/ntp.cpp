@@ -161,6 +161,14 @@ typedef struct
     TempCompPolls short_polls; // what was asked for at the last pass (temp_comp.h)
     bool report_ready;
     SML_TIME_NTP_PAYLOAD report;
+    SML_TIME_ESP_PAYLOAD esp_report;
+    // The clock's reference: changes since start (another server followed,
+    // its address or line, the combined set, a step, a setting), the
+    // latest's cause and UTC (TIME-ESP).
+    uint32_t reference_changes;
+    uint8_t change_cause;
+    uint32_t reference_changed_utc;
+    uint32_t steps_seen;
     uint32_t edges;
     int64_t last_edge_utc_us;
     bool polled_on_link; // a poll has been started since the network came up
@@ -175,6 +183,19 @@ static NtpStats server_stats[NTP_SLOTS];
 
 static void set_aside(int index, int other, SameHow how);
 static void release_twins_of(int index, const char *why);
+
+static int64_t now_us(void);
+
+// The clock's reference changed: the PIC leaves the minutes after out of
+// its oscillator's measurement (TIME-ESP).
+static void note_reference(uint8_t cause)
+{
+    ntp.reference_changes++;
+    ntp.change_cause = cause;
+    ntp.reference_changed_utc =
+        esp_clock_is_valid() ? (uint32_t)(esp_clock_utc_us(now_us()) / 1000000) : 0U;
+}
+
 
 static int64_t now_us(void)
 {
@@ -281,6 +302,7 @@ bool ntp_set_asymmetry(int32_t us)
     // The clock's own window holds the old samples: start it again. The
     // next update slews the clock by the change.
     esp_clock_new_reference();
+    note_reference(SML_ESP_CHANGE_SETTING);
     return true;
 }
 
@@ -300,6 +322,7 @@ bool ntp_set_offset(int server, int32_t us)
         ntp_stats_shift(&server_stats[server], delta);
         ntp.servers[server].sample.offset_us += delta;
         esp_clock_new_reference(); // as for ntp.asymmetry
+        note_reference(SML_ESP_CHANGE_SETTING);
     }
     return true;
 }
@@ -814,6 +837,10 @@ static void select_server(int fresh)
     }
 
     ntp.peer = ntp.selection.selected;
+    if (ntp.peer >= 0 && previous >= 0 && ntp.peer != previous)
+    {
+        note_reference(SML_ESP_CHANGE_FOLLOWED);
+    }
     if (ntp.peer >= 0 && ntp.peer != previous)
     {
         char name[SERVER_TEXT];
@@ -854,6 +881,10 @@ static void note_combined(void)
     if (mask == ntp.combined_mask)
     {
         return;
+    }
+    if (ntp.combined_mask != 0 && mask != 0)
+    {
+        note_reference(SML_ESP_CHANGE_COMBINED);
     }
     ntp.combined_mask = mask;
     if (mask == 0)
@@ -910,9 +941,15 @@ static bool add_to_stats(int index, const EspClockSample *sample, int64_t *off_l
         if (strcmp(server->stats_address, server->address) != 0 ||
             *off_line_us > ESP_CLOCK_STEP_US || *off_line_us < -ESP_CLOCK_STEP_US)
         {
+            bool moved = strcmp(server->stats_address, server->address) != 0;
+
             ntp_stats_reset(stats);
             server->restarts++;
             joined = false;
+            if (ntp.peer == index)
+            {
+                note_reference(moved ? SML_ESP_CHANGE_ADDRESS : SML_ESP_CHANGE_RESTART);
+            }
             if (ntp.fed_by == index)
             {
                 // Another address, or a jump: the clock's window holds the
@@ -1307,6 +1344,80 @@ static uint32_t ntp_uncertainty_ns(int64_t local_us)
 }
 
 
+static int16_t clamp16(int64_t value)
+{
+    return value > INT16_MAX ? INT16_MAX : value < INT16_MIN ? INT16_MIN : (int16_t)value;
+}
+
+
+static int32_t clamp32(int64_t value)
+{
+    return value > INT32_MAX ? INT32_MAX : value < INT32_MIN ? INT32_MIN : (int32_t)value;
+}
+
+
+// TIME-ESP, for the same edge as TIME-NTP.
+static void build_esp_report(const PpsEdge *edge, const EspClockStatus *status)
+{
+    SML_TIME_ESP_PAYLOAD *report = &ntp.esp_report;
+    const TempCompStatus *comp = temp_comp_status();
+    int64_t now = now_us();
+
+    // A step after the first (which set the clock) moves the reference too.
+    if (status->steps > ntp.steps_seen)
+    {
+        if (ntp.steps_seen != 0)
+        {
+            note_reference(SML_ESP_CHANGE_STEP);
+        }
+        ntp.steps_seen = status->steps;
+    }
+    memset(report, 0, sizeof(*report));
+    report->pps_sequence = edge->sequence;
+    report->followed = SML_ESP_FOLLOWED_NONE;
+    if (ntp.peer >= 0)
+    {
+        report->flags |= SML_ESP_FOLLOWING;
+        report->followed = (uint8_t)ntp.peer;
+    }
+    if (ntp.disagree)
+    {
+        report->flags |= SML_ESP_DISAGREE;
+    }
+    if (status->frequency_samples != 0)
+    {
+        report->flags |= SML_ESP_FREQUENCY_VALID;
+    }
+    report->combined = ntp_servers_in_use();
+    for (int index = 0; index < NTP_SLOTS; index++)
+    {
+        if (usable(index, now))
+        {
+            report->usable = (uint8_t)(report->usable | (1U << index));
+        }
+    }
+    report->change_cause = ntp.change_cause;
+    report->reference_changes = (uint16_t)ntp.reference_changes;
+    report->reference_changed_utc = ntp.reference_changed_utc;
+    // Both + = local slow here; + = fast on the wire, as TIME-NTP's.
+    report->crystal_ppb = clamp32(-((int64_t)status->frequency_ppb + comp->rate_ppb));
+    report->tcomp_ppb = clamp32(-comp->rate_ppb);
+    if (comp->enabled)
+    {
+        report->flags |= SML_ESP_TCOMP_ON;
+    }
+    if (comp->state == TEMP_COMP_ACTIVE)
+    {
+        report->flags |= SML_ESP_TCOMP_ACTIVE;
+    }
+    report->tcomp_ppb_per_c = clamp16(comp->ppb_per_c);
+    report->tcomp_reference_centic = comp->reference_known ? clamp16(comp->reference_centic) : 0;
+    report->tcomp_source = comp->source == TEMP_COMP_LEARNT ? SML_ESP_TCOMP_LEARNT
+                           : comp->source == TEMP_COMP_SET  ? SML_ESP_TCOMP_SET
+                                                            : SML_ESP_TCOMP_DEFAULT;
+}
+
+
 static void build_report(const PpsEdge *edge)
 {
     SML_TIME_NTP_PAYLOAD *report = &ntp.report;
@@ -1361,6 +1472,7 @@ static void build_report(const PpsEdge *edge)
     report->last_offset_us = (int32_t)status->last_error_us;
     // Positive: the ESP's clock runs fast.
     report->frequency_estimate_ppt = -status->frequency_ppb * 1000;
+    build_esp_report(edge, status);
     ntp.report_ready = true;
     ntp.last_edge_utc_us = utc;
 }
@@ -1903,6 +2015,18 @@ static void poll_now(int index)
 }
 
 
+void ntp_esp_report(SML_TIME_ESP_PAYLOAD *payload)
+{
+    *payload = ntp.esp_report;
+}
+
+
+uint32_t ntp_reference_changes(void)
+{
+    return ntp.reference_changes;
+}
+
+
 bool ntp_take_report(SML_TIME_NTP_PAYLOAD *payload)
 {
     if (!ntp.report_ready)
@@ -2208,6 +2332,21 @@ void ntp_print_stats(Stream *output)
 }
 
 
+static const char *reference_cause_name(uint8_t cause)
+{
+    switch (cause)
+    {
+        case SML_ESP_CHANGE_FOLLOWED: return "another server followed";
+        case SML_ESP_CHANGE_ADDRESS: return "the followed server's new address";
+        case SML_ESP_CHANGE_RESTART: return "the followed server's line restarted";
+        case SML_ESP_CHANGE_COMBINED: return "the servers combined";
+        case SML_ESP_CHANGE_STEP: return "a step";
+        case SML_ESP_CHANGE_SETTING: return "a setting";
+        default: return "none";
+    }
+}
+
+
 // Like chronyc tracking: the server followed and the clock's state.
 void ntp_print_tracking(Stream *output)
 {
@@ -2293,6 +2432,21 @@ void ntp_print_tracking(Stream *output)
     }
     output->printf(")\n");
     // The corrections set by hand: ntp asymmetry, then each ntp server offset.
+    output->printf("Reference: %lu changes", (unsigned long)ntp.reference_changes);
+    if (ntp.reference_changes != 0)
+    {
+        uint32_t now_s;
+
+        output->printf(", the latest %s", reference_cause_name(ntp.change_cause));
+        if (ntp_utc_now(&now_s) && ntp.reference_changed_utc != 0 &&
+            now_s >= ntp.reference_changed_utc)
+        {
+            output->printf(", ");
+            time_print_duration(output, now_s - ntp.reference_changed_utc);
+            output->printf(" ago");
+        }
+    }
+    output->printf("\n");
     output->printf("Asymmetry: %+ld us", (long)user_prefs_ntp_asymmetry_us);
     for (int server = 0; server < NTP_SLOTS; server++)
     {

@@ -3,6 +3,16 @@
  * Draft for manual review. Payloads other than TIME-AUTH are provisional.
  * Specification: common/SML_PROTOCOL.md. This header is the single shared
  * copy for the dsPIC and the ESP32; do not fork it.
+ * 2026-12-03 (2.9): SML-TIME-ESP (ESP->PIC, after each TIME-NTP): the
+ * servers the ESP follows and combines, a count of changes to its reference
+ * (another server, a new address, a restart of its line, the combined set,
+ * a step, a setting) and the latest's cause and time, and its crystal's
+ * frequency with the temperature compensation in it. For the PIC's
+ * measurement of its oscillator against NTP, which leaves out the minutes
+ * after a change. SML-STAT-OSC (PIC->ESP, every 10 s): the PIC's oscillator
+ * as each way of measuring it has it (the loop's estimate and its source,
+ * the stored value, NTP over hours), for statistics; neither end learns
+ * from the other's. No existing layout changes.
  * 2026-11-02 (2.5): class 0xF0 BOOT defined: BOOT-STATUS, BOOT-COMMAND,
  * BOOT-RESPONSE, BOOT-DATA, BOOT-DATA-RESPONSE, BOOT-VERIFY,
  * BOOT-VERIFY-RESPONSE. SML_ERROR_CRC and SML_ERROR_NOT_BLANK.
@@ -68,7 +78,7 @@
 #define SML_TZ_TRANSITION_MAX 8U
 #define SML_SETTINGS_SCHEMA   1U
 #define SML_PROTOCOL_MAJOR    2U
-#define SML_PROTOCOL_MINOR    8U
+#define SML_PROTOCOL_MINOR    9U
 
 #define SML_CLASS_TIME 0x10U
 #define SML_CLASS_TZ   0x20U
@@ -83,6 +93,7 @@
 #define SML_TIME_MEAS   0x13U // SML-TIME-MEAS
 #define SML_TIME_GNSS   0x20U // SML-TIME-GNSS
 #define SML_TIME_NTP    0x30U // SML-TIME-NTP
+#define SML_TIME_ESP    0x31U // SML-TIME-ESP: the ESP's reference and crystal (2.9)
 #define SML_TIME_RTC    0x40U // SML-TIME-RTC
 #define SML_TIME_LEAP   0x50U // SML-TIME-LEAP
 #define SML_TZ_STATE    0x01U // SML-TZ-STATE (replaces TZ-CURRENT)
@@ -94,6 +105,7 @@
 #define SML_STAT_NET      0x40U // SML-STAT-NET (ESP -> PIC)
 #define SML_STAT_SOURCES  0x50U // SML-STAT-SOURCES: the PIC's time sources, ranked
 #define SML_STAT_SYS      0x60U // SML-STAT-SYS: the PIC's firmware, uptime, reset cause
+#define SML_STAT_OSC      0x70U // SML-STAT-OSC: the PIC's oscillator, each way measured (2.9)
 #define SML_STAT_DEBUG    0xF0U // SML-STAT-DEBUG
 #define SML_CMD_USER      0x10U // SML-CMD-USER
 #define SML_CMD_RESPONSE  0x20U // SML-CMD-RESPONSE
@@ -275,6 +287,36 @@
 // The fastest the ESP slews a routine correction; anything faster is flagged
 // SML_NTP_CORRECTING while it lasts.
 #define SML_NTP_GENTLE_SLEW_PPM      5U
+// TIME-ESP flags
+#define SML_ESP_FOLLOWING       0x0001U // followed is a server
+#define SML_ESP_DISAGREE        0x0002U // the servers disagree (no majority)
+#define SML_ESP_FREQUENCY_VALID 0x0004U // crystal_ppb is an estimate, not a guess
+#define SML_ESP_TCOMP_ON        0x0008U // temperature compensation turned on
+#define SML_ESP_TCOMP_ACTIVE    0x0010U // ... and applied (it has a temperature)
+// TIME-ESP followed when none
+#define SML_ESP_FOLLOWED_NONE 0xFFU
+// TIME-ESP change_cause: what changed the ESP's reference last
+#define SML_ESP_CHANGE_NONE     0U // none since the ESP started
+#define SML_ESP_CHANGE_FOLLOWED 1U // another server followed
+#define SML_ESP_CHANGE_ADDRESS  2U // the followed server's address (its name looked up again)
+#define SML_ESP_CHANGE_RESTART  3U // the followed server's line started again (its time jumped)
+#define SML_ESP_CHANGE_COMBINED 4U // the set of servers combined
+#define SML_ESP_CHANGE_STEP     5U // the ESP's clock stepped
+#define SML_ESP_CHANGE_SETTING  6U // asymmetry or a server's offset changed
+// STAT-OSC flags
+#define SML_OSC_LOOP_VALID          0x0001U // loop_ppt: the loop's estimate is initialised
+#define SML_OSC_STORED_VALID        0x0002U // stored_ppt: a value is in flash
+#define SML_OSC_NTP_MEAN_VALID      0x0004U // ntp_mean_ppt, over ntp_mean_s
+#define SML_OSC_NTP_ESTIMATE_VALID  0x0008U // ntp_estimate_ppt and ntp_last_ppt
+#define SML_OSC_NTP_BLOCK_VALID     0x0010U // ntp_block_ppt
+#define SML_OSC_NTP_MEAN_TEMP_VALID 0x0020U // ntp_mean_centic
+#define SML_OSC_NTP_LAST_TEMP_VALID 0x0040U // ntp_last_centic
+#define SML_OSC_NTP_BLOCK_TEMP_VALID 0x0080U // ntp_block_centic
+#define SML_OSC_NTP_HOLDING         0x0100U // the loop holds the NTP mean now (NTP holdover)
+// TIME-ESP tcomp_source
+#define SML_ESP_TCOMP_DEFAULT 0U
+#define SML_ESP_TCOMP_LEARNT  1U
+#define SML_ESP_TCOMP_SET     2U
 #define SML_TZ_VALID                 0x0001U // single gating flag for the whole state
 #define SML_TZ_AMBIGUOUS             0x0002U // informational: best guess near a boundary
 #define SML_TZ_ENTRY_DST_ACTIVE      0x01U   // per-entry flag; includes negative DST
@@ -364,11 +406,13 @@
 #define SML_TIME_VCTCXO_BYTES   20U
 #define SML_TIME_GNSS_BYTES     54U
 #define SML_TIME_NTP_BYTES      42U
+#define SML_TIME_ESP_BYTES      32U
 #define SML_TIME_RTC_BYTES      34U
 #define SML_TIME_LEAP_BYTES     16U
 #define SML_TZ_ENTRY_BYTES      12U
 #define SML_TZ_STATE_BYTES      124U
 #define SML_STAT_UI_BYTES       32U
+#define SML_STAT_OSC_BYTES      52U
 #define SML_STAT_ENV_BYTES      14U
 #define SML_STAT_SUPPLY_BYTES   14U
 #define SML_SETTINGS_BODY_BYTES 28U
@@ -615,6 +659,53 @@ typedef struct
     int32_t last_offset_us;
     int32_t frequency_estimate_ppt;
 } SML_TIME_NTP_PAYLOAD;
+
+// SML-TIME-ESP, ESP->PIC, after each TIME-NTP: what the ESP's clock follows,
+// and its crystal. The reference's changes move the ESP's PPS by up to a few
+// hundred microseconds over the minutes after, within the gentle slew.
+typedef struct
+{
+    uint32_t pps_sequence;           // the edge, as the TIME-NTP before it
+    uint16_t flags;                  // SML_ESP_*
+    uint8_t followed;                // server number (0: DHCP's), or SML_ESP_FOLLOWED_NONE
+    uint8_t combined;                // bit n: server n in the combined estimate
+    uint8_t usable;                  // bit n: server n usable
+    uint8_t change_cause;            // SML_ESP_CHANGE_*, the latest
+    uint16_t reference_changes;      // since the ESP started; wraps
+    uint32_t reference_changed_utc;  // the latest's UTC; 0 none
+    int32_t crystal_ppb;             // the ESP's crystal, + = fast: compensation included
+    int32_t tcomp_ppb;               // of which the temperature compensation, + = fast
+    int16_t tcomp_ppb_per_c;         // in use (+ = fast when warmer)
+    int16_t tcomp_reference_centic;  // its reference temperature, 0.01 C
+    uint8_t tcomp_source;            // SML_ESP_TCOMP_*
+    uint8_t reserved1;
+    uint16_t reserved2;
+} SML_TIME_ESP_PAYLOAD;
+
+// SML-STAT-OSC, PIC->ESP, every 10 s and on request: the PIC's oscillator as
+// each way of measuring it has it, for statistics; + = fast, 10^-12. The
+// loop's estimate learns from the source it steers to (GNSS); the NTP
+// figures are the PIC's own measurement against the ESP's PPS over hours.
+typedef struct
+{
+    uint16_t flags;            // SML_OSC_*
+    uint8_t loop_source;       // SML_SOURCE_* the loop steers to now (as STAT-SOURCES selected)
+    uint8_t stored_source;     // SML_SOURCE_GNSS or _NTP: the entry stored_ppt is
+    uint32_t epoch_sequence;   // as TIME-PIC
+    int32_t loop_ppt;          // the loop's (Kalman) frequency estimate
+    int32_t stored_ppt;        // the value in flash a start seeds with, at the reference temperature
+    int32_t ntp_mean_ppt;      // against NTP: the mean over the last 6 h of 10-min blocks
+    uint32_t ntp_mean_s;       // ... the seconds in it
+    int32_t ntp_estimate_ppt;  // ... the 6 h windows combined, at the reference temperature
+    int32_t ntp_last_ppt;      // ... the latest window
+    int32_t ntp_block_ppt;     // ... the latest 10-min block
+    uint32_t ntp_blocks;       // blocks since the PIC started: a new one when this moves
+    uint16_t ntp_windows;      // windows since the PIC started
+    int16_t ntp_mean_centic;   // board temperature over the mean, 0.01 C
+    int16_t ntp_last_centic;   // ... over the latest window
+    int16_t ntp_block_centic;  // ... over the latest block
+    uint32_t ntp_counted_s;    // seconds counted since the PIC started
+} SML_STAT_OSC_PAYLOAD;
 
 /* SML-TIME-RTC, PIC -> ESP.
  * rtc_utc_seconds is current RTC reckoning, advanced from last successful read.
@@ -1247,6 +1338,8 @@ SML_SIZE_CHECK(SML_TIME_MEAS_PAYLOAD, SML_TIME_MEAS_BYTES);
 SML_SIZE_CHECK(SML_TIME_VCTCXO_PAYLOAD, SML_TIME_VCTCXO_BYTES);
 SML_SIZE_CHECK(SML_TIME_GNSS_PAYLOAD, SML_TIME_GNSS_BYTES);
 SML_SIZE_CHECK(SML_TIME_NTP_PAYLOAD, SML_TIME_NTP_BYTES);
+SML_SIZE_CHECK(SML_TIME_ESP_PAYLOAD, SML_TIME_ESP_BYTES);
+SML_SIZE_CHECK(SML_STAT_OSC_PAYLOAD, SML_STAT_OSC_BYTES);
 SML_SIZE_CHECK(SML_TIME_RTC_PAYLOAD, SML_TIME_RTC_BYTES);
 SML_SIZE_CHECK(SML_TIME_LEAP_PAYLOAD, SML_TIME_LEAP_BYTES);
 SML_SIZE_CHECK(SML_TZ_ENTRY, SML_TZ_ENTRY_BYTES);

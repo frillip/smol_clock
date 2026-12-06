@@ -250,6 +250,37 @@ int main(void)
     CHECK(shift.reacquisitions == 1 && shift.relock <= 20);
     CHECK(dropout.holdovers == DROPOUT_SECONDS && dropout.reacquisitions == 0);
     CHECK(dropout.worst_after < 3.0);
+
+    // NTP holdover: a profile that never teaches the filter holds the hold
+    // (osc_ntp's 6 h mean) when there is one, rate only; GNSS's never does.
+    {
+        EpochProfile ntp = epoch_profile_precise;
+        TimingSnapshot snap;
+        const int32_t hold = -93 * 65536 - 1234;
+        int32_t kalman_less_integral;
+
+        ntp.learn_frequency = false;
+        (void)run(0.0, 8, NONE, 0); // ends tracking
+        CHECK(epoch_control_state()->state == EPOCH_STATE_TRACK);
+        memset(&snap, 0, sizeof snap);
+        snap.timer.running_period = TIMING_NOMINAL_TICKS;
+        epoch_control_set_hold(true, hold);
+        (void)epoch_control_update(&snap, false, 0);
+        CHECK(!epoch_control_holding_ntp() && epoch_control_state()->commanded_offset_q16 != hold);
+        epoch_control_restart(&ntp, true); // a handover: still tracking
+        CHECK(epoch_control_state()->state == EPOCH_STATE_TRACK);
+        CHECK(epoch_control_holdover_offset_q16() == hold);
+        CHECK(epoch_control_update(&snap, false, 0).kind == EPOCH_UPDATE_HOLDOVER);
+        CHECK(epoch_control_holding_ntp() && epoch_control_state()->commanded_offset_q16 == hold);
+        // None yet: the Kalman estimate less the integral, as before.
+        epoch_control_set_hold(false, 0);
+        kalman_less_integral = epoch_control_holdover_offset_q16();
+        (void)epoch_control_update(&snap, false, 0);
+        CHECK(!epoch_control_holding_ntp() &&
+              epoch_control_state()->commanded_offset_q16 == kalman_less_integral);
+        printf("  NTP: holds the hold, %ld Q16 ticks; without, %ld\n", (long)hold,
+               (long)kalman_less_integral);
+    }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

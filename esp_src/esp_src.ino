@@ -99,6 +99,12 @@ static void service_ntp_report(void)
         return;
     }
     pic_link_send(SML_CLASS_TIME, SML_TIME_NTP, &report);
+    {
+        SML_TIME_ESP_PAYLOAD esp; // the same edge's: what the clock follows
+
+        ntp_esp_report(&esp);
+        pic_link_send(SML_CLASS_TIME, SML_TIME_ESP, &esp);
+    }
     if (ntp_is_synced() && wifi_link_is_up())
     {
         digitalWrite(BOARD_STATUS_LED_PIN, HIGH);

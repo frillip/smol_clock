@@ -8,8 +8,8 @@
 #include <stdint.h>
 
 #define PIC_VERSION_MAJOR 0
-#define PIC_VERSION_MINOR 3
-#define PIC_VERSION_PATCH 78
+#define PIC_VERSION_MINOR 4
+#define PIC_VERSION_PATCH 1
 
 #define PIC_VERSION_NUMBER                                                  \
     ((uint32_t)PIC_VERSION_MAJOR << 16 | (uint32_t)PIC_VERSION_MINOR << 8 | \

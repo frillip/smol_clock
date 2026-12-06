@@ -61,6 +61,7 @@ typedef struct
 {
     uint32_t sequence;    // as PpsMonitorEdge
     uint32_t observed_ms; // epoch_timer_ms() when seen
+    uint32_t stamp;       // as PpsMonitorEdge (sync/osc_ntp.h: periods over hours)
     bool valid;           // false until the first edge
 } PpsEdge;
 

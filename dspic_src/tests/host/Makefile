@@ -15,7 +15,7 @@ GNSS_SOURCES := $(C)/text.c host_console.c ../../platform/utc.c $(G)/ubx_parser.
 
 all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler test_acquire test_sync test_sources test_monitor test_console test_gnss test_uart2 \
      test_display test_scheduler test_sml test_timezone test_esp_link test_esp_report test_i2c test_rtc \
-     test_store test_settings test_epoch_resume test_brightness test_veml6040 test_bme280 test_controls test_buzzer test_beeps test_alarm test_menu test_set_time test_boot_layout test_boot test_fault test_spl_writer
+     test_store test_settings test_epoch_resume test_brightness test_veml6040 test_bme280 test_controls test_buzzer test_beeps test_alarm test_menu test_set_time test_boot_layout test_boot test_fault test_spl_writer test_osc_ntp
 	./test_format
 	./test_text
 	./test_utc
@@ -38,6 +38,7 @@ all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler te
 	./test_fault
 	./test_spl_writer
 	./test_timezone
+	./test_osc_ntp
 	./test_esp_link
 	./test_esp_report
 	./test_i2c
@@ -84,6 +85,10 @@ test_format: test_format.c ../../platform/format.c
 	$(CC) $(CFLAGS) -Wno-format-security -DFORMAT_TEST_HARDWARE_DIVIDE -o $@ $^
 
 test_utc: test_utc.c ../../platform/utc.c
+	$(CC) $(CFLAGS) -o $@ $^
+
+# The oscillator against NTP, from labelled ESP edges.
+test_osc_ntp: test_osc_ntp.c $(S)/osc_ntp.c
 	$(CC) $(CFLAGS) -o $@ $^
 
 # Fixed-point estimator and servo against double precision.
@@ -180,7 +185,7 @@ test_timezone: test_timezone.c $(U)/timezone.c ../../../common/sml.c ../../platf
 # The ESP link against a stand-in UART1 and stand-in reports, with the real
 # settings and store on the flash model.
 SETTINGS_SOURCES := ../../settings/settings.c ../../settings/store.c fake_flash/fake_flash.c \
-                    fake_control.c fake_source_rtc.c $(T)/kalman.c
+                    fake_control.c fake_source_rtc.c $(T)/kalman.c $(S)/osc_ntp.c
 test_esp_link: test_esp_link.c ../../esp/esp_link.c ../../../common/sml.c $(U)/timezone.c \
                ../../platform/utc.c ../../platform/boot.c $(C)/debug.c $(C)/text.c $(SETTINGS_SOURCES) \
                ../../esp/spl_writer.c ../../../common/boot_crc.c $(C)/print_queue.c
@@ -246,7 +251,7 @@ test_esp_report: test_esp_report.c ../../esp/esp_report.c $(U)/timezone.c ../../
 	      $(C)/print_queue.c
 
 clean:
-	rm -f test_format test_spl_writer test_fault test_rtc test_i2c i2c1_host.c test_text test_sync_link test_sources test_monitor pps_monitor_host.c test_utc test_numeric sim_new sim_old test_epoch_scheduler test_acquire test_sync test_console test_gnss test_uart2 test_display test_scheduler test_sml test_boot_layout test_boot test_timezone test_esp_link test_esp_report \
+	rm -f test_format test_osc_ntp test_spl_writer test_fault test_rtc test_i2c i2c1_host.c test_text test_sync_link test_sources test_monitor pps_monitor_host.c test_utc test_numeric sim_new sim_old test_epoch_scheduler test_acquire test_sync test_console test_gnss test_uart2 test_display test_scheduler test_sml test_boot_layout test_boot test_timezone test_esp_link test_esp_report \
 	      test_store test_settings test_epoch_resume test_brightness test_veml6040 test_bme280 test_controls test_buzzer test_beeps test_alarm test_menu test_set_time buzzer_host.c epoch_timer_host.c uart1_host.c uart2_host.c
 
 .PHONY: all clean

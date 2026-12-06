@@ -440,9 +440,20 @@ int main(void)
     }
 
     printf("The server followed goes quiet: the other that agrees takes over\n");
+    uint32_t changes_before = ntp_reference_changes();
     fake[1].answers = false;
     console.clear();
     run_s(2100);
+    // Another server followed: a change of reference (TIME-ESP), said in
+    // ntp tracking.
+    CHECK(ntp_reference_changes() > changes_before);
+    {
+        Stream out;
+        ntp_print_tracking(&out);
+        CHECK(contains(out.out, "Reference: ") &&
+              contains(out.out, "changes, the latest another server followed") &&
+              contains(out.out, " ago\n"));
+    }
     table = sources();
     CHECK(contains(table, "? 1 s1.example") && contains(table, "* 2 s2.example"));
     CHECK(contains(console, "NTP: poll of s1.example failed (no reply)") &&
@@ -674,6 +685,23 @@ int main(void)
         CHECK(ntp_take_report(&report));
         printf("  bound %.3f ms, clock error %+lld us\n", report.uncertainty_ns / 1e6,
                (long long)error_us());
+        // TIME-ESP, built with it: the same edge, the server followed and
+        // the set, the disagreement, the crystal.
+        {
+            SML_TIME_ESP_PAYLOAD esp;
+            int followed_now = contains(sources(), "* 1 ") ? 1 : contains(sources(), "* 2 ") ? 2 : -1;
+
+            ntp_esp_report(&esp);
+            CHECK(esp.pps_sequence == report.pps_sequence);
+            CHECK((esp.flags & SML_ESP_FOLLOWING) != 0U && esp.followed == followed_now);
+            CHECK((esp.flags & SML_ESP_DISAGREE) != 0U && (esp.flags & SML_ESP_FREQUENCY_VALID) != 0U);
+            CHECK((esp.combined & (1U << followed_now)) != 0U && (esp.usable & 0x06U) == 0x06U);
+            CHECK(esp.reference_changes == (uint16_t)ntp_reference_changes() &&
+                  esp.change_cause != SML_ESP_CHANGE_NONE && esp.reference_changed_utc != 0U);
+            // Without temperature compensation, the crystal is the model's
+            // frequency, as TIME-NTP's.
+            CHECK(esp.crystal_ppb == report.frequency_estimate_ppt / 1000 && esp.tcomp_ppb == 0);
+        }
         CHECK(report.uncertainty_ns > 20000000U - 1000000U);
         CHECK(report.uncertainty_ns > (uint32_t)(magnitude(error_us()) * 1000));
         // The one followed moves 6 ms (gently slewed, minutes): the bound,

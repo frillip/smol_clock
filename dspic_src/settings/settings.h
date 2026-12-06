@@ -24,15 +24,27 @@
  * sends as it starts make one write, not three), and is back in force at
  * start-up before the ESP has said anything.
  *
- * The oscillator's frequency, as the control loop learnt it from GNSS
- * (the Kalman estimate), is kept too, so the next start runs at it from
- * the first second rather than at nominal: free running before any source
- * is found, and an NTP-only start steps with it. It is written once the
- * loop has tracked a reference that teaches it for
- * SETTINGS_OSCILLATOR_TRACK_EPOCHS, and again when it has moved by
- * SETTINGS_OSCILLATOR_CHANGE_Q16, at most every SETTINGS_OSCILLATOR_EPOCHS;
- * and by a save (settings_save), if it differs at all, once the loop has
- * tracked that long.
+ * The oscillator's frequency is kept too, so the next start runs at it
+ * from the first second rather than at nominal: free running before any
+ * source is found, and an NTP-only start steps with it. Two entries, each
+ * referred to OSC_T_REF_CENTIC with OSC_TCOMP_PPB_PER_C (sync/osc_ntp.h),
+ * and stamped with the UTC second they were written:
+ *  - GNSS: the control loop's Kalman estimate, at the board temperature
+ *    then. Written once the loop has tracked a reference that teaches it
+ *    for SETTINGS_OSCILLATOR_TRACK_EPOCHS, and again when it has moved by
+ *    SETTINGS_OSCILLATOR_CHANGE_Q16, at most every SETTINGS_OSCILLATOR_EPOCHS;
+ *    and by a save (settings_save), if it differs at all, once the loop has
+ *    tracked that long.
+ *  - NTP: osc_ntp's estimate, each time a 6 h window closes (every clock,
+ *    GNSS or not: 4 writes a day).
+ * The start seeds with the one of less uncertainty: its own (GNSS
+ * SETTINGS_OSC_GNSS_PPB, NTP SETTINGS_OSC_NTP_PPB, or ..._NTP_SETTLED_PPB
+ * after SETTINGS_OSC_NTP_SETTLED windows) plus the oscillator's ageing,
+ * SETTINGS_OSC_AGEING_PPB_PER_DAY, over how much older it is than the
+ * other. At T_ref at first, then at the board temperature once there is
+ * one, if the loop is still acquiring (settings_oscillator_temperature).
+ * A version 1 record (the Kalman estimate alone) is read as a GNSS entry
+ * with neither temperature nor time.
  * This is not calibration_fosc_hz: that is a setting, changed only by
  * command.
  *
@@ -79,10 +91,27 @@
 // The stored oscillator frequency may differ from FCY by this much.
 #define SETTINGS_FOSC_LIMIT_PPM 1000UL
 
-// The oscillator record: version, flags (0), the Kalman estimate (period -
-// nominal, Q16 ticks), epochs tracked.
-#define SETTINGS_OSCILLATOR_VERSION      1U
-#define SETTINGS_OSCILLATOR_BYTES        12U
+// The oscillator record: version, flags (0), then the GNSS and the NTP
+// entries, SETTINGS_OSC_ENTRY_BYTES each: frequency (period - nominal, Q16
+// ticks, at T_ref if SETTINGS_OSC_TEMPERATURE), the coefficient it was
+// referred with (ppb/C, i16), the board temperature it was measured at
+// (0.01 C, i16), its uncertainty (ppb, u16), flags (SETTINGS_OSC_*, u16),
+// the UTC second written (u32), and its span (GNSS: epochs tracked, NTP:
+// windows combined; u32). Version 1: version, flags, the Kalman estimate,
+// epochs tracked (12 bytes).
+#define SETTINGS_OSCILLATOR_VERSION      2U
+#define SETTINGS_OSCILLATOR_BYTES        44U
+#define SETTINGS_OSCILLATOR_V1_BYTES     12U
+#define SETTINGS_OSC_ENTRY_BYTES         20U
+#define SETTINGS_OSC_VALID               0x0001U
+#define SETTINGS_OSC_TEMPERATURE         0x0002U // at T_ref; the temperature measured at is valid
+#define SETTINGS_OSC_UTC                 0x0004U // the UTC second is valid
+#define SETTINGS_OSC_GNSS_PPB            20U   // the Kalman filter's, tracking GNSS
+#define SETTINGS_OSC_NTP_PPB             100U  // one 6 h window
+#define SETTINGS_OSC_NTP_SETTLED_PPB     50U   // ... SETTINGS_OSC_NTP_SETTLED or more
+#define SETTINGS_OSC_NTP_SETTLED         4U
+#define SETTINGS_OSC_AGEING_PPB_PER_DAY  8U    // 3 ppm a year
+#define SETTINGS_OSC_UNDATED_PPB         1000UL // an entry of unknown age, against a dated one
 #define SETTINGS_OSCILLATOR_TRACK_EPOCHS 600UL                 // 10 min: the filter has settled
 #define SETTINGS_OSCILLATOR_EPOCHS       3600UL                // at most hourly
 #define SETTINGS_OSCILLATOR_CHANGE_Q16   ((int32_t)2 << 16)    // 2 ticks a second: 50 ppb
@@ -101,16 +130,35 @@
 #define SETTINGS_RTC_EPOCHS        3600UL // hourly, unless the RTC was written
 #define SETTINGS_RTC_RETRY_EPOCHS  60UL   // after a failure
 
+// The oscillator record's entries.
+#define SETTINGS_OSC_ENTRY_GNSS 0U
+#define SETTINGS_OSC_ENTRY_NTP  1U
+#define SETTINGS_OSC_ENTRIES    2U
+
+typedef struct
+{
+    uint16_t flags;           // SETTINGS_OSC_*
+    int32_t offset_q16;       // at T_ref if SETTINGS_OSC_TEMPERATURE, else as measured
+    int16_t ppb_per_c;        // the coefficient it was referred with
+    int16_t centic;           // the board temperature it was measured at
+    uint16_t uncertainty_ppb;
+    uint32_t utc_seconds;     // when written
+    uint32_t span;            // GNSS: epochs tracked; NTP: windows combined
+} SettingsOscEntry;
+
 typedef struct
 {
     bool loaded;              // settings came from the store at start-up
     bool load_rejected;       // a settings record was found but not used
     bool timezone_restored;   // a schedule came from the store at start-up
     bool oscillator_restored; // ... and the oscillator's frequency
+    uint8_t oscillator_seeded;    // ... from which entry (SETTINGS_OSC_ENTRY_*)
+    bool oscillator_reseeded;     // ... again, at the board temperature
     bool rtc_restored;        // ... and the RTC's measurement
     uint32_t saves;           // settings records written
     uint32_t timezone_saves;
-    uint32_t oscillator_saves;
+    uint32_t oscillator_saves;     // GNSS entries written
+    uint32_t oscillator_ntp_saves; // NTP entries written
     uint32_t rtc_saves;
     uint32_t save_failures;
 } SettingsStats;
@@ -160,5 +208,14 @@ void settings_print_stored(bool verbose);
 // The oscillator: the control loop's measurement, and what is stored for
 // the next start. verbose: the baseline setting, which nothing uses yet.
 void settings_print_oscillator(bool verbose);
+// The oscillator value in flash a start would seed with (period - nominal,
+// Q16 ticks, at T_ref), as loaded or last saved, and from which entry
+// (SETTINGS_OSC_ENTRY_*); false with none (STAT-OSC).
+bool settings_oscillator_stored(int32_t *offset_q16, uint8_t *entry);
+// Each board temperature (main.c): the first, while the loop is still
+// acquiring, seeds it again at that temperature.
+void settings_oscillator_temperature(bool valid, int32_t centic);
+// The time, each epoch (main.c): oscillator entries are stamped with it.
+void settings_epoch_time(bool known, uint32_t utc_seconds);
 
 #endif // SETTINGS_H

@@ -108,6 +108,13 @@ typedef struct
     EpochPhaseGate gate;
     EpochFractionalAccumulator fractional;
 
+    // For a profile that never teaches the filter (NTP): the oscillator as
+    // measured against it over hours (epoch_control_set_hold), held in
+    // holdover in place of the Kalman estimate less the integral.
+    bool hold_valid;
+    int32_t hold_offset_q16;
+    bool holding; // the latest period requested is it
+
     uint32_t filtered_pps_period; // Kalman estimate, whole ticks
     int32_t predicted_phase_q16;  // phase acted on, Q16 ticks
     int32_t commanded_offset_q16; // period - nominal, Q16 ticks
@@ -171,8 +178,17 @@ void epoch_control_free_run_step(int32_t ticks);
 // it is re-acquired after KALMAN_REJECT_LIMIT rejections.
 void epoch_control_seed(int32_t offset_q16);
 
-// The offset from nominal the loop would hold in holdover now: the Kalman
-// estimate less the servo integral, Q16 ticks.
+// Each epoch, before epoch_control_update(): what holdover from a profile
+// that never teaches the filter (NTP) holds, period - nominal, Q16 ticks
+// (osc_ntp_hold_q16: the 6 h mean, at the board temperature now). Rate
+// only: the phase is left as it is. Not valid: the Kalman estimate less the
+// servo integral, as for GNSS.
+void epoch_control_set_hold(bool valid, int32_t offset_q16);
+// The latest period requested was the hold.
+bool epoch_control_holding_ntp(void);
+
+// The offset from nominal the loop would hold in holdover now: the hold
+// (above), or the Kalman estimate less the servo integral, Q16 ticks.
 int32_t epoch_control_holdover_offset_q16(void);
 
 const EpochControl *epoch_control_state(void);

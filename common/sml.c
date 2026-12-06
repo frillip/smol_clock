@@ -25,6 +25,8 @@ static const uint8_t layout_time_vctcxo[] = {2, 1, 1, 4, 2, 4, 4, 2, 0};
 static const uint8_t layout_time_gnss[] = {2, 1, 1, 4, 4, 4, 2, 2, 2, 4,
                                            4, 4, 4, 4, 4, 2, 1, 1, 4, 0};
 static const uint8_t layout_time_ntp[] = {2, 1, 1, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 0};
+static const uint8_t layout_time_esp[] = {4, 2, 1, 1, 1, 1, 2, 4, 4, 4, 2, 2, 1, 1, 2, 0};
+static const uint8_t layout_stat_osc[] = {2, 1, 1, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 2, 2, 2, 4, 0};
 static const uint8_t layout_time_rtc[] = {2, 1, 1, 4, 4, 4, 2, 4, 4, 4, 4, 0};
 static const uint8_t layout_time_leap[] = {2, 1, 1, 2, 1, 1, 4, 4, 0};
 static const uint8_t layout_tz_state[] = {2,
@@ -86,6 +88,7 @@ static const SmlMessage messages[] = {
     {SML_CLASS_TIME, SML_TIME_MEAS, SML_TIME_MEAS_BYTES, PIC, layout_time_meas, "TIME-MEAS"},
     {SML_CLASS_TIME, SML_TIME_GNSS, SML_TIME_GNSS_BYTES, PIC, layout_time_gnss, "TIME-GNSS"},
     {SML_CLASS_TIME, SML_TIME_NTP, SML_TIME_NTP_BYTES, ESP, layout_time_ntp, "TIME-NTP"},
+    {SML_CLASS_TIME, SML_TIME_ESP, SML_TIME_ESP_BYTES, ESP, layout_time_esp, "TIME-ESP"},
     {SML_CLASS_TIME, SML_TIME_RTC, SML_TIME_RTC_BYTES, PIC, layout_time_rtc, "TIME-RTC"},
     {SML_CLASS_TIME, SML_TIME_LEAP, SML_TIME_LEAP_BYTES, ESP, layout_time_leap, "TIME-LEAP"},
     {SML_CLASS_TZ, SML_TZ_STATE, SML_TZ_STATE_BYTES, ESP, layout_tz_state, "TZ-STATE"},
@@ -99,6 +102,7 @@ static const SmlMessage messages[] = {
     {SML_CLASS_STAT, SML_STAT_SOURCES, SML_STAT_SOURCES_BYTES, PIC, layout_stat_sources,
      "STAT-SOURCES"},
     {SML_CLASS_STAT, SML_STAT_SYS, SML_STAT_SYS_BYTES, PIC, layout_stat_sys, "STAT-SYS"},
+    {SML_CLASS_STAT, SML_STAT_OSC, SML_STAT_OSC_BYTES, PIC, layout_stat_osc, "STAT-OSC"},
     {SML_CLASS_STAT, SML_STAT_DEBUG, 0U, PIC, layout_text, "STAT-DEBUG"},
     {SML_CLASS_CMD, SML_CMD_USER, SML_CMD_USER_BYTES, PIC | ESP, layout_cmd_user, "CMD-USER"},
     {SML_CLASS_CMD, SML_CMD_RESPONSE, SML_CMD_RESPONSE_BYTES, PIC | ESP, layout_cmd_response,

@@ -17,6 +17,7 @@
 #include "../../ui/display.h"
 #include "../../ui/timezone.h"
 #include "fake_control.h"
+#include "../../sync/osc_ntp.h"
 #include "fake_flash/fake_flash.h"
 #include "fake_source_rtc.h"
 
@@ -285,10 +286,119 @@ int main(void)
         memset(record, 0, sizeof record);
         sml_put_u16(record, SETTINGS_OSCILLATOR_VERSION);
         sml_put_u32(&record[4], (uint32_t)(SETTINGS_OSCILLATOR_LIMIT_Q16 + 1));
+        sml_put_u16(&record[4 + 10], SETTINGS_OSC_VALID);
         CHECK(store_write(SETTINGS_RECORD_OSCILLATOR, record, sizeof record) == STORE_OK);
         fake_control_seeds = 0;
         restart();
         CHECK(!settings_stats()->oscillator_restored && fake_control_seeds == 0);
+        // A version 1 record: a GNSS entry, with neither temperature nor time.
+        memset(record, 0, sizeof record);
+        sml_put_u16(record, 1U);
+        sml_put_u32(&record[4], (uint32_t)estimate);
+        sml_put_u32(&record[8], 7200U);
+        CHECK(store_write(SETTINGS_RECORD_OSCILLATOR, record, SETTINGS_OSCILLATOR_V1_BYTES) ==
+              STORE_OK);
+        restart();
+        CHECK(settings_stats()->oscillator_restored && fake_control_seeds == 1 &&
+              fake_control_seed_q16 == estimate &&
+              settings_stats()->oscillator_seeded == SETTINGS_OSC_ENTRY_GNSS);
+        settings_print_stored(false);
+    }
+    // Version 2: GNSS and NTP entries at T_ref, dated; the start seeds with
+    // the one of less uncertainty, then at the board temperature.
+    {
+        const int32_t estimate = (int32_t)(-76L * 65536L); // -1.900 ppm
+        OscNtpState *ntp = (OscNtpState *)osc_ntp_state();
+        int32_t value;
+        uint8_t entry;
+
+        epoch = 20000;
+        fake_flash_wipe(0xFFFFU);
+        fake_control_seeds = 0;
+        osc_ntp_init();
+        restart();
+        CHECK(!settings_oscillator_stored(&value, &entry));
+        // GNSS at 35.00 C: stored at T_ref, 5 C x -20 ppb/C = -100 ppb
+        // (4 ticks) less slow.
+        settings_epoch_time(true, 1764800000UL);
+        settings_oscillator_temperature(true, 3500);
+        fake_control_tracking(estimate, SETTINGS_OSCILLATOR_TRACK_EPOCHS);
+        settings_service(epoch++, true);
+        CHECK(settings_stats()->oscillator_saves == 1 && settings_stats()->oscillator_ntp_saves == 0);
+        CHECK(settings_oscillator_stored(&value, &entry) && entry == SETTINGS_OSC_ENTRY_GNSS &&
+              value == estimate + 4 * 65536);
+        // The same estimate at another temperature has moved at T_ref.
+        settings_oscillator_temperature(true, 3400);
+        settings_service(epoch + SETTINGS_OSCILLATOR_EPOCHS, true);
+        CHECK(settings_stats()->oscillator_saves == 1); // 20 ppb: under the threshold
+        // NTP: each window as it closes, at T_ref (osc_ntp's), not before.
+        settings_service(epoch++, true);
+        CHECK(settings_stats()->oscillator_ntp_saves == 0);
+        ntp->windows = 1;
+        ntp->estimate_ppb = -2300;
+        ntp->last_temperature_valid = true;
+        ntp->last_temperature_centic = 3120;
+        settings_epoch_time(true, 1764800000UL + 6U * 3600U);
+        settings_service(epoch++, true);
+        CHECK(settings_stats()->oscillator_ntp_saves == 1);
+        settings_service(epoch++, true);
+        CHECK(settings_stats()->oscillator_ntp_saves == 1); // the same window
+        // GNSS (+/-20 ppb) still the better: 6 h older is no older by days.
+        CHECK(settings_oscillator_stored(&value, &entry) && entry == SETTINGS_OSC_ENTRY_GNSS);
+        settings_print_stored(false);
+        // The next start: at T_ref, then at the first board temperature,
+        // while the loop has no reference yet.
+        memset(&fake_control, 0, sizeof(fake_control));
+        fake_control_seeds = 0;
+        restart();
+        CHECK(fake_control_seeds == 1 && fake_control_seed_q16 == estimate + 4 * 65536);
+        settings_oscillator_temperature(false, 0); // none: nothing
+        CHECK(fake_control_seeds == 1);
+        settings_oscillator_temperature(true, 3500);
+        CHECK(fake_control_seeds == 2 && fake_control_seed_q16 == estimate &&
+              settings_stats()->oscillator_reseeded);
+        settings_oscillator_temperature(true, 2500); // once only
+        CHECK(fake_control_seeds == 2);
+        // ... not once it has a reference.
+        fake_control_seeds = 0;
+        restart();
+        fake_control.reference_epochs = 1;
+        settings_oscillator_temperature(true, 3500);
+        CHECK(fake_control_seeds == 1 && !settings_stats()->oscillator_reseeded);
+        // NTP a month newer: GNSS ages 30 x 8 ppb past it.
+        osc_ntp_init();
+        ntp->windows = SETTINGS_OSC_NTP_SETTLED;
+        ntp->estimate_ppb = -2300;
+        ntp->last_temperature_valid = true;
+        ntp->last_temperature_centic = 3000;
+        settings_epoch_time(true, 1764800000UL + 30UL * 86400UL);
+        settings_service(epoch++, true);
+        CHECK(settings_stats()->oscillator_ntp_saves == 1);
+        CHECK(settings_oscillator_stored(&value, &entry) && entry == SETTINGS_OSC_ENTRY_NTP &&
+              value == -92 * 65536);
+        fake_control_seeds = 0;
+        restart();
+        CHECK(settings_stats()->oscillator_seeded == SETTINGS_OSC_ENTRY_NTP &&
+              fake_control_seed_q16 == -92 * 65536);
+        settings_print_start(true);
+        settings_print_oscillator(false);
+        // An entry referred with another coefficient: taken back to the
+        // temperature it was measured at, then referred with ours. -25 ppb/C
+        // measured at 35.00 C: 25 ppb (a tick) slower at T_ref by -20.
+        {
+            uint8_t record[SETTINGS_OSCILLATOR_BYTES];
+
+            memset(record, 0, sizeof record);
+            sml_put_u16(record, SETTINGS_OSCILLATOR_VERSION);
+            sml_put_u32(&record[4], (uint32_t)estimate);
+            sml_put_u16(&record[4 + 4], (uint16_t)(int16_t)-25);
+            sml_put_u16(&record[4 + 6], 3500U);
+            sml_put_u16(&record[4 + 8], SETTINGS_OSC_GNSS_PPB);
+            sml_put_u16(&record[4 + 10], SETTINGS_OSC_VALID | SETTINGS_OSC_TEMPERATURE);
+            CHECK(store_write(SETTINGS_RECORD_OSCILLATOR, record, sizeof record) == STORE_OK);
+            restart();
+            CHECK(fake_control_seed_q16 == estimate - 65536);
+        }
     }
     // The RTC's record: written at once after the RTC was written, else at
     // most every SETTINGS_RTC_EPOCHS; given back at the next start.

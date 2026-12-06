@@ -53,6 +53,10 @@ NTP_GNSS = """NTP vs GNSS at 2026-11-16T07:28:58Z: latest 142.0 us (+ = NTP ahea
 
 OSC = """Oscillator: 39999925.476 Hz (-1.863 ppm), measured
   Stored: 39999924.369 Hz (-1.891 ppm), over 10d 17:13:32
+NTP: -1.874 ppm mean over 4.5 h (of 6 h), board 33.41 C
+  Last 10 min: -1.869 ppm, board 33.52 C (block 27)
+  ESP: following 0, combining 0 1, 2 reference changes (servers combined, 14 min ago); crystal -0.812 ppm, of it temperature -0.112 ppm (-166 ppb/C)
+  Estimate: -1.880 ppm from 3 windows of 6 h, last -1.877 ppm at 33.02 C; next in 1.5 h of counting
 """
 
 ESP = """ESP 0.3.64 (SMOL_CLOCK_06D350), up 00:33:01, last reset: software
@@ -154,6 +158,22 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(row["osc_measured_ppm"], "-1.863")
         self.assertEqual(row["osc_stored_ppm"], "-1.891")
         self.assertEqual(row["osc_stored_over"], "10d 17:13:32")
+        self.assertEqual(row["osc_ntp_mean_ppm"], "-1.874")
+        self.assertEqual(row["osc_ntp_mean_h"], "4.5")
+        self.assertEqual(row["osc_ntp_board_c"], "33.41")
+        self.assertEqual(row["osc_ntp_estimate_ppm"], "-1.880")
+        self.assertEqual(row["osc_ntp_windows"], "3")
+        self.assertEqual(row["osc_ntp_last_ppm"], "-1.877")
+        self.assertEqual(row["osc_ntp_last_c"], "33.02")
+        self.assertEqual(row["osc_ntp_block"], "27")
+        self.assertEqual(row["osc_ntp_block_ppm"], "-1.869")
+        self.assertEqual(row["osc_ntp_block_c"], "33.52")
+        self.assertEqual(row["osc_ntp_esp_followed"], "0")
+        self.assertEqual(row["osc_ntp_esp_combined"], "0 1")
+        self.assertEqual(row["osc_ntp_esp_changes"], "2")
+        self.assertEqual(row["osc_ntp_esp_change"], "servers combined")
+        self.assertEqual(row["osc_ntp_esp_crystal_ppm"], "-0.812")
+        self.assertEqual(row["osc_ntp_esp_tcomp_ppm"], "-0.112")
         self.assertEqual(row["loop_longest_ns"], 19750000000)
         self.assertEqual(row["loop_longest_by"], "telnet")
         self.assertEqual(row["loop_slow_passes"], "2")
@@ -229,6 +249,52 @@ class ParseTest(unittest.TestCase):
     def test_telnet_stripped(self):
         self.assertEqual(clock_monitor.strip_telnet(bytes([255, 251, 1]) + b"a\r\nb" +
                                                     bytes([255, 255])), "a\nb\xff".replace("\xff", "�"))
+
+
+OSC_TREF = """Oscillator: 39999925.476 Hz (-1.863 ppm), measured
+  Stored: GNSS 39999928.000 Hz (-1.800 ppm) at 30.00 C (measured at 35.00 C), +/-20 ppb, over 10d 17:13:32, 2026-12-03T22:13:20Z
+          NTP  39999908.000 Hz (-2.300 ppm) at 30.00 C (measured at 31.20 C), +/-100 ppb, 1 window, 2026-12-04T04:13:20Z (a start uses this)
+NTP: -2.350 ppm mean over 6.0 h, board 31.20 C (-2.326 ppm at 30.00 C)
+  Last 10 min: -2.341 ppm, board 31.40 C (block 40)
+  Hold: -2.354 ppm at 31.40 C now
+  Estimate: -2.326 ppm at 30.00 C from 1 window of 6 h, last -2.350 ppm at 31.20 C; next in 5.0 h of counting
+"""
+
+
+class TrefTest(unittest.TestCase):
+    """osc since the record's two entries and the reference temperature."""
+
+    def test_osc_tref(self):
+        row = {}
+        clock_monitor.parse_osc(OSC_TREF, row)
+        self.assertEqual(row["osc_stored_ppm"], "-1.800")
+        self.assertEqual(row["osc_stored_over"], "10d 17:13:32")
+        self.assertEqual(row["osc_stored_ntp_ppm"], "-2.300")
+        self.assertEqual(row["osc_stored_ntp_windows"], "1")
+        self.assertEqual(row["osc_stored_use"], "NTP")
+        self.assertEqual(row["osc_ntp_mean_ppm"], "-2.350")
+        self.assertEqual(row["osc_ntp_board_c"], "31.20")
+        self.assertEqual(row["osc_ntp_mean_ref_ppm"], "-2.326")
+        self.assertEqual(row["osc_ntp_hold_ppm"], "-2.354")
+        self.assertEqual(row["osc_ntp_estimate_ppm"], "-2.326")
+        self.assertEqual(row["osc_ntp_last_ppm"], "-2.350")
+        self.assertEqual(row["osc_ntp_last_c"], "31.20")
+        # GNSS first: the stored GNSS entry used, the NTP one NONE.
+        row = {}
+        clock_monitor.parse_osc("  Stored: GNSS 39999928.000 Hz (-1.800 ppm), +/-20 ppb, over 00:10:00 "
+                                "(a start uses this)\n          NTP  NONE\n", row)
+        self.assertEqual(row["osc_stored_over"], "00:10:00")
+        self.assertEqual(row["osc_stored_use"], "GNSS")
+        self.assertNotIn("osc_stored_ntp_ppm", row)
+
+    def test_status_holding(self):
+        row = {}
+        clock_monitor.parse_status("Osc:      NTP -2.349 ppm over 6.0 h, estimate -2.350 ppm at T_ref "
+                                   "(3 windows), HOLDING; stored -1.891 ppm (NTP)\n", row)
+        self.assertEqual(row["osc_ntp_holding"], 1)
+        row = {}
+        clock_monitor.parse_status("Osc:      NTP -2.349 ppm over 6.0 h\n", row)
+        self.assertEqual(row["osc_ntp_holding"], 0)
 
 
 class SampleTest(unittest.TestCase):

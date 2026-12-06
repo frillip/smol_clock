@@ -74,6 +74,7 @@ void pps_monitor_edge(PpsInput input, PpsEdge *edge)
     __builtin_disi(0x3FFF);
     edge->sequence = watch->sequence;
     edge->observed_ms = watch->observed_ms;
+    edge->stamp = watch->stamp;
     edge->valid = watch->seen;
     __builtin_disi(0);
 }

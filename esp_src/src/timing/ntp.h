@@ -74,6 +74,11 @@ bool ntp_utc_at(int64_t local_us, int64_t *utc_us);
 
 // After each ESP PPS edge: the TIME-NTP labelling it. True once per edge.
 bool ntp_take_report(SML_TIME_NTP_PAYLOAD *payload);
+// The TIME-ESP built with it (sent after it): what the clock follows, how
+// often that has changed, and the crystal (sml_proto.h).
+void ntp_esp_report(SML_TIME_ESP_PAYLOAD *payload);
+// Changes to the clock's reference since start (TIME-ESP reference_changes).
+uint32_t ntp_reference_changes(void);
 
 // The usable servers have no majority (ntp_select.h): the clock follows
 // one the others do not vouch for.

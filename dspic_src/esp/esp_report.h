@@ -60,6 +60,10 @@ bool esp_report_show(uint32_t topic, bool verbose, uint32_t now_ms);
 // STAT-SYS: firmware version, uptime in epochs, reset cause, and the
 // longest main-loop pass since the previous one (which this restarts).
 void esp_report_stat_sys(uint32_t epoch_sequence, SML_STAT_SYS_PAYLOAD *payload);
+// STAT-OSC: the oscillator as the loop, the flash and NTP over hours have it.
+void esp_report_stat_osc(uint32_t epoch_sequence, SML_STAT_OSC_PAYLOAD *payload);
+// Q16 ticks a second (period - nominal) in 10^-12, rounded.
+int32_t esp_report_q16_ppt(int32_t offset_q16);
 // "PIC 0.1.0, up 00:20:34, last reset: power-on": up in epochs. verbose:
 // RCON too.
 void esp_report_print_system(bool verbose);

@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.8 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 8) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.9 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 9) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -121,6 +121,7 @@ The "V2+ PIC" column in the message catalogue and the command table records what
 | | 0x13 | TIME-MEAS | PIC→ESP | 40 | ✓ Sent | Every epoch |
 | | 0x20 | TIME-GNSS | PIC→ESP | 54 | ✓ Sent | Every epoch |
 | | 0x30 | TIME-NTP | ESP→PIC | 42 | ✓ Labels the ESP PPS for the NTP sync source; `CORRECTING` holds the PIC's frequency estimate | Every ESP PPS while NTP time is valid |
+| | 0x31 | TIME-ESP | ESP→PIC | 32 | ✓ Leaves the minutes after a reference change out of the oscillator's measurement against NTP; shown in `osc` | After each TIME-NTP (2.9) |
 | | 0x40 | TIME-RTC | PIC→ESP | 34 | ✓ Sent | Every epoch |
 | | 0x50 | TIME-LEAP | ESP→PIC | 16 | ✓ Applied | On change, and periodically |
 | 0x20 TZ | 0x01 | TZ-STATE | ESP→PIC | 124 | ✓ Applied | On change, after a PIC reset, and every ~10 minutes |
@@ -132,6 +133,7 @@ The "V2+ PIC" column in the message catalogue and the command table records what
 | | 0x40 | STAT-NET | ESP→PIC | 24 | ✓ Received and held | On change, and every 10 seconds |
 | | 0x50 | STAT-SOURCES | PIC→ESP | 108 | ✓ Sent | On change, every 10 seconds, and on request |
 | | 0x60 | STAT-SYS | PIC→ESP | 16 | ✓ Sent | Every epoch in SML mode, and on request |
+| | 0x70 | STAT-OSC | PIC→ESP | 52 | ✓ Sent | Every 10 seconds, and on request (2.9) |
 | | 0xF0 | STAT-DEBUG | PIC→ESP | 1–240 | ✓ Sent in SML mode | As text is produced |
 | 0x80 CMD | 0x10 | CMD-USER | Both ways | 10 | ✓ Runs PIC codes, sends ESP codes | On demand |
 | | 0x20 | CMD-RESPONSE | Both ways | 12 | ✓ | One per command |
@@ -301,6 +303,30 @@ _ESP network time. ESP→PIC, 42 bytes._
 The ESP sends TIME-NTP after each of its PPS edges. That gives the PIC an edge on RB15 and a label for it, which is what an NTP sync source needs. The V2+ PIC pairs each one with the latest ESP edge it has seen (`sync/source_ntp.c`), and corrects that edge by `utc_phase_ns` when steering to it.
 
 `last_update_utc` changes at every NTP poll, and each poll brings a correction. A routine correction is slewed in no faster than `SML_NTP_GENTLE_SLEW_PPM` (5ppm), spread over about two poll intervals, so the edge moves by at most a few microseconds from one second to the next and a receiver can simply follow it. A step, or a correction large enough to be slewed faster, sets `CORRECTING` for as long as it lasts: the edge is then moving faster than any tracking loop should believe, and a receiver may hold its frequency estimate or re-acquire.
+
+## TIME-ESP (0x31)
+
+_The ESP's clock: what it follows, and its crystal. ESP→PIC, 32 bytes. Since 2.9; an older ESP does not send it, an older PIC counts it as unknown and drops it._
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | pps_sequence | u32 | The ESP PPS edge, as the TIME-NTP just before it |
+| 4 | flags | u16 | Bit 0 `FOLLOWING` (a server is followed), 1 `DISAGREE` (the usable servers have no majority), 2 `FREQUENCY_VALID` (`crystal_ppb` an estimate), 3 `TCOMP_ON`, 4 `TCOMP_ACTIVE` (temperature compensation on, and applied) |
+| 6 | followed | u8 | Server number followed (0 the DHCP server's, 1–4 those set), `0xFF` none |
+| 7 | combined | u8 | Bit n: server n in the combined estimate |
+| 8 | usable | u8 | Bit n: server n usable |
+| 9 | change_cause | u8 | `SML_ESP_CHANGE_*`: the latest change of reference |
+| 10 | reference_changes | u16 | Changes of reference since the ESP started; wraps |
+| 12 | reference_changed_utc | u32 | UTC of the latest; 0 none |
+| 16 | crystal_ppb | i32 | The ESP's crystal against UTC, 10⁻⁹, + = fast: its clock model's frequency (TIME-NTP's `frequency_estimate_ppt`) and the temperature compensation together |
+| 20 | tcomp_ppb | i32 | Of which the temperature compensation now, 10⁻⁹, + = fast |
+| 24 | tcomp_ppb_per_c | i16 | The coefficient in use, ppb/°C, + = fast when warmer |
+| 26 | tcomp_reference_centic | i16 | Its reference temperature, 0.01 °C (0 until known) |
+| 28 | tcomp_source | u8 | `SML_ESP_TCOMP_*`: 0 `DEFAULT`, 1 `LEARNT`, 2 `SET` |
+| 29 | reserved | u8 | 0 |
+| 30 | reserved | u16 | 0 |
+
+A **change of reference** is anything that moves what the ESP's clock steers to: another server followed (`FOLLOWED` 1), the followed server's address changed, its name having been looked up again (`ADDRESS` 2), the followed server's line started again after its time jumped (`RESTART` 3), the set of servers combined changed (`COMBINED` 4), the ESP's clock stepped, other than the step that first set it (`STEP` 5), or the asymmetry or a server's offset was changed (`SETTING` 6). The ESP then slews to the new reference, gently, over the next minutes, so its edges are a few hundred microseconds from where they were. The V2+ PIC leaves the 10 minutes after a change out of its measurement of its oscillator against NTP (`sync/osc_ntp.c`). Diagnostic otherwise: the PIC does not take the ESP's frequency into its own estimate.
 
 ## TIME-RTC (0x40)
 
@@ -648,6 +674,36 @@ STAT-SYS is the PIC's counterpart to the uptime and version in STAT-NET: what th
 
 The PIC sends STAT-SYS every epoch in SML mode, last of the epoch's messages, so the uptime the ESP shows keeps up and a restart is heard about straight away; and on `REQUEST_MESSAGE`. The ESP shows the version, uptime and reset cause in its status, and prints a line when the uptime drops.
 
+## STAT-OSC (0x70)
+
+_The PIC's oscillator, as each way of measuring it has it. PIC→ESP, 52 bytes. Since 2.9._
+
+For statistics: the loop's estimate (learnt from the source it steers to, GNSS on a GNSS clock), the value in flash, and the PIC's own measurement against NTP over hours. Frequencies are 10⁻¹², + = fast (more ticks than nominal in a second), as TIME-CTRL's `frequency_offset_q16`. Neither end takes the other's figures into its own estimates: the PIC works out its oscillator itself, the ESP its crystal (TIME-ESP).
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | flags | u16 | Bit 0 `LOOP_VALID`, 1 `STORED_VALID`, 2 `NTP_MEAN_VALID`, 3 `NTP_ESTIMATE_VALID` (estimate and last), 4 `NTP_BLOCK_VALID`, 5 `NTP_MEAN_TEMP_VALID`, 6 `NTP_LAST_TEMP_VALID`, 7 `NTP_BLOCK_TEMP_VALID`, 8 `NTP_HOLDING` (the loop holds the NTP mean now: holdover after NTP) |
+| 2 | loop_source | u8 | `SML_SOURCE_*` the loop steers to now, as STAT-SOURCES `selected` (`HOLDOVER`, `NONE`) |
+| 3 | stored_source | u8 | `SML_SOURCE_GNSS` or `SML_SOURCE_NTP`: the stored entry `stored_ppt` is |
+| 4 | epoch_sequence | u32 | As TIME-PIC |
+| 8 | loop_ppt | i32 | The loop's (Kalman) frequency estimate |
+| 12 | stored_ppt | i32 | The value in flash a start would seed with, at the reference temperature: the GNSS entry (the loop's, as last saved) or the NTP one (the estimate below, as last saved), whichever is of less uncertainty |
+| 16 | ntp_mean_ppt | i32 | Against NTP: the mean over the last 6 hours of 10-minute blocks, as measured |
+| 20 | ntp_mean_s | u32 | The seconds counted in it |
+| 24 | ntp_estimate_ppt | i32 | The 6-hour windows combined (the first alone, then each with weight 1/n, n at most 8), each at the reference temperature |
+| 28 | ntp_last_ppt | i32 | The latest window, as measured (at `ntp_last_centic`) |
+| 32 | ntp_block_ppt | i32 | The latest 10-minute block |
+| 36 | ntp_blocks | u32 | Blocks since the PIC started: a new block when it moves |
+| 40 | ntp_windows | u16 | Windows since the PIC started |
+| 42 | ntp_mean_centic | i16 | Board temperature over the mean, 0.01 °C |
+| 44 | ntp_last_centic | i16 | … over the latest window |
+| 46 | ntp_block_centic | i16 | … over the latest block |
+| 48 | ntp_counted_s | u32 | Seconds counted against NTP since the PIC started |
+
+The reference temperature is the V2+ PIC's, 30.00 °C, and its coefficient -20 ppb/°C: f(30 °C) = f(T) + 20 ppb/°C × (T − 30 °C). The ESP can refer the other figures with their temperatures in the same way.
+
+The NTP figures are the oscillator's ticks between the ESP's PPS edges, while the ESP says its NTP time is good and has not just changed its reference (TIME-NTP, TIME-ESP); the V2+ PIC's `osc` shows them and why seconds were left out. The PIC sends STAT-OSC every epoch numbered 3 more than a multiple of 10, and on `REQUEST_MESSAGE`. The ESP shows it in its status: `Osc:      NTP -2.349 ppm over 6.0 h, estimate -2.326 ppm at T_ref (3 windows), HOLDING; stored -1.891 ppm (GNSS)`.
+
 # CMD class (0x80)
 
 ## CMD-USER (0x10)
@@ -670,7 +726,7 @@ Commands run by the PIC:
 | Code | Command | Argument | V2+ PIC |
 | --- | --- | --- | --- |
 | 0x0001 | `SHOW` | `SML_SHOW_*` topic, \| `SML_SHOW_VERBOSE` (0x0100) | ✓ Prints the topic as STAT-DEBUG, then ACK: what each module is doing, in words, or with `SML_SHOW_VERBOSE` its counters and internals too. An unknown topic, or another bit set, is NACK `ARGUMENT` |
-| 0x0002 | `REQUEST_MESSAGE` | class << 8 \| ID (upper 16 bits zero) | ✓ For TIME-AUTH, TIME-PIC, TIME-CTRL, TIME-MEAS, TIME-GNSS, STAT-UI, STAT-ENV, STAT-SOURCES, STAT-SETTINGS and STAT-SYS: the message, then ACK. Others: NACK UNSUPPORTED |
+| 0x0002 | `REQUEST_MESSAGE` | class << 8 \| ID (upper 16 bits zero) | ✓ For TIME-AUTH, TIME-PIC, TIME-CTRL, TIME-MEAS, TIME-GNSS, STAT-UI, STAT-ENV, STAT-SOURCES, STAT-SETTINGS, STAT-SYS and STAT-OSC: the message, then ACK. Others: NACK UNSUPPORTED |
 | 0x0010 | `SAVE` | — | ✓ ACCEPTED, then ACK once the settings (and the debug mask, and the oscillator) are stored, within a second or so, or NACK `STORAGE` / `VERIFY`. NACK `BUSY` while one is under way |
 | 0x0011 | `DEFAULTS` | — | ✓ Applies the factory settings, and the debug mask none, to the running settings, then ACK. Nothing is stored until `SAVE` |
 | 0x0020 | `SET_RTC` | UTC seconds | ✓ Writes the PCF8563 to the nearest second (2000 onwards; else NACK ARGUMENT), ACK once started; NACK STATE with no RTC, BUSY while the RTC source is searching or setting it. The RTC is printed once read back and its second found again. The clock's own time is not changed, but while it is synchronised its next check (every 6 hours) sets the RTC back to the clock's time |
@@ -879,7 +935,7 @@ Each message has an entry in a table with its class, ID, fixed length (0 for STA
 
 ## ESP
 
-The ESP side is described in the [ESP firmware README](../esp_src/README.md). In outline, it announces SML mode with CMD-USER `SHOW` (`SML_SHOW_ALL`) at start, treats STAT-DEBUG and any text outside frames as console output, pairs each TIME-AUTH with the epoch edge captured on GPIO27, sends TIME-NTP after every ESP PPS edge, STAT-NET on change and every 10 seconds, TZ-STATE and TIME-LEAP as described above, and answers the PIC's `SML_USER_ESP_*` commands.
+The ESP side is described in the [ESP firmware README](../esp_src/README.md). In outline, it announces SML mode with CMD-USER `SHOW` (`SML_SHOW_ALL`) at start, treats STAT-DEBUG and any text outside frames as console output, pairs each TIME-AUTH with the epoch edge captured on GPIO27, sends TIME-NTP after every ESP PPS edge and TIME-ESP after it, STAT-NET on change and every 10 seconds, TZ-STATE and TIME-LEAP as described above, and answers the PIC's `SML_USER_ESP_*` commands.
 
 The ESP's NTP clock slews each routine correction in at 5ppm or less over about two poll intervals, and polls more often while its corrections are large (from 128 seconds up to `ntp.interval`). A step or a faster slew sets TIME-NTP `CORRECTING`.
 
@@ -917,10 +973,12 @@ A TIME-MEAS record plus the TIME-CTRL fields worth keeping comes to about 60 byt
 | STAT-DEBUG | PIC | As text is produced |
 | STAT-SOURCES | PIC | On change (at most once an epoch), every 10 seconds, and before the ACK to a `REQUEST_MESSAGE` for it |
 | STAT-SYS | PIC | Every epoch in SML mode, after STAT-SOURCES |
+| STAT-OSC | PIC | Every epoch numbered 3 more than a multiple of 10, before STAT-SETTINGS and STAT-SYS, and before the ACK to a `REQUEST_MESSAGE` for it (2.9) |
 | CMD-RESPONSE | Both | One per CMD-USER or CMD-SETTINGS received, plus a final one for each ACCEPTED |
 | CMD-USER (ESP codes) | PIC | On demand, from the menu |
 | STAT-NET | ESP | On change, and every 10 seconds |
 | TIME-NTP | ESP | After each ESP PPS edge while it has time |
+| TIME-ESP | ESP | After each TIME-NTP, for the same edge (2.9) |
 | TIME-LEAP | ESP | On change, and every ~10 minutes |
 | TZ-STATE | ESP | On change, whenever STAT-UI shows `TZ_HELD` clear, and every ~10 minutes |
 | CMD-USER | ESP | On demand; `SHOW` (`SML_SHOW_ALL`) once at start |
@@ -1201,6 +1259,7 @@ The timezone architecture document should follow the model described under [TZ-S
 
 | Date | Change |
 | --- | --- |
+| 2026-12-03 (2.9) | TIME-ESP (0x31, ESP→PIC, 32 bytes), after each TIME-NTP: the servers the ESP follows, combines and can use, its reference changes (count, latest cause and UTC: `SML_ESP_CHANGE_*`) and its crystal's frequency with the temperature compensation's part, coefficient, reference and source. The V2+ PIC leaves 10 minutes after a change out of its oscillator's measurement against NTP, and shows the rest in `osc`. STAT-OSC (0x70, PIC→ESP, 52 bytes), every 10 seconds and on request: the PIC's oscillator as the loop, the flash and NTP over hours have it, with temperatures, `SML_OSC_*` flags; the stored value and the NTP estimate at the PIC's reference temperature, which stored entry (GNSS or NTP), and whether the loop holds the NTP mean (NTP holdover). For statistics only, both ways: each chip works out its own. No existing layout changes |
 | 2026-11-17 (2.8) | `SML_SHOW_SENSORS` (7): the light sensor and the BME280, no longer under `SML_SHOW_DISPLAY`. The V2+ PIC fills STAT-ENV's BME280 fields. No layout change |
 | 2026-11-03 (2.7) | STAT-SYS flag bit 1 `CLOCK_FALLBACK`: the PIC runs from its internal oscillator. BOOT-STATUS `boot` bit `SPL_HUNG` (0x20), and `trials` counts a confirmed SPL's hangs in a row. The BOOT class implemented on both ends. No layout change |
 | 2026-11-03 (2.6) | STAT-SYS flag bit 0 `FAULT` and `fault` (was reserved): a watchdog reset or a trap, as the V2+ PIC records them. No layout change |

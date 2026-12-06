@@ -23,6 +23,7 @@
 #include "../../platform/fault.h"
 #include "../../gnss/gnss.h"
 #include "../../platform/version.h"
+#include "../../sync/osc_ntp.h"
 #include "../../sync/source_rtc.h"
 #include "../../timing/timing_config.h"
 #include "../../../common/sml.h"
@@ -417,6 +418,78 @@ void settings_print_oscillator(bool verbose)
 {
     (void)verbose;
     note("oscillator");
+}
+
+
+void osc_ntp_print(bool verbose)
+{
+    (void)verbose;
+    note("osc-ntp");
+}
+
+
+// The oscillator against NTP (sync/osc_ntp.c), as STAT-OSC reads it.
+static OscNtpState osc_ntp;
+static bool osc_have_blocks;
+static OscNtpSum osc_blocks;
+static OscNtpSum osc_block;
+static bool osc_stored;
+static int32_t osc_stored_q16;
+
+const OscNtpState *osc_ntp_state(void)
+{
+    return &osc_ntp;
+}
+
+
+bool osc_ntp_blocks(OscNtpSum *sum)
+{
+    *sum = osc_blocks;
+    return osc_have_blocks;
+}
+
+
+bool osc_ntp_last_block(OscNtpSum *sum)
+{
+    *sum = osc_block;
+    return osc_ntp.blocks_closed != 0U;
+}
+
+
+int32_t osc_ntp_ppt(const OscNtpSum *sum)
+{
+    return sum->ticks * 1000; // a stand-in: the real one is tested in test_osc_ntp
+}
+
+
+bool osc_ntp_mean_temperature(const OscNtpSum *sum, int32_t *centic)
+{
+    if (sum->temperature_seconds == 0U)
+    {
+        return false;
+    }
+    *centic = sum->temperature / (int32_t)sum->temperature_seconds;
+    return true;
+}
+
+
+bool settings_oscillator_stored(int32_t *offset_q16, uint8_t *entry)
+{
+    *offset_q16 = osc_stored_q16;
+    *entry = 1U; // SETTINGS_OSC_ENTRY_NTP
+    return osc_stored;
+}
+
+
+bool epoch_control_holding_ntp(void)
+{
+    return osc_stored; // with it, in these tests
+}
+
+
+int32_t kalman_phase_q16(const KalmanFilter *kf)
+{
+    return kf->offset_q16;
 }
 
 
@@ -979,6 +1052,62 @@ int main(void)
         CHECK(payload.flags == (lux_flags | SML_ENV_BME_PRESENT));
     }
 
+    // STAT-OSC (2.9): each way of measuring the oscillator, in 10^-12.
+    {
+        SML_STAT_OSC_PAYLOAD osc;
+
+        // Q16 ticks to ppt: 65536 (1 tick/s) is 25 ppb at 40 MHz.
+        CHECK(esp_report_q16_ppt(65536) == 25000 && esp_report_q16_ppt(-65536) == -25000);
+        CHECK(esp_report_q16_ppt(1) == 0 && esp_report_q16_ppt(3) == 1); // 0.38 ppt a step
+        CHECK(esp_report_q16_ppt(-64 * 65536 - 12345) == -1604709);
+        // Nothing yet: only the sequence and the loop (initialised above).
+        memset(&osc_ntp, 0, sizeof(osc_ntp));
+        osc_have_blocks = false;
+        osc_stored = false;
+        esp_report_stat_osc(4242, &osc);
+        CHECK(osc.epoch_sequence == 4242 && osc.flags == SML_OSC_LOOP_VALID &&
+              osc.loop_ppt == esp_report_q16_ppt(control.pps_kf.offset_q16) &&
+              osc.ntp_blocks == 0 && osc.ntp_counted_s == 0);
+        // Everything.
+        osc_stored = true;
+        osc_stored_q16 = -2 * 65536;
+        osc_have_blocks = true;
+        osc_blocks.ticks = -94;
+        osc_blocks.seconds = 21600;
+        osc_blocks.temperature = 3120 * 21600;
+        osc_blocks.temperature_seconds = 21600;
+        osc_block.ticks = -93;
+        osc_block.seconds = 600;
+        osc_block.temperature = -150 * 600;
+        osc_block.temperature_seconds = 600;
+        osc_ntp.blocks_closed = 77;
+        osc_ntp.windows = 3;
+        osc_ntp.estimate_ppb = -2350;
+        osc_ntp.last_ppb = -2352;
+        osc_ntp.last_temperature_valid = true;
+        osc_ntp.last_temperature_centic = 3140;
+        osc_ntp.counted = 46000;
+        esp_report_stat_osc(4243, &osc);
+        CHECK(osc.flags == (SML_OSC_LOOP_VALID | SML_OSC_STORED_VALID | SML_OSC_NTP_MEAN_VALID |
+                            SML_OSC_NTP_ESTIMATE_VALID | SML_OSC_NTP_BLOCK_VALID |
+                            SML_OSC_NTP_MEAN_TEMP_VALID | SML_OSC_NTP_LAST_TEMP_VALID |
+                            SML_OSC_NTP_BLOCK_TEMP_VALID | SML_OSC_NTP_HOLDING));
+        CHECK(osc.stored_ppt == -50000 && osc.stored_source == SML_SOURCE_NTP);
+        CHECK((osc.flags & SML_OSC_NTP_HOLDING) != 0U);
+        CHECK(osc.ntp_mean_ppt == -94000 && osc.ntp_mean_s == 21600 && osc.ntp_mean_centic == 3120);
+        CHECK(osc.ntp_estimate_ppt == -2350000 && osc.ntp_last_ppt == -2352000 &&
+              osc.ntp_last_centic == 3140 && osc.ntp_windows == 3);
+        CHECK(osc.ntp_block_ppt == -93000 && osc.ntp_block_centic == -150 && osc.ntp_blocks == 77);
+        CHECK(osc.ntp_counted_s == 46000);
+        // The loop's source, as STAT-SOURCES' selected.
+        {
+            SML_STAT_SOURCES_PAYLOAD sources;
+
+            esp_report_stat_sources(4243, &sources);
+            CHECK(osc.loop_source == sources.selected);
+        }
+    }
+
     // STAT-SYS.
     {
         SML_STAT_SYS_PAYLOAD sys;
@@ -1026,7 +1155,7 @@ int main(void)
             {SML_SHOW_TZ, ""},                                      // timezone.c itself, to stdout
             {SML_SHOW_DISPLAY, "brightness controls alarm "}, // the counters: verbose
             {SML_SHOW_RTC, "pcf8563 rtc-source "},
-            {SML_SHOW_OSC, "oscillator "},
+            {SML_SHOW_OSC, "oscillator osc-ntp "},
             {SML_SHOW_GNSS, "gnss "},
             {SML_SHOW_SENSORS, "light env "},
         };
@@ -1063,7 +1192,7 @@ int main(void)
             // In order: the synchroniser first, the sensors after the
             // oscillator, before the receiver.
             CHECK(strncmp(printed, "sync settings ", 14) == 0 &&
-                  strstr(printed, "oscillator light env gnss") != NULL);
+                  strstr(printed, "oscillator osc-ntp light env gnss") != NULL);
             CHECK(steps == 10 && print_queue_stats()->most == 1);
             printed[0] = '\0';
             CHECK(esp_report_queue(SML_SHOW_ALL, true));

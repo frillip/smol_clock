@@ -21,6 +21,7 @@
 #include "../platform/time_ms.h"
 #include "../platform/version.h"
 #include "../settings/settings.h"
+#include "../sync/osc_ntp.h"
 #include "../sync/source_rtc.h"
 #include "../sync/sync_report.h"
 #include "../timing/q16.h"
@@ -710,6 +711,98 @@ const char *esp_report_reset_name(uint16_t cause)
 }
 
 
+int32_t esp_report_q16_ppt(int32_t offset_q16)
+{
+    // q16 / 65536 / nominal x 1e12 = q16 x 1e6 / (65536 x nominal / 1e6):
+    // within 64 bits at any offset a Q16 holds.
+    int64_t numerator = (int64_t)offset_q16 * 1000000LL;
+    int64_t denominator = 65536LL * (int64_t)(TIMING_NOMINAL_TICKS / 1000000UL);
+
+    return (int32_t)((numerator + (numerator < 0 ? -denominator : denominator) / 2) / denominator);
+}
+
+
+static int16_t centic16(int32_t centic)
+{
+    return centic > INT16_MAX ? INT16_MAX : centic < INT16_MIN ? INT16_MIN : (int16_t)centic;
+}
+
+
+void esp_report_stat_osc(uint32_t epoch_sequence, SML_STAT_OSC_PAYLOAD *payload)
+{
+    const EpochControl *control = epoch_control_state();
+    const SyncStatus *status = sync_status();
+    const OscNtpState *ntp = osc_ntp_state();
+    OscNtpSum sum;
+    int32_t value;
+
+    memset(payload, 0, sizeof(*payload));
+    payload->epoch_sequence = epoch_sequence;
+    switch (status->state)
+    {
+        case SYNC_HOLDOVER: payload->loop_source = SML_SOURCE_HOLDOVER; break;
+        case SYNC_ACQUIRE:
+        case SYNC_LOCKED: payload->loop_source = esp_report_candidate(status->source); break;
+        default: payload->loop_source = SML_SOURCE_NONE; break;
+    }
+    if (control->pps_kf.initialized)
+    {
+        payload->flags |= SML_OSC_LOOP_VALID;
+        payload->loop_ppt = esp_report_q16_ppt(kalman_phase_q16(&control->pps_kf));
+    }
+    {
+        uint8_t entry;
+
+        if (settings_oscillator_stored(&value, &entry))
+        {
+            payload->flags |= SML_OSC_STORED_VALID;
+            payload->stored_ppt = esp_report_q16_ppt(value);
+            payload->stored_source =
+                entry == SETTINGS_OSC_ENTRY_NTP ? SML_SOURCE_NTP : SML_SOURCE_GNSS;
+        }
+    }
+    if (epoch_control_holding_ntp())
+    {
+        payload->flags |= SML_OSC_NTP_HOLDING;
+    }
+    if (osc_ntp_blocks(&sum))
+    {
+        payload->flags |= SML_OSC_NTP_MEAN_VALID;
+        payload->ntp_mean_ppt = osc_ntp_ppt(&sum);
+        payload->ntp_mean_s = sum.seconds;
+        if (osc_ntp_mean_temperature(&sum, &value))
+        {
+            payload->flags |= SML_OSC_NTP_MEAN_TEMP_VALID;
+            payload->ntp_mean_centic = centic16(value);
+        }
+    }
+    if (ntp->windows != 0U)
+    {
+        payload->flags |= SML_OSC_NTP_ESTIMATE_VALID;
+        payload->ntp_estimate_ppt = ntp->estimate_ppb * 1000L;
+        payload->ntp_last_ppt = ntp->last_ppb * 1000L;
+        if (ntp->last_temperature_valid)
+        {
+            payload->flags |= SML_OSC_NTP_LAST_TEMP_VALID;
+            payload->ntp_last_centic = centic16(ntp->last_temperature_centic);
+        }
+    }
+    if (osc_ntp_last_block(&sum))
+    {
+        payload->flags |= SML_OSC_NTP_BLOCK_VALID;
+        payload->ntp_block_ppt = osc_ntp_ppt(&sum);
+        if (osc_ntp_mean_temperature(&sum, &value))
+        {
+            payload->flags |= SML_OSC_NTP_BLOCK_TEMP_VALID;
+            payload->ntp_block_centic = centic16(value);
+        }
+    }
+    payload->ntp_blocks = ntp->blocks_closed;
+    payload->ntp_windows = ntp->windows > 0xFFFFU ? 0xFFFFU : (uint16_t)ntp->windows;
+    payload->ntp_counted_s = ntp->counted;
+}
+
+
 void esp_report_stat_sys(uint32_t epoch_sequence, SML_STAT_SYS_PAYLOAD *payload)
 {
     memset(payload, 0, sizeof(*payload));
@@ -901,7 +994,10 @@ bool esp_report_show(uint32_t topic, bool verbose, uint32_t now_ms)
             pcf8563_print(now_ms, rtc_reference(), verbose);
             source_rtc_print(verbose);
             return true;
-        case SML_SHOW_OSC: settings_print_oscillator(verbose); return true;
+        case SML_SHOW_OSC:
+            settings_print_oscillator(verbose);
+            osc_ntp_print(verbose);
+            return true;
         case SML_SHOW_GNSS: gnss_print(now_ms, verbose); return true;
         case SML_SHOW_SENSORS:
             veml6040_print(now_ms, verbose);
@@ -939,7 +1035,10 @@ static void all_step(uint32_t now_ms, uint16_t section, bool verbose)
         case ALL_SETTINGS: settings_print(verbose); break;
         case ALL_DISPLAY: (void)esp_report_show(SML_SHOW_DISPLAY, verbose, now_ms); break;
         case ALL_RTC: (void)esp_report_show(SML_SHOW_RTC, verbose, now_ms); break;
-        case ALL_OSC: settings_print_oscillator(verbose); break;
+        case ALL_OSC:
+            settings_print_oscillator(verbose);
+            osc_ntp_print(verbose);
+            break;
         case ALL_SENSORS: (void)esp_report_show(SML_SHOW_SENSORS, verbose, now_ms); break;
         case ALL_GNSS: gnss_print(now_ms, verbose); break;
         case ALL_I2C:

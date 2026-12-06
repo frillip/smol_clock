@@ -105,6 +105,7 @@ static void update_kalman(const PpsCaptureSample *capture, bool learn)
 
 static void request_offset(int32_t offset_q16)
 {
+    loop.holding = false;
     loop.commanded_offset_q16 = offset_q16;
     loop.commanded_period = servo_fraction_next(&loop.fractional, TIMING_NOMINAL_TICKS, offset_q16);
     epoch_timer_set_period(loop.commanded_period);
@@ -118,9 +119,23 @@ static void request_frequency(void)
 }
 
 
+// What holdover holds: for a profile that never teaches the filter, the
+// hold if there is one.
+static bool use_hold(void)
+{
+    return loop.hold_valid && loop.profile != NULL && !loop.profile->learn_frequency;
+}
+
+
 static void request_holdover(void)
 {
     loop.holdover_epochs++;
+    if (use_hold())
+    {
+        request_offset(loop.hold_offset_q16);
+        loop.holding = true;
+        return;
+    }
     request_frequency();
 }
 
@@ -316,6 +331,9 @@ void epoch_control_init(void)
     loop.step_hold_min = 0;
     loop.free_run_step = 0;
     loop.free_run_step_taken = 0;
+    loop.hold_valid = false;
+    loop.hold_offset_q16 = 0;
+    loop.holding = false;
     loop.filtered_pps_period = TIMING_NOMINAL_TICKS;
     loop.predicted_phase_q16 = 0;
     loop.commanded_offset_q16 = 0;
@@ -478,8 +496,25 @@ void epoch_control_source_stepped(void)
 }
 
 
+void epoch_control_set_hold(bool valid, int32_t offset_q16)
+{
+    loop.hold_valid = valid;
+    loop.hold_offset_q16 = offset_q16;
+}
+
+
+bool epoch_control_holding_ntp(void)
+{
+    return loop.holding;
+}
+
+
 int32_t epoch_control_holdover_offset_q16(void)
 {
+    if (use_hold())
+    {
+        return loop.hold_offset_q16;
+    }
     return servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf));
 }
 

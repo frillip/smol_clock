@@ -1382,6 +1382,36 @@ static void test_text_and_poll(void)
         out = run("status");
         CHECK(contains(out, "Freq:     +1.0000 ppm (ACQUIRE)\n"));
     }
+    printf("Status: the PIC's oscillator against NTP (STAT-OSC)\n");
+    {
+        SML_STAT_OSC_PAYLOAD osc;
+        std::string out;
+
+        out = run("status");
+        CHECK(!contains(out, "Osc:")); // none heard
+        memset(&osc, 0, sizeof(osc));
+        osc.ntp_counted_s = 420;
+        from_pic(SML_CLASS_STAT, SML_STAT_OSC, &osc);
+        out = run("status");
+        CHECK(contains(out, "Osc:      NTP not measured yet (420 s counted)\n"));
+        osc.flags = SML_OSC_NTP_MEAN_VALID | SML_OSC_NTP_ESTIMATE_VALID | SML_OSC_STORED_VALID;
+        osc.ntp_mean_ppt = -2349400;
+        osc.ntp_mean_s = 21600;
+        osc.ntp_estimate_ppt = -2350000;
+        osc.ntp_windows = 3;
+        osc.stored_ppt = -1891234;
+        osc.stored_source = SML_SOURCE_GNSS;
+        from_pic(SML_CLASS_STAT, SML_STAT_OSC, &osc);
+        out = run("status");
+        CHECK(contains(out, "Osc:      NTP -2.349 ppm over 6.0 h, estimate -2.350 ppm at T_ref "
+                            "(3 windows); stored -1.891 ppm (GNSS)\n"));
+        // In NTP holdover, holding the mean; stored from NTP.
+        osc.flags |= SML_OSC_NTP_HOLDING;
+        osc.stored_source = SML_SOURCE_NTP;
+        from_pic(SML_CLASS_STAT, SML_STAT_OSC, &osc);
+        out = run("status");
+        CHECK(contains(out, "(3 windows), HOLDING; stored -1.891 ppm (NTP)\n"));
+    }
     printf("Status: the BME280, while it has readings\n");
     {
         SML_STAT_ENV_PAYLOAD env;

@@ -4,6 +4,7 @@
 
 #include "../console/text.h"
 #include "../platform/time_ms.h"
+#include "osc_ntp.h"
 #include "source_edge.h"
 
 static SourceNtpState state;
@@ -85,6 +86,19 @@ void source_ntp_service(uint32_t now_ms)
     state.label_phase_ns = latest.utc_phase_ns;
     average_phase(latest.utc_phase_ns);
     state.labelled++;
+    // The oscillator against NTP, over hours (osc_ntp.h).
+    {
+        OscNtpLabel label;
+
+        label.edge = edge.sequence;
+        label.stamp = edge.stamp;
+        label.esp_sequence = latest.pps_sequence;
+        label.flags = latest.flags;
+        label.source = latest.source;
+        label.lock_state = latest.lock_state;
+        label.now_ms = now_ms;
+        osc_ntp_label(&label);
+    }
 }
 
 

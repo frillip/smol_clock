@@ -420,6 +420,55 @@ static void print_oscillator(Stream *output)
     }
 }
 
+// STAT-OSC (SML 2.9): the PIC's oscillator against NTP over hours, and as
+// stored, beside the loop's above. "Osc:      NTP -2.349 ppm over 6.0 h,
+// estimate -2.326 ppm at T_ref (3 windows), HOLDING; stored -1.891 ppm
+// (GNSS)". The estimate and the stored value are at the PIC's reference
+// temperature, the mean as measured.
+static void print_ppt(Stream *output, int32_t ppt)
+{
+    output->printf("%+.3f ppm", (double)ppt / 1e6);
+}
+
+
+static void print_osc(Stream *output)
+{
+    SML_STAT_OSC_PAYLOAD osc;
+
+    if (!pic_link_get(SML_CLASS_STAT, SML_STAT_OSC, &osc, 30000U))
+    {
+        return;
+    }
+    output->printf("Osc:      NTP ");
+    if (osc.flags & SML_OSC_NTP_MEAN_VALID)
+    {
+        print_ppt(output, osc.ntp_mean_ppt);
+        output->printf(" over %.1f h", (double)osc.ntp_mean_s / 3600.0);
+    }
+    else
+    {
+        output->printf("not measured yet (%lu s counted)", (unsigned long)osc.ntp_counted_s);
+    }
+    if (osc.flags & SML_OSC_NTP_ESTIMATE_VALID)
+    {
+        output->printf(", estimate ");
+        print_ppt(output, osc.ntp_estimate_ppt);
+        output->printf(" at T_ref (%u window%s)", osc.ntp_windows, osc.ntp_windows == 1 ? "" : "s");
+    }
+    if (osc.flags & SML_OSC_NTP_HOLDING)
+    {
+        output->printf(", HOLDING");
+    }
+    if (osc.flags & SML_OSC_STORED_VALID)
+    {
+        output->printf("; stored ");
+        print_ppt(output, osc.stored_ppt);
+        output->printf(" (%s)", osc.stored_source == SML_SOURCE_NTP ? "NTP" : "GNSS");
+    }
+    output->printf("\n");
+}
+
+
 static void print_gnss(Stream *output, bool verbose)
 {
     SML_TIME_GNSS_PAYLOAD gnss;
@@ -754,6 +803,7 @@ void pic_report_print(Stream *output, bool verbose)
     {
         print_oscillator(output);
     }
+    print_osc(output);
     if (pic_link_get(SML_CLASS_STAT, SML_STAT_SOURCES, NULL, 15000U))
     {
         pic_report_print_sources(output, verbose);

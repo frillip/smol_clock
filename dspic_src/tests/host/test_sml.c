@@ -77,6 +77,8 @@ static size_t struct_size(uint8_t class_id, uint8_t message_id)
         {SML_CLASS_TIME, SML_TIME_MEAS, sizeof(SML_TIME_MEAS_PAYLOAD)},
         {SML_CLASS_TIME, SML_TIME_GNSS, sizeof(SML_TIME_GNSS_PAYLOAD)},
         {SML_CLASS_TIME, SML_TIME_NTP, sizeof(SML_TIME_NTP_PAYLOAD)},
+        {SML_CLASS_TIME, SML_TIME_ESP, sizeof(SML_TIME_ESP_PAYLOAD)},
+        {SML_CLASS_STAT, SML_STAT_OSC, sizeof(SML_STAT_OSC_PAYLOAD)},
         {SML_CLASS_TIME, SML_TIME_RTC, sizeof(SML_TIME_RTC_PAYLOAD)},
         {SML_CLASS_TIME, SML_TIME_LEAP, sizeof(SML_TIME_LEAP_PAYLOAD)},
         {SML_CLASS_TZ, SML_TZ_STATE, sizeof(SML_TZ_STATE_PAYLOAD)},
@@ -113,7 +115,7 @@ static void test_table(void)
     uint8_t count;
     const SmlMessage *messages = sml_messages(&count);
 
-    CHECK(count == 28);
+    CHECK(count == 30);
     for (uint8_t m = 0; m < count; m++)
     {
         const SmlMessage *message = &messages[m];

@@ -43,6 +43,22 @@ FIELDS = [
     "board_temp_c", "ambient_temp_c", "pressure_hpa", "humidity_pct",
     # The PIC's oscillator (osc, printed by the PIC)
     "osc_measured_hz", "osc_measured_ppm", "osc_stored_hz", "osc_stored_ppm", "osc_stored_over",
+    # ... stored: the GNSS entry above (at the reference temperature, from
+    # firmware that has one), the NTP entry, the one a start would use
+    "osc_stored_ntp_ppm", "osc_stored_ntp_windows", "osc_stored_use",
+    # ... against NTP over hours (osc's NTP lines): the 6 h mean, its span and
+    # board temperature, and at the reference temperature; what NTP holdover
+    # would hold now, and whether the loop holds it (the status); the
+    # combined estimate (at the reference temperature), its windows, the
+    # latest's as measured
+    "osc_ntp_mean_ppm", "osc_ntp_mean_h", "osc_ntp_board_c", "osc_ntp_mean_ref_ppm",
+    "osc_ntp_hold_ppm", "osc_ntp_holding", "osc_ntp_estimate_ppm",
+    "osc_ntp_windows", "osc_ntp_last_ppm", "osc_ntp_last_c",
+    # ... the latest 10-minute block (numbered: one row each at 60 s), and the
+    # ESP's reference as the PIC sees it (TIME-ESP)
+    "osc_ntp_block", "osc_ntp_block_ppm", "osc_ntp_block_c",
+    "osc_ntp_esp_followed", "osc_ntp_esp_combined", "osc_ntp_esp_changes", "osc_ntp_esp_change",
+    "osc_ntp_esp_crystal_ppm", "osc_ntp_esp_tcomp_ppm",
     # The ESP's NTP (ntp tracking)
     "esp_version", "ntp_server", "ntp_stratum", "ntp_bound_ns", "ntp_synced",
     "ntp_last_sample_ns", "ntp_correction_ns", "ntp_round_trip_ns",
@@ -108,6 +124,9 @@ def parse_status(text, row):
     if match:
         row["gnss_fix"] = match.group(1)
         row["gnss_tacc_ns"] = duration_ns(match.group(2), match.group(3))
+    match = find(r"^Osc:\s+NTP ", text)
+    if match:
+        row["osc_ntp_holding"] = 1 if find(r"^Osc:.*, HOLDING", text) else 0
     match = find(r"^Env:\s+board (" + NUMBER + r") C(.*)$", text)
     if match:
         row["board_temp_c"] = match.group(1)
@@ -170,12 +189,57 @@ def parse_osc(text, row):
     if match:
         row["osc_measured_hz"] = match.group(1)
         row["osc_measured_ppm"] = match.group(2)
-    match = find(r"^\s+Stored: (" + NUMBER + r") Hz \((" + NUMBER + r") ppm\)(?:, over (\S+(?: \S+)?))?",
-                 text)
+    # "Stored: 39999924.369 Hz (-1.891 ppm), over 10d 17:13:32", or since
+    # the record has two entries, "Stored: GNSS 39999928.000 Hz (-1.800
+    # ppm) at 30.00 C (measured at 35.00 C), +/-20 ppb, over 00:10:00, ..."
+    # and "          NTP  ... +/-100 ppb, 1 window, ...", either "(a start
+    # uses this)" or NONE.
+    match = find(r"^\s+Stored: (?:GNSS\s+)?(" + NUMBER + r") Hz \((" + NUMBER + r") ppm\)"
+                 r"(?:.*?, over ((?:\d+d )?[\d:]+))?", text)
     if match:
         row["osc_stored_hz"] = match.group(1)
         row["osc_stored_ppm"] = match.group(2)
         row["osc_stored_over"] = match.group(3) or ""
+    match = find(r"^\s+NTP\s+" + NUMBER + r" Hz \((" + NUMBER + r") ppm\).*?, (\d+) windows?", text)
+    if match:
+        row["osc_stored_ntp_ppm"] = match.group(1)
+        row["osc_stored_ntp_windows"] = match.group(2)
+    match = find(r"^\s+(?:Stored: )?(GNSS|NTP)\s+.*\(a start uses this\)", text)
+    if match:
+        row["osc_stored_use"] = match.group(1)
+    match = find(r"^NTP: (" + NUMBER + r") ppm mean over (" + NUMBER + r") h(?: \(of 6 h\))?"
+                 r"(?:, board (" + NUMBER + r") C(?: \((" + NUMBER + r") ppm at)?)?", text)
+    if match:
+        row["osc_ntp_mean_ppm"] = match.group(1)
+        row["osc_ntp_mean_h"] = match.group(2)
+        row["osc_ntp_board_c"] = match.group(3) or ""
+        row["osc_ntp_mean_ref_ppm"] = match.group(4) or ""
+    match = find(r"^\s+Hold: (" + NUMBER + r") ppm", text)
+    if match:
+        row["osc_ntp_hold_ppm"] = match.group(1)
+    match = find(r"^\s+Last 10 min: (" + NUMBER + r") ppm(?:, board (" + NUMBER + r") C)?"
+                 r" \(block (\d+)\)", text)
+    if match:
+        row["osc_ntp_block_ppm"] = match.group(1)
+        row["osc_ntp_block_c"] = match.group(2) or ""
+        row["osc_ntp_block"] = match.group(3)
+    match = find(r"^\s+ESP: following (\d+|none)(?:, combining ([\d ]+|none))?, (\d+) reference "
+                 r"changes?(?: \(([^,]+), \d+ min ago\))?; crystal (" + NUMBER + r") ppm"
+                 r"(?:, of it temperature (" + NUMBER + r") ppm)?", text)
+    if match:
+        row["osc_ntp_esp_followed"] = match.group(1)
+        row["osc_ntp_esp_combined"] = (match.group(2) or "").strip()
+        row["osc_ntp_esp_changes"] = match.group(3)
+        row["osc_ntp_esp_change"] = match.group(4) or ""
+        row["osc_ntp_esp_crystal_ppm"] = match.group(5)
+        row["osc_ntp_esp_tcomp_ppm"] = match.group(6) or ""
+    match = find(r"^\s+Estimate: (" + NUMBER + r") ppm(?: at \S+ C)? from (\d+) windows? of 6 h, last (" + NUMBER +
+                 r") ppm(?: at (" + NUMBER + r") C)?", text)
+    if match:
+        row["osc_ntp_estimate_ppm"] = match.group(1)
+        row["osc_ntp_windows"] = match.group(2)
+        row["osc_ntp_last_ppm"] = match.group(3)
+        row["osc_ntp_last_c"] = match.group(4) or ""
 
 
 def parse_esp(text, row):
@@ -329,7 +393,9 @@ def sample(host, port, timeout):
         parse_tracking(console.command("ntp tracking", r"^Interval:|^Clock:.*NOT SYNCED"), row)
         parse_ntp_gnss(console.command("ntp gnss", r"last hour:|^NTP vs GNSS.*\n.*no", quiet=0.3), row)
         # Printed by the PIC, so it comes after the prompt: waited for.
-        parse_osc(console.command("osc", r"^\s+Stored:", timeout=4.0, quiet=0.5), row)
+        # The NTP lines last ("  Estimate:"); older firmware has none and
+        # times out.
+        parse_osc(console.command("osc", r"^\s+Estimate:", timeout=4.0, quiet=0.5), row)
         parse_esp(console.command("esp", r"^Settings:", quiet=0.5), row)
         # Older firmware has none: its error ends it as quickly.
         parse_tcomp(console.command("esp tcomp", r"^esp tcomp(?: learning)?:|^esp\b.*(?:unknown|expected)",

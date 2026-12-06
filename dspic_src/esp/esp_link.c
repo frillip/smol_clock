@@ -15,6 +15,7 @@
 #include "../platform/system.h"
 #include "../platform/time_ms.h"
 #include "../settings/settings.h"
+#include "../sync/osc_ntp.h"
 #include "../sync/source_ntp.h"
 #include "../sync/source_rtc.h"
 #include "../sync/sync.h"
@@ -177,6 +178,7 @@ static bool send_message(uint8_t class_id, uint8_t message_id, uint32_t now_ms)
         SML_STAT_SYS_PAYLOAD sys;
         SML_STAT_SETTINGS_PAYLOAD settings;
         SML_STAT_ENV_PAYLOAD env;
+        SML_STAT_OSC_PAYLOAD osc;
     } payload;
 
     if (class_id == SML_CLASS_TIME && message_id == SML_TIME_AUTH)
@@ -221,6 +223,10 @@ static bool send_message(uint8_t class_id, uint8_t message_id, uint32_t now_ms)
     else if (class_id == SML_CLASS_STAT && message_id == SML_STAT_ENV)
     {
         esp_report_stat_env(&payload.env);
+    }
+    else if (class_id == SML_CLASS_STAT && message_id == SML_STAT_OSC)
+    {
+        esp_report_stat_osc(last_snapshot.timer.sequence, &payload.osc);
     }
     else if (class_id == SML_CLASS_STAT && message_id == SML_STAT_SETTINGS)
     {
@@ -300,6 +306,10 @@ void esp_link_epoch(const TimingSnapshot *snapshot, const SyncUpdate *update, ui
     if (last_snapshot.timer.sequence % ESP_LINK_ENV_EPOCHS == 0U)
     {
         (void)send_message(SML_CLASS_STAT, SML_STAT_ENV, now_ms);
+    }
+    if (last_snapshot.timer.sequence % ESP_LINK_OSC_EPOCHS == ESP_LINK_OSC_PHASE)
+    {
+        (void)send_message(SML_CLASS_STAT, SML_STAT_OSC, now_ms);
     }
     // The first in SML mode, then on a change of revision, DIRTY or
     // DEFAULTS.
@@ -602,6 +612,13 @@ static void handle_frame(const SmlFrame *frame, uint32_t now_ms)
         have_ntp = true;
         stats.ntp_times++;
         source_ntp_received(&ntp);
+    }
+    else if (frame->class_id == SML_CLASS_TIME && frame->message_id == SML_TIME_ESP)
+    {
+        SML_TIME_ESP_PAYLOAD esp;
+
+        (void)sml_decode(message->layout, frame->payload, &esp);
+        osc_ntp_esp(&esp, now_ms);
     }
     else if (frame->class_id == SML_CLASS_STAT && frame->message_id == SML_STAT_NET)
     {

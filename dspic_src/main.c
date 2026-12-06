@@ -41,6 +41,7 @@
 #include "platform/fault.h"
 #include "platform/system.h"
 #include "settings/settings.h"
+#include "sync/osc_ntp.h"
 #include "sync/source_ntp.h"
 #include "sync/source_rtc.h"
 #include "sync/sync.h"
@@ -302,6 +303,14 @@ static void run_epoch(const TimingSnapshot *snapshot)
     fault_epoch(scheduler_epoch());
     boot_service(scheduler_epoch()); // healthy running: the boot-loop guard's count zeroed
     source_rtc_set_oscillator(kalman_phase_q16(&epoch_control_state()->pps_kf));
+    {
+        // NTP holdover: the oscillator as measured against NTP (osc_ntp.h).
+        int32_t hold_q16 = 0;
+        bool hold = osc_ntp_hold_q16(scheduler_now_ms(), &hold_q16);
+
+        epoch_control_set_hold(hold, hold_q16);
+    }
+    settings_epoch_time(sync_status()->time.known, sync_status()->time.utc_seconds);
     update = sync_update(snapshot, epoch_timer_ms());
     sound_epoch();
     esp_link_epoch(snapshot, &update, epoch_timer_ms());
@@ -473,6 +482,7 @@ int main(void)
     debug_init();
     sync_init();
     sync_tuning_init();
+    osc_ntp_init();
     timing_init(&capture_sync);
     gnss_init(FCY, epoch_timer_ms());
     // The RTC: its reads stamped on the capture timebase, so the RTC source
@@ -550,7 +560,15 @@ int main(void)
         }
         // The BME280 likewise.
         bme280_set_auto_read(source_rtc_state()->activity == SOURCE_RTC_IDLE);
-        (void)bme280_service(scheduler_now_ms());
+        if (bme280_service(scheduler_now_ms()))
+        {
+            const Bme280Status *env = bme280_status();
+
+            osc_ntp_temperature(env->reading.temperature_valid, env->reading.temperature_centic,
+                                scheduler_now_ms());
+            settings_oscillator_temperature(env->reading.temperature_valid,
+                                            env->reading.temperature_centic);
+        }
         if (bme280_report_due() && debug_enabled(DEBUG_EVENTS))
         {
             bme280_print(scheduler_now_ms(), false);

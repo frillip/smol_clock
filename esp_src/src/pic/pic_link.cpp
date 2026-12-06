@@ -21,7 +21,7 @@
 #define TIME_TIMEOUT_US    10000000LL
 #define REQUEST_TIMEOUT_MS 5000U
 #define PENDING_MAX        8
-#define HELD_MAX           16
+#define HELD_MAX           20 // every PIC->ESP message, with room
 
 typedef struct
 {
