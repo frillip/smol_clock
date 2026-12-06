@@ -1472,10 +1472,10 @@ static void telnet_login(Stream *output, const Entry *entry, const Value *value)
     {
         case TELNET_LOGIN_OK:
             telnet_set_authorised(true);
-            output->printf("telnet: logged in%s\n",
-                           telnet_auth_is_default() ? "; the password is the default, change it "
-                                                      "with telnet passwd"
-                                                    : "");
+            output->printf("telnet: logged in\n");
+            break;
+        case TELNET_LOGIN_NONE:
+            output->printf("telnet: no password yet\n");
             break;
         case TELNET_LOGIN_WRONG:
             if (detail == 0)
@@ -1501,8 +1501,14 @@ static void telnet_passwd(Stream *output, const Entry *entry, const Value *value
     (void)entry;
     if (!value->given)
     {
-        output->printf("telnet passwd: <password>, %u to %u characters\n", TELNET_PASSWORD_MIN,
-                       TELNET_PASSWORD_MAX);
+        output->printf("telnet passwd: <password>, %u to %u characters, or new (made by the clock)\n",
+                       TELNET_PASSWORD_MIN, TELNET_PASSWORD_MAX);
+        return;
+    }
+    // "new" is too short to be a password, so it cannot mean one.
+    if (strcmp(value->text, "new") == 0)
+    {
+        telnet_new_password(output);
         return;
     }
     if (!telnet_auth_set(value->text))
@@ -1532,7 +1538,8 @@ static const Entry telnet_entries[] = {
     {"stop", VALUE_NONE, NULL, 0, 0, "", "Stop now; this session stays open", telnet_action},
     {"port", VALUE_NUMBER, NULL, 1, 65535, "<n>", "Port (restarts the listener)", telnet_port},
     {"login", VALUE_TEXT, NULL, 0, 0, "<password>", "Log this connection in", telnet_login},
-    {"passwd", VALUE_TEXT, NULL, 0, 0, "<password>", "Set the password", telnet_passwd},
+    {"passwd", VALUE_TEXT, NULL, 0, 0, "<password>|new", "Set the password, or have the clock make one",
+     telnet_passwd},
 };
 
 static void print_update_auto(Stream *output)

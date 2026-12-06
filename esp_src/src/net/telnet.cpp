@@ -195,19 +195,59 @@ static void print_listening(Stream *output)
 }
 
 
+// A made password: on the USB serial console always (Serial, which is not
+// copied to telnet); elsewhere only that there is one, unless asked for by
+// a logged-in telnet session (telnet passwd new).
+static void announce_made(Stream *output, const char *text, bool to_output)
+{
+    Serial.printf("Telnet password: %s (made by the clock; `telnet` on this console shows it "
+                  "again, `telnet passwd` changes it)\n",
+                  text);
+    if (output == NULL || output == &Serial)
+    {
+        return;
+    }
+    if (to_output)
+    {
+        output->printf("Telnet password: %s (made by the clock)\n", text);
+    }
+    else
+    {
+        output->printf("Telnet: a password was made; `telnet` on the USB console shows it\n");
+    }
+}
+
+
 void telnet_start(Stream *output)
 {
+    char made[TELNET_MADE_TEXT];
+
     if (running)
     {
         output->printf("Telnet already running on ");
         print_listening(output);
         return;
     }
+    // No password yet (the first start, or from firmware that had a default):
+    // the clock makes one before anyone can connect.
+    if (telnet_auth_ensure(made))
+    {
+        announce_made(output, made, false);
+    }
     // On :: : IPv6 and IPv4 (as IPv4-mapped) clients alike.
     telnet.begin(user_prefs.fields.telnet.port, false);
     running = true;
     output->printf("Telnet running, connect on ");
     print_listening(output);
+}
+
+
+void telnet_new_password(Stream *output)
+{
+    char made[TELNET_MADE_TEXT];
+
+    telnet_auth_make(made);
+    announce_made(output, made, true);
 }
 
 void telnet_stop(Stream *output)
@@ -499,9 +539,29 @@ void telnet_print(Stream *output, bool verbose)
         output->printf(", client %s%s", telnet.getIP().c_str(),
                        authorised ? " (logged in)" : "");
     }
-    if (telnet_auth_is_default())
+    switch (telnet_auth_password())
     {
-        output->printf(", DEFAULT PASSWORD (telnet passwd)");
+        case TELNET_PASSWORD_NONE:
+            output->printf(", no password yet (made when it starts)");
+            break;
+        case TELNET_PASSWORD_SET:
+            output->printf(", password set");
+            break;
+        case TELNET_PASSWORD_MADE:
+        {
+            char made[TELNET_MADE_TEXT];
+
+            // Shown on the USB serial console only.
+            if (output == &Serial && telnet_auth_made_text(made))
+            {
+                output->printf(", password %s (made by the clock)", made);
+            }
+            else
+            {
+                output->printf(", password made by the clock");
+            }
+            break;
+        }
     }
     if (!verbose)
     {

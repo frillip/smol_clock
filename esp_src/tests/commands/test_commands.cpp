@@ -169,6 +169,13 @@ void telnet_print(Stream *output, bool)
 {
     output->printf("(telnet)\n");
 }
+void telnet_new_password(Stream *output)
+{
+    char made[TELNET_MADE_TEXT];
+
+    telnet_auth_make(made);
+    output->printf("Telnet password: %s (made by the clock)\n", made);
+}
 
 void updater_set_server(const char *server)
 {
@@ -465,6 +472,10 @@ static std::string run_telnet(const char *text)
     commands_execute(&telnet_stream, line);
     collect();
     return telnet_stream.out;
+}
+static std::string run_telnet(const std::string &text)
+{
+    return run_telnet(text.c_str());
 }
 
 static const SML_CMD_USER_PAYLOAD *user(size_t index)
@@ -1439,12 +1450,96 @@ static void test_text_and_poll(void)
     }
 }
 
+static char current_made[TELNET_MADE_TEXT];
+
 static void test_telnet_login(void)
 {
     std::string out;
 
     printf("Telnet login\n");
+    auth_stored = false;
     telnet_auth_init();
+    // No password at all until telnet starts: no login possible.
+    CHECK(telnet_auth_password() == TELNET_PASSWORD_NONE);
+    telnet_connected = true;
+    telnet_logged_in = false;
+    out = run_telnet("telnet login smolclock");
+    CHECK(contains(out, "no password yet") && !telnet_logged_in && telnet_auth_failures() == 0);
+    {
+        // Telnet starting makes one, once: Crockford base32, shown grouped.
+        char made[TELNET_MADE_TEXT];
+        char again[TELNET_MADE_TEXT];
+        char typed[TELNET_MADE_TEXT];
+
+        CHECK(telnet_auth_ensure(made) && auth_stored);
+        CHECK(!telnet_auth_ensure(again));
+        CHECK(telnet_auth_password() == TELNET_PASSWORD_MADE && telnet_auth_made_text(again) &&
+              strcmp(made, again) == 0);
+        printf("  made %s\n", made);
+        CHECK(strlen(made) == 14U && made[4] == '-' && made[9] == '-');
+        for (unsigned index = 0; index < 14U; index++)
+        {
+            if (index == 4U || index == 9U)
+                continue;
+            CHECK(strchr("0123456789ABCDEFGHJKMNPQRSTVWXYZ", made[index]) != NULL);
+        }
+        // Kept over a restart, its text too.
+        telnet_auth_init();
+        CHECK(telnet_auth_password() == TELNET_PASSWORD_MADE && telnet_auth_made_text(again) &&
+              strcmp(made, again) == 0);
+        // Any case, with or without the dashes; 0 typed as O, 1 as I or L.
+        out = run_telnet("telnet login smolclock");
+        CHECK(contains(out, "wrong password (4 tries") && !telnet_logged_in);
+        out = run_telnet(std::string("telnet login ") + made);
+        CHECK(contains(out, "telnet: logged in") && telnet_logged_in && telnet_auth_failures() == 0);
+        telnet_logged_in = false;
+        unsigned out_index = 0;
+        for (unsigned index = 0; index < 14U; index++)
+        {
+            char c = made[index];
+            if (c == '-')
+                continue;
+            c = c == '0' ? 'o' : (c == '1' ? 'l' : (char)tolower(c));
+            typed[out_index++] = c;
+        }
+        typed[out_index] = '\0';
+        out = run_telnet(std::string("telnet login ") + typed);
+        CHECK(contains(out, "telnet: logged in") && telnet_logged_in);
+        telnet_logged_in = false;
+        // Not over telnet without being asked: the USB console shows it.
+        out = run_telnet(std::string("telnet login ") + made + "X");
+        CHECK(contains(out, "wrong password") && !telnet_logged_in);
+        // A new one, by command: the old one no longer works.
+        out = run("telnet passwd new");
+        CHECK(contains(out, "Telnet password: ") && contains(out, "(made by the clock)"));
+        CHECK(telnet_auth_made_text(again) && strcmp(made, again) != 0 && contains(out, again));
+        out = run_telnet(std::string("telnet login ") + made);
+        CHECK(contains(out, "wrong password") && !telnet_logged_in);
+        out = run_telnet(std::string("telnet login ") + again);
+        CHECK(contains(out, "telnet: logged in") && telnet_logged_in);
+        telnet_logged_in = false;
+        // A record from the earlier firmware (format 1, set by hand) is a
+        // set password; one not ours is none.
+        CHECK(telnet_auth_set("hunter22"));
+        stored_auth.format = 1U;
+        memset(&stored_auth.kind, 0, sizeof(stored_auth) - TELNET_AUTH_V1_BYTES);
+        telnet_auth_init();
+        CHECK(telnet_auth_password() == TELNET_PASSWORD_SET && !telnet_auth_made_text(again));
+        out = run_telnet("telnet login hunter22");
+        CHECK(contains(out, "telnet: logged in") && telnet_logged_in);
+        telnet_logged_in = false;
+        stored_auth.format = 7U;
+        telnet_auth_init();
+        CHECK(telnet_auth_password() == TELNET_PASSWORD_NONE);
+        stored_auth.format = TELNET_AUTH_FORMAT;
+        stored_auth.kind = TELNET_AUTH_KIND_MADE;
+        memset(stored_auth.made, 'A', sizeof(stored_auth.made)); // no NUL: not ours
+        telnet_auth_init();
+        CHECK(telnet_auth_password() == TELNET_PASSWORD_NONE);
+        // Back to one made, for what follows.
+        CHECK(telnet_auth_ensure(made));
+        strcpy(current_made, made);
+    }
     telnet_connected = true;
     telnet_logged_in = false;
     // Looking is open; changing is not.
@@ -1490,6 +1585,7 @@ static void test_telnet_login(void)
     // The serial console needs no login.
     out = run("telnet login smolclock");
     CHECK(contains(out, "this console needs none"));
+    const std::string login_made = std::string("telnet login ") + current_made;
 
     // Wrong passwords: five, then a 30 s lockout; commands still run.
     for (unsigned attempt = 1; attempt < TELNET_LOGIN_GRACE; attempt++)
@@ -1499,12 +1595,12 @@ static void test_telnet_login(void)
     }
     out = run_telnet("telnet login wrong");
     CHECK(contains(out, "logins locked for 30 s"));
-    out = run_telnet("telnet login smolclock");
+    out = run_telnet(login_made);
     CHECK(contains(out, "locked for another 30 s") && !telnet_logged_in);
     out = run_telnet("tz");
     CHECK(!contains(out, "log in first") && !contains(out, "locked"));
     fake_millis += 29000;
-    out = run_telnet("telnet login smolclock");
+    out = run_telnet(login_made);
     CHECK(contains(out, "locked for another 1 s"));
     fake_millis += 1000;
     out = run_telnet("telnet login wrong"); // past the grace: locked again at once
@@ -1514,16 +1610,16 @@ static void test_telnet_login(void)
     CHECK(contains(out, "4 to 64 characters"));
     out = run("telnet passwd hunter22");
     CHECK(contains(out, "password changed") && auth_stored && telnet_auth_failures() == 0);
-    out = run_telnet("telnet login smolclock");
+    out = run_telnet(login_made);
     CHECK(contains(out, "wrong password (4 tries"));
     out = run_telnet("telnet login hunter22");
-    CHECK(contains(out, "telnet: logged in") && !contains(out, "default") && telnet_logged_in);
+    CHECK(contains(out, "telnet: logged in") && telnet_logged_in);
     out = run_telnet("tz offset +1");
     CHECK(!contains(out, "log in first"));
     run("tz offset auto");
     // Stored: kept over a restart, the default no longer.
     telnet_auth_init();
-    CHECK(!telnet_auth_is_default());
+    CHECK(telnet_auth_password() == TELNET_PASSWORD_SET);
     // help marks what needs it.
     out = run_telnet("help update");
     CHECK(contains(out, "* update install") && contains(out, "  update check"));

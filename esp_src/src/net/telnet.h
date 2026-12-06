@@ -24,6 +24,9 @@ void telnet_stop(Stream *output);
 void telnet_enable(Stream *output);
 void telnet_disable(Stream *output);
 void telnet_set_port(Stream *output, uint16_t port);
+// A new password made by the clock (telnet passwd new): shown on the USB
+// serial console and to output.
+void telnet_new_password(Stream *output);
 
 bool telnet_is_running(void);
 // This connection has logged in: cleared at every connection and disconnection.
