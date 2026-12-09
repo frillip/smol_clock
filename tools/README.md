@@ -113,7 +113,7 @@ The columns, in the order written. Durations are in nanoseconds, frequencies in 
 | `osc_ntp_estimate_ppm`, `osc_ntp_windows`, `osc_ntp_last_ppm`, `osc_ntp_last_c` | `osc` | The 6-hour windows combined (at 30°C), how many, and the latest as measured with its temperature |
 | `osc_ntp_block*` | `osc` | The latest 10-minute block: its number (one row each at 60 s), frequency and temperature |
 | `osc_ntp_esp_*` | `osc` | The ESP's reference as the PIC sees it: the server followed, those combined, reference changes and the latest's cause, the ESP crystal and its temperature compensation |
-| `esp_version` to `ntp_interval_s` | `ntp tracking`, status | The ESP's NTP: server, stratum, bound, synced, the last sample, correction and round trip, the crystal's frequency, skew, estimates, drift allowance, poll interval |
+| `esp_version` to `ntp_interval_s` | `ntp tracking`, status | The ESP's NTP: server, stratum, bound, synced, the PIC's epoch against it and whether NTP is sent to the PIC (0 during a holdover test, `ntp pic off`), the last sample, correction and round trip, the crystal's frequency, skew, estimates, drift allowance, poll interval |
 | `ntp_gnss_*` | `ntp gnss` | On GNSS clocks: the ESP's NTP time against the PIC's GNSS time, latest and over the last hour |
 | `loop_longest_ns`, `loop_longest_by`, `loop_slow_passes` | `esp` | The ESP's longest `loop()` pass, the service that took it, and passes over a second |
 | `tcomp_*` | `esp tcomp` | The ESP crystal's temperature compensation: setting, state, reference temperature, the crystal and the correction so far; the coefficient's source and its learning (estimates, learnt value, the latest fit, window, the board's movement, short polls and why) |

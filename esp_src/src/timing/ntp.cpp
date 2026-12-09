@@ -2028,6 +2028,21 @@ uint32_t ntp_reference_changes(void)
 }
 
 
+// ntp pic off: a test aid, not saved.
+static bool report_withheld;
+
+void ntp_set_pic_report(bool send)
+{
+    report_withheld = !send;
+}
+
+
+bool ntp_pic_report(void)
+{
+    return !report_withheld;
+}
+
+
 bool ntp_take_report(SML_TIME_NTP_PAYLOAD *payload)
 {
     if (!ntp.report_ready)
@@ -2036,7 +2051,7 @@ bool ntp_take_report(SML_TIME_NTP_PAYLOAD *payload)
     }
     *payload = ntp.report;
     ntp.report_ready = false;
-    return true;
+    return !report_withheld;
 }
 
 
@@ -2113,7 +2128,8 @@ static void print_clock_line(Stream *output, const char *label)
         output->printf(" +/-");
         time_print_ns(output, bound_ns);
     }
-    output->printf(", %s\n", ntp_is_synced() ? "synced" : "NOT SYNCED");
+    output->printf(", %s%s\n", ntp_is_synced() ? "synced" : "NOT SYNCED",
+                   report_withheld ? ", NOT SENT TO THE PIC (ntp pic on)" : "");
 }
 
 

@@ -1320,8 +1320,31 @@ static void ntp_tracking(Stream *output, const Entry *entry, const Value *value)
 {
     (void)entry;
     (void)value;
+    int64_t epoch_ns;
+
     ntp_print_tracking(output);
+    // The PIC's epoch against this clock: its error while NTP is withheld
+    // from it (ntp pic off), as far as this clock's own allows.
+    if (pic_report_epoch_vs_ntp(&epoch_ns))
+    {
+        output->printf("PIC:       epoch ");
+        time_print_ns(output, epoch_ns);
+        output->printf(" from NTP (+ = PIC ahead)%s\n",
+                       ntp_pic_report() ? "" : ", NTP NOT SENT TO IT");
+    }
     ntp_gnss_print(output, false);
+}
+
+
+static void ntp_pic(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (value->given)
+    {
+        ntp_set_pic_report(value->number != 0);
+    }
+    output->printf("ntp pic: %s%s\n", ntp_pic_report() ? "ON" : "OFF",
+                   ntp_pic_report() ? "" : " (TIME-NTP withheld: the PIC holds over; not saved)");
 }
 
 
@@ -1369,6 +1392,8 @@ static const Entry ntp_entries[] = {
     {"server", VALUE_WORDS, NULL, 0, 0, "<n> <host>|none|offset <us>",
      "Servers 1..4; 0 or dhcp: disable|enable|prefer too", ntp_server},
     {"tracking", VALUE_NONE, NULL, 0, 0, "", "The server followed and the clock", ntp_tracking},
+    {"pic", VALUE_BOOL, NULL, 0, 1, "on|off", "Send NTP to the PIC (off: a holdover test, until restart)",
+     ntp_pic},
     {"interval", VALUE_DURATION, NULL, NTP_INTERVAL_MIN, NTP_INTERVAL_MAX, "<time>",
      "Longest poll interval (s, or 17m, 1h)", ntp_interval},
     {"asymmetry", VALUE_NUMBER, NULL, -NTP_ASYMMETRY_MAX_US, NTP_ASYMMETRY_MAX_US, "<us>",

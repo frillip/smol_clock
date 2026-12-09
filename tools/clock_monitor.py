@@ -61,6 +61,9 @@ FIELDS = [
     "osc_ntp_esp_crystal_ppm", "osc_ntp_esp_tcomp_ppm",
     # The ESP's NTP (ntp tracking)
     "esp_version", "ntp_server", "ntp_stratum", "ntp_bound_ns", "ntp_synced",
+    # ... the PIC's epoch against the ESP's NTP time, and whether NTP is
+    # sent to the PIC (0 during a holdover test, ntp pic off)
+    "pic_epoch_vs_ntp_ns", "ntp_to_pic",
     "ntp_last_sample_ns", "ntp_correction_ns", "ntp_round_trip_ns",
     "esp_freq_ppm", "esp_skew_ppm", "esp_estimates", "esp_drift_allowed_ppm", "ntp_interval_s",
     # NTP against GNSS (ntp gnss), on GNSS clocks
@@ -151,6 +154,11 @@ def parse_tracking(text, row):
         row["ntp_synced"] = 1 if match.group(3) == "synced" else 0
     elif find(r"^Clock:\s+\S+ \+/- over", text):
         row["ntp_bound_ns"] = ""
+    if find(r"^Clock:", text):
+        row["ntp_to_pic"] = 0 if find(r"^Clock:.*NOT SENT TO THE PIC", text) else 1
+    match = find(r"^PIC:\s+epoch " + DURATION + r" from NTP", text)
+    if match:
+        row["pic_epoch_vs_ntp_ns"] = duration_ns(match.group(1), match.group(2))
     match = find(r"^Last:\s+sample " + DURATION + r", correction " + DURATION +
                  r", round trip " + DURATION, text)
     if match:

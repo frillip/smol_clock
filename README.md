@@ -258,7 +258,8 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | Command | Description |
 | --- | --- |
 | `ntp [-v]` | NTP status and the servers, as `chronyc sources`: which is followed (`*`), which agree (`+`), which are outvoted (`x`) or unusable (`?`), with stratum, poll interval, reach, offset and root distance. `-v` adds round trips, jitter, counters, frequency and slew, and each server's line as `chronyc sourcestats` |
-| `ntp tracking` | The server followed and the clock, as `chronyc tracking` |
+| `ntp tracking` | The server followed and the clock, as `chronyc tracking`, and the PIC's epoch against it |
+| `ntp pic on\|off` | Send NTP to the PIC, or not: off, the PIC loses NTP and holds over while the ESP keeps it, so `ntp tracking` measures the holdover. A test aid: not saved, on again at every start |
 | `ntp server 1..4 <host>\|none` | Up to four NTP servers, names or IPv4 or IPv6 addresses, a new one polled at once. 2 to 4 are optional, and `ntp server` lists them. By default `rubidium.darksky.io`, `time.cloudflare.com` and `ntp1.npl.co.uk` |
 | `ntp server dhcp disable\|enable\|prefer` | Server 0: the NTP server DHCP offers (option 42, IPv4), polled before server 1. `enable` (the default) makes it one server among the others, `prefer` follows it alone while it agrees with the others (as chronyd's `prefer`) |
 | `ntp interval <time>` | The longest poll interval, 128s–1d, default 512s |

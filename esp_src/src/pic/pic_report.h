@@ -14,6 +14,9 @@ const char *pic_report_command_name(uint16_t command);
 const char *pic_report_result_name(uint16_t result);
 const char *pic_report_error_name(uint16_t error);
 const char *pic_report_source_name(uint8_t source);
+// The PIC's latest epoch against the ESP's NTP time at its edge, ns (+ =
+// PIC ahead); false without both.
+bool pic_report_epoch_vs_ntp(int64_t *ns);
 const char *pic_report_lock_name(uint8_t lock);
 const char *pic_report_tz_source_name(uint8_t source);
 // BOOT-STATUS mode: WINDOW, HELD, NO_APP, LOOP, APP.

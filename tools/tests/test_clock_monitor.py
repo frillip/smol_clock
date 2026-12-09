@@ -297,6 +297,24 @@ class TrefTest(unittest.TestCase):
         self.assertEqual(row["osc_ntp_holding"], 0)
 
 
+class HoldoverTest(unittest.TestCase):
+    """ntp tracking during a holdover test (ntp pic off)."""
+
+    def test_epoch_and_withheld(self):
+        row = {}
+        clock_monitor.parse_tracking("Clock:     2026-12-07T21:00:00Z +/-2.100 ms, synced, NOT SENT TO THE PIC "
+                                     "(ntp pic on)\nPIC:       epoch -312.5 us from NTP (+ = PIC ahead), "
+                                     "NTP NOT SENT TO IT\n", row)
+        self.assertEqual(row["ntp_synced"], 1)
+        self.assertEqual(row["ntp_to_pic"], 0)
+        self.assertEqual(row["pic_epoch_vs_ntp_ns"], -312500)
+        row = {}
+        clock_monitor.parse_tracking("Clock:     2026-12-07T21:00:00Z +/-2.100 ms, synced\n"
+                                     "PIC:       epoch +75.00 us from NTP (+ = PIC ahead)\n", row)
+        self.assertEqual(row["ntp_to_pic"], 1)
+        self.assertEqual(row["pic_epoch_vs_ntp_ns"], 75000)
+
+
 class SampleTest(unittest.TestCase):
     def test_sample_against_fake_clock(self):
         fake = FakeClock()

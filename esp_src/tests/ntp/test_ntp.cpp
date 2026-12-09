@@ -686,6 +686,15 @@ int main(void)
         pps_on = true;
         run_s(3000);
         CHECK(ntp_servers_disagree());
+        // ntp pic off: each report taken, none handed over; on again, the
+        // next is.
+        CHECK(ntp_pic_report());
+        ntp_set_pic_report(false);
+        CHECK(!ntp_take_report(&report));
+        run_s(1);
+        CHECK(!ntp_take_report(&report) && !ntp_take_report(&report));
+        ntp_set_pic_report(true);
+        run_s(1);
         CHECK(ntp_take_report(&report));
         printf("  bound %.3f ms, clock error %+lld us\n", report.uncertainty_ns / 1e6,
                (long long)error_us());

@@ -294,7 +294,6 @@ static void print_time(Stream *output, bool verbose)
     SML_TIME_AUTH_PAYLOAD auth;
     PicTime time;
     PpsEdge gnss;
-    int64_t ntp_utc;
 
     if (verbose)
     {
@@ -338,10 +337,12 @@ static void print_time(Stream *output, bool verbose)
     print_local(output, &auth, verbose);
     if (verbose && pic_link_time(&time))
     {
-        if (ntp_utc_at(time.edge_local_us, &ntp_utc))
+        int64_t epoch_ns;
+
+        if (pic_report_epoch_vs_ntp(&epoch_ns))
         {
             output->printf("Epoch vs NTP: ");
-            time_print_ns(output, (time.edge_utc_us - ntp_utc) * 1000);
+            time_print_ns(output, epoch_ns);
             output->printf(" (+ = PIC ahead)\n");
         }
         if (pps_gnss_latest(&gnss))
@@ -355,6 +356,20 @@ static void print_time(Stream *output, bool verbose)
         }
     }
 }
+
+bool pic_report_epoch_vs_ntp(int64_t *ns)
+{
+    PicTime time;
+    int64_t ntp_utc;
+
+    if (!pic_link_time(&time) || !ntp_utc_at(time.edge_local_us, &ntp_utc))
+    {
+        return false;
+    }
+    *ns = (time.edge_utc_us - ntp_utc) * 1000;
+    return true;
+}
+
 
 static void print_sync(Stream *output)
 {

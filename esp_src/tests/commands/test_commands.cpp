@@ -325,6 +325,15 @@ void ntp_print_tracking(Stream *output)
 {
     output->printf("(ntp tracking)\n");
 }
+static bool ntp_to_pic = true;
+void ntp_set_pic_report(bool send)
+{
+    ntp_to_pic = send;
+}
+bool ntp_pic_report(void)
+{
+    return ntp_to_pic;
+}
 
 bool net_task_busy(void)
 {
@@ -1040,6 +1049,13 @@ static void test_esp(void)
     out = run("wifi scan now");
     CHECK(calls.empty() && contains(out, "expected nothing"));
     // IPv6: on by default, off and on again by command.
+    // NTP withheld from the PIC, for a holdover test; not a setting.
+    out = run("ntp pic");
+    CHECK(contains(out, "ntp pic: ON") && ntp_to_pic);
+    out = run("ntp pic off");
+    CHECK(contains(out, "ntp pic: OFF (TIME-NTP withheld") && !ntp_to_pic);
+    out = run("ntp pic on");
+    CHECK(contains(out, "ntp pic: ON\n") && ntp_to_pic);
     out = run("wifi ipv6");
     CHECK(calls.empty() && contains(out, "wifi ipv6: ON"));
     out = run("wifi ipv6 off");
@@ -1587,7 +1603,7 @@ static void test_telnet_login(void)
     for (const char *line : {"reset", "save", "defaults", "esp reset", "esp factory", "pic reset",
                              "pic boot run", "pic bootloader", "update install", "update pic force",
                              "update erase all", "update server x.example", "wifi forget",
-                             "wifi disconnect", "wifi ipv6 off", "telnet off", "telnet port 2323",
+                             "wifi disconnect", "wifi ipv6 off", "ntp pic off", "telnet off", "telnet port 2323",
                              "telnet passwd hunter22", "ntp server 2 x.example", "tz server x.example",
                              "tz offset +1", "brightness 100", "alarm off", "rtc set now",
                              "osc baseline 40000000", "pic resync"})
