@@ -303,7 +303,7 @@ class HoldoverTest(unittest.TestCase):
     def test_epoch_and_withheld(self):
         row = {}
         clock_monitor.parse_tracking("Clock:     2026-12-07T21:00:00Z +/-2.100 ms, synced, NOT SENT TO THE PIC "
-                                     "(ntp pic on)\nPIC:       epoch -312.5 us from NTP (+ = PIC ahead), "
+                                     "(ntp pic off)\nPIC:       epoch -312.5 us from NTP (+ = PIC ahead), "
                                      "NTP NOT SENT TO IT\n", row)
         self.assertEqual(row["ntp_synced"], 1)
         self.assertEqual(row["ntp_to_pic"], 0)

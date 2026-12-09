@@ -2129,7 +2129,7 @@ static void print_clock_line(Stream *output, const char *label)
         time_print_ns(output, bound_ns);
     }
     output->printf(", %s%s\n", ntp_is_synced() ? "synced" : "NOT SYNCED",
-                   report_withheld ? ", NOT SENT TO THE PIC (ntp pic on)" : "");
+                   report_withheld ? ", NOT SENT TO THE PIC (ntp pic off)" : "");
 }
 
 
