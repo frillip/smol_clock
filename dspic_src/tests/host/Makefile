@@ -107,7 +107,8 @@ test_epoch_scheduler: test_epoch_scheduler.c epoch_timer_host.c $(T)/epoch_outpu
 
 # The control loop, closed through a model of the clock and receiver.
 test_acquire: test_acquire.c $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c
-	$(CC) -std=gnu99 -O1 -Wall -Wextra -o $@ $^ -lm
+	$(CC) -std=gnu99 -O1 -Wall -Wextra -DEPOCH_MEAN_BLOCK_EPOCHS=20U -DEPOCH_MEAN_SETTLE_EPOCHS=100U \
+	      -o $@ $^ -lm
 
 # Source selection, state machine and time of day, closed through the same
 # model, with a scripted GNSS source.
@@ -124,7 +125,8 @@ test_sources: test_sources.c $(S)/sync.c $(S)/sync_source.c $(S)/sync_report.c $
               $(C)/print_queue.c \
               ../../platform/utc.c $(C)/text.c host_console.c \
               $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c
-	$(CC) -std=gnu99 -O1 -Wall -Wextra -o $@ $^ -lm
+	$(CC) -std=gnu99 -O1 -Wall -Wextra -DEPOCH_MEAN_BLOCK_EPOCHS=20U -DEPOCH_MEAN_SETTLE_EPOCHS=100U \
+	      -o $@ $^ -lm
 
 # The PPS watch's change-notification handler, with edges arriving mid-handler.
 test_monitor: test_monitor.c pps_monitor_host.c fake_monitor/xc.h

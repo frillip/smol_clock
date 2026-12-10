@@ -354,10 +354,22 @@ static void print_candidates(const SyncView *taken)
             if (status->holdover.ready)
             {
                 unit = bound_unit(status->holdover.base_ns, &scaled);
-                printf(", from %s %lus ago at +/-%lu%s, %luns/s",
+                printf(", from %s %lus ago at +/-%lu%s, %luns/s%s",
                        sync_source_name(status->holdover.source),
                        (unsigned long)status->holdover.age, (unsigned long)scaled, unit,
-                       (unsigned long)status->holdover.frequency_ns);
+                       (unsigned long)status->holdover.frequency_ns,
+                       status->holdover.temperature ? ", temperature followed" : "");
+            }
+            if (status->disagree_run != 0U)
+            {
+                uint32_t limit;
+                const char *limit_unit = bound_unit(status->disagree_limit_ns, &limit);
+
+                unit = bound_unit(status->disagree_ns, &scaled);
+                printf(", NTP %lu%s away (limit %lu%s) %u update%s in a row%s",
+                       (unsigned long)scaled, unit, (unsigned long)limit, limit_unit,
+                       (unsigned)status->disagree_run, status->disagree_run == 1U ? "" : "s",
+                       status->disagree_unconfirmed ? ", NTP unconfirmed" : "");
             }
         }
         else

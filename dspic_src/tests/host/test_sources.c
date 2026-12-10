@@ -537,6 +537,184 @@ static void test_ntp_clock(void)
 }
 
 
+// ---- The holdover bound with a temperature -------------------------------------
+// GNSS with the board temperature known throughout: the loop's mean taken
+// (here blocks of 20 epochs after 100), so holdover after GNSS is bounded at
+// SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN, with ageing and a share of the
+// temperature correction made, not the drift term. A second without a
+// temperature: the drift term from then on.
+static void test_holdover_temperature(void)
+{
+    Model m;
+    long k;
+    const SyncStatus *status;
+    const int32_t at_lock = 3 * 65536, warmer = at_lock - 65536; // 25 ppb slower
+    uint32_t expected = 0, base = 0;
+    bool mean_bound = false, exact = true;
+
+    printf("GNSS clock with a temperature: the holdover bound\n");
+    model_init(&m);
+    sync_init();
+    now = (Script){true, 30U, false, 0U, false, false};
+    for (k = 0; k < 1300; k++)
+    {
+        TimingSnapshot snap;
+
+        now.gnss = k < 600;
+        epoch_control_set_tcomp(k != 1200, k < 600 ? at_lock : warmer);
+        (void)model_epoch(&m, &snap);
+        (void)sync_update(&snap, (uint32_t)k * 1000U);
+        status = sync_status();
+        if (k == 599)
+        {
+            mean_bound = status->state == SYNC_LOCKED &&
+                         status->holdover.frequency_ns == SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN &&
+                         epoch_control_mean_available();
+            base = status->holdover.base_ns;
+        }
+        if (k >= 600 && k < 1200 && status->state == SYNC_HOLDOVER)
+        {
+            uint64_t age = status->holdover.age;
+            // The correction: 1 tick a second (25 ns/s) each second; 35 % of it.
+            expected = (uint32_t)(base + SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN * age +
+                                  (SYNC_HOLDOVER_AGEING_PPB_PER_DAY * age * age) / 172800U +
+                                  (age * 65536U * 25U * SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) /
+                                      (100U * 65536U));
+            if (status->holdover.bound_ns != expected || !status->holdover.temperature)
+                exact = false;
+        }
+        model_advance(&m);
+    }
+    printf("  locked with the mean: %s, bound after 600 s of holdover %lu ns, grown %lu\n",
+           mean_bound ? "yes" : "no", (unsigned long)expected, (unsigned long)(expected - base));
+    CHECK(mean_bound && exact && epoch_control_holding_mean());
+    // 600 s at 20 ns/s, 35 % of 25 ns/s, ageing 16 ns.
+    CHECK(expected - base == 12000U + 5250U + 16U);
+    // A second without a temperature: the drift term since the start.
+    status = sync_status();
+    CHECK(status->state == SYNC_HOLDOVER && !status->holdover.temperature);
+    {
+        uint64_t age = status->holdover.age;
+        CHECK(status->holdover.bound_ns ==
+              (uint32_t)(base + SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN * age +
+                         (SYNC_HOLDOVER_DRIFT_PPT_PER_S * age * age) / 2000U));
+    }
+    epoch_control_set_tcomp(false, 0);
+}
+
+
+// ---- Holdover against NTP ---------------------------------------------------------
+// GNSS lost, NTP at +/-2 ms never beats holdover. From the loss the ESP's
+// time is step_ms off (its error, or ours: the check cannot tell which),
+// for disagreeing updates (NTP polls, here every 64 s), then right again.
+// Returns the epoch NTP was taken up for disagreeing, or -1.
+typedef struct
+{
+    bool confirmed;      // the ESP's servers have a majority
+    double step_ms;      // NTP's time off from the loss
+    int disagreeing;     // updates it lasts (0: to the end)
+    bool correcting;     // the ESP flags CORRECTING at each update
+    long taken;          // the epoch NTP was taken up for it, or -1
+    uint8_t worst_run;   // the longest run seen
+    bool unconfirmed;    // reported as unconfirmed
+    bool holdover_ready; // after
+    uint32_t disagree_ns, limit_ns;
+} DisagreeRun;
+
+static void run_disagree(DisagreeRun *r)
+{
+    Model m;
+    long k;
+    uint32_t updates = 0;
+    long loss = 300, end = 300 + 64 * 6;
+    const SyncStatus *status;
+
+    model_init(&m);
+    sync_init();
+    now = (Script){true, 30U, true, 2000000U, false, false};
+    r->taken = -1;
+    r->worst_run = 0;
+    r->unconfirmed = false;
+    for (k = 0; k < end; k++)
+    {
+        TimingSnapshot snap;
+        SyncUpdate update;
+        long since = k - loss;
+        bool update_now = k % 64 == 63;
+
+        now.gnss = k < loss;
+        ntp_step = since >= 0 && (r->disagreeing == 0 || since < 64L * r->disagreeing)
+                       ? r->step_ms * 40000.0
+                       : 0.0;
+        if (update_now)
+            updates++;
+        ntp_stepped = r->correcting && update_now && k >= loss;
+        sync_set_ntp_check(r->confirmed, updates);
+        (void)model_epoch(&m, &snap);
+        update = sync_update(&snap, (uint32_t)k * 1000U);
+        status = sync_status();
+        if (status->disagree_run > r->worst_run)
+        {
+            r->worst_run = status->disagree_run;
+            r->disagree_ns = status->disagree_ns;
+            r->limit_ns = status->disagree_limit_ns;
+        }
+        if (status->disagree_unconfirmed)
+            r->unconfirmed = true;
+        if (update.transitioned && r->taken < 0)
+        {
+            const SyncTransition *t = sync_last_transition();
+            if (t->reason == SYNC_REASON_DISAGREE)
+            {
+                r->taken = k;
+                print_transition(&update);
+                CHECK(status->state == SYNC_ACQUIRE && status->source == SYNC_SOURCE_NTP &&
+                      !status->holdover.ready && status->disagreements == 1U);
+            }
+        }
+        model_advance(&m);
+    }
+    r->holdover_ready = sync_status()->holdover.ready;
+    ntp_step = 0.0;
+    ntp_stepped = false;
+    sync_set_ntp_check(false, 0);
+}
+
+
+static void test_disagree(void)
+{
+    DisagreeRun confirmed = {true, 4.0, 0, false, 0, 0, false, false, 0, 0};
+    DisagreeRun single = {false, 4.0, 0, false, 0, 0, false, false, 0, 0};
+    DisagreeRun brief = {true, 4.0, 2, false, 0, 0, false, false, 0, 0};
+    DisagreeRun within = {true, 1.5, 0, false, 0, 0, false, false, 0, 0};
+    DisagreeRun correcting = {true, 4.0, 0, true, 0, 0, false, false, 0, 0};
+
+    printf("Holdover against NTP\n");
+    run_disagree(&confirmed);
+    printf("  NTP 4 ms off, confirmed: taken up at %ld (%lu us apart, limit %lu us)\n",
+           confirmed.taken, (unsigned long)(confirmed.disagree_ns / 1000U),
+           (unsigned long)(confirmed.limit_ns / 1000U));
+    // The third update after the loss: epochs 319, 383, 447.
+    CHECK(confirmed.taken == 447 && confirmed.worst_run == SYNC_DISAGREE_UPDATES);
+    CHECK(confirmed.limit_ns > 2000000U && confirmed.limit_ns < 2500000U);
+    run_disagree(&single);
+    printf("  ... a single server: kept, reported (%u updates in a row)\n",
+           (unsigned)single.worst_run);
+    CHECK(single.taken < 0 && single.unconfirmed && single.worst_run >= 5 && single.holdover_ready);
+    CHECK(sync_status()->state == SYNC_HOLDOVER);
+    run_disagree(&brief);
+    printf("  ... for two updates only: kept (%u in a row)\n", (unsigned)brief.worst_run);
+    CHECK(brief.taken < 0 && brief.worst_run == 2 && sync_status()->state == SYNC_HOLDOVER &&
+          sync_status()->disagree_run == 0);
+    run_disagree(&within);
+    printf("  ... 1.5 ms off, within the bounds: kept\n");
+    CHECK(within.taken < 0 && within.worst_run == 0 && sync_status()->state == SYNC_HOLDOVER);
+    run_disagree(&correcting);
+    printf("  ... the ESP correcting at each update: not judged\n");
+    CHECK(correcting.taken < 0 && correcting.worst_run == 0);
+}
+
+
 // ---- An ESP that only knows its time roughly -----------------------------------
 // Beyond even the NTP hold limit: still a clock. The time of day is set at
 // once, NTP is taken as a fallback and steered by, but the clock does not
@@ -949,6 +1127,8 @@ int main(void)
 {
     test_gnss_clock();
     test_ntp_clock();
+    test_holdover_temperature();
+    test_disagree();
     test_coarse_ntp();
     test_ntp_correction();
     test_rtc_start();

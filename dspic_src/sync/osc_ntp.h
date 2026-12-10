@@ -149,6 +149,11 @@ void osc_ntp_temperature(bool valid, int32_t centic, uint32_t now_ms);
 // Each TIME-ESP (esp_link): a change of the ESP's reference leaves the next
 // OSC_NTP_SETTLE_EDGES seconds out.
 void osc_ntp_esp(const SML_TIME_ESP_PAYLOAD *esp, uint32_t now_ms);
+// The ESP's NTP is confirmed: a TIME-ESP within OSC_NTP_ESP_FRESH_MS
+// following a server, with two or more usable and no DISAGREE (a majority
+// holds the one followed). For the check of holdover against NTP (sync.h).
+#define OSC_NTP_ESP_FRESH_MS 5000UL
+bool osc_ntp_esp_confirmed(uint32_t now_ms);
 
 // The mean over the blocks kept: false with none.
 bool osc_ntp_mean(int32_t *ppb, uint32_t *seconds);

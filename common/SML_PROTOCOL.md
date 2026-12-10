@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.9 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 9) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.10 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 10) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -1039,6 +1039,7 @@ A TIME-MEAS record plus the TIME-CTRL fields worth keeping comes to about 60 byt
 | 7 | BETTER_SOURCE | A better-ranked source took over |
 | 8 | EXPIRED | Holdover limit reached |
 | 9 | RESYNC | RESYNC: every source judged again (2.4) |
+| 10 | DISAGREE | Holdover dropped for disagreeing with confirmed NTP: NTP taken up (2.10) |
 
 ## Controller state
 
@@ -1259,6 +1260,7 @@ The timezone architecture document should follow the model described under [TZ-S
 
 | Date | Change |
 | --- | --- |
+| 2026-12-10 (2.10) | `SML_CAUSE_DISAGREE` (10): the V2+ PIC checks holdover against NTP at each NTP update and, after 3 in a row further apart than the two bounds and a margin with the ESP's NTP confirmed by TIME-ESP (two or more usable servers, a majority), drops holdover and takes NTP up. An older ESP shows the cause as unknown. No layout change |
 | 2026-12-03 (2.9) | TIME-ESP (0x31, ESP→PIC, 32 bytes), after each TIME-NTP: the servers the ESP follows, combines and can use, its reference changes (count, latest cause and UTC: `SML_ESP_CHANGE_*`) and its crystal's frequency with the temperature compensation's part, coefficient, reference and source. The V2+ PIC leaves 10 minutes after a change out of its oscillator's measurement against NTP, and shows the rest in `osc`. STAT-OSC (0x70, PIC→ESP, 52 bytes), every 10 seconds and on request: the PIC's oscillator as the loop, the flash and NTP over hours have it, with temperatures, `SML_OSC_*` flags; the stored value and the NTP estimate at the PIC's reference temperature, which stored entry (GNSS or NTP), and whether the loop holds the NTP mean (NTP holdover). For statistics only, both ways: each chip works out its own. No existing layout changes |
 | 2026-11-17 (2.8) | `SML_SHOW_SENSORS` (7): the light sensor and the BME280, no longer under `SML_SHOW_DISPLAY`. The V2+ PIC fills STAT-ENV's BME280 fields. No layout change |
 | 2026-11-03 (2.7) | STAT-SYS flag bit 1 `CLOCK_FALLBACK`: the PIC runs from its internal oscillator. BOOT-STATUS `boot` bit `SPL_HUNG` (0x20), and `trials` counts a confirmed SPL's hangs in a row. The BOOT class implemented on both ends. No layout change |

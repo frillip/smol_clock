@@ -317,6 +317,8 @@ static void run_epoch(const TimingSnapshot *snapshot)
 
         epoch_control_set_tcomp(known, known ? osc_ntp_tcomp_q16(centic) : 0);
     }
+    // Holdover checked against NTP at each of its updates, when confirmed.
+    sync_set_ntp_check(osc_ntp_esp_confirmed(scheduler_now_ms()), source_ntp_state()->updates);
     settings_epoch_time(sync_status()->time.known, sync_status()->time.utc_seconds);
     update = sync_update(snapshot, epoch_timer_ms());
     sound_epoch();

@@ -85,6 +85,7 @@ typedef struct
 // holdover's correction), when set.
 static bool run_tcomp;
 static int32_t run_tcomp_q16;
+static int32_t run_tcomp_alternate; // not 0: every other 10 epochs, this instead
 
 static Result run(double jitter_ticks, unsigned seed, Disturbance kind, double size_ticks)
 {
@@ -160,7 +161,9 @@ static Result run(double jitter_ticks, unsigned seed, Disturbance kind, double s
         if (epoch_control_state()->state == EPOCH_STATE_TRACK && first_track < 0)
             first_track = k;
         if (run_tcomp)
-            epoch_control_set_tcomp(true, run_tcomp_q16);
+            epoch_control_set_tcomp(true, run_tcomp_alternate != 0 && (k / 10) % 2 == 1
+                                              ? run_tcomp_alternate
+                                              : run_tcomp_q16);
         update = epoch_control_update(&snap, true, 0);
         if (snap.capture.reference_capture_valid)
             // A gated edge is measured but run as holdover.
@@ -289,12 +292,29 @@ int main(void)
                (long)kalman_less_integral);
     }
 
-    // GNSS holdover: the Kalman estimate (less the integral) plus how far the
-    // temperature's effect has moved since the reference was last usable.
+    // GNSS holdover: the mean of the loop's frequency at the reference
+    // temperature (EPOCH_MEAN_*, here blocks of 20 epochs after 100), at the
+    // temperature now. Without a block, the Kalman estimate (less the
+    // integral) plus how far the temperature's effect has moved since the
+    // reference was last usable.
     {
         TimingSnapshot snap;
-        const int32_t at_reference = 3 * 65536; // any: only changes from it count
-        int32_t base;
+        const int32_t at_reference = 3 * 65536; // the run's temperature effect
+        int32_t mean = 0, kalman_less_integral, base;
+        uint8_t blocks = 0;
+        int32_t change = 0;
+
+        // No temperature during the run: no block, the Kalman path.
+        (void)run(0.0, 9, NONE, 0);
+        CHECK(!epoch_control_mean_q16(&mean, &blocks) && blocks == 0);
+        memset(&snap, 0, sizeof snap);
+        snap.timer.running_period = TIMING_NOMINAL_TICKS;
+        epoch_control_set_tcomp(true, at_reference);
+        CHECK(!epoch_control_mean_available());
+        kalman_less_integral = epoch_control_holdover_offset_q16();
+        (void)epoch_control_update(&snap, false, 0);
+        CHECK(!epoch_control_holding_mean() &&
+              epoch_control_state()->commanded_offset_q16 == kalman_less_integral);
 
         run_tcomp = true;
         run_tcomp_q16 = at_reference;
@@ -303,24 +323,65 @@ int main(void)
         CHECK(epoch_control_state()->state == EPOCH_STATE_TRACK &&
               epoch_control_state()->tcomp_reference_valid &&
               epoch_control_state()->tcomp_reference_q16 == at_reference);
+        // 1200 epochs, the first 100 of usable reference left out, blocks of
+        // 20: the ring of EPOCH_MEAN_BLOCKS has wrapped.
+        CHECK(epoch_control_mean_q16(&mean, &blocks) && blocks == EPOCH_MEAN_BLOCKS);
+        // The loop's frequency at the reference temperature: the run's,
+        // within a fraction of a tick a second, less the temperature effect.
+        kalman_less_integral =
+            servo_holdover_offset(&epoch_control_state()->pi,
+                                  kalman_phase_q16(&epoch_control_state()->pps_kf));
+        CHECK(labs((long)(mean + at_reference - kalman_less_integral)) < 65536L / 4);
         memset(&snap, 0, sizeof snap);
         snap.timer.running_period = TIMING_NOMINAL_TICKS;
-        // Same temperature: the Kalman estimate less the integral, as before.
+        // Same temperature: the mean at it.
         epoch_control_set_tcomp(true, at_reference);
+        CHECK(epoch_control_mean_available());
         (void)epoch_control_update(&snap, false, 0);
         base = epoch_control_state()->commanded_offset_q16;
-        CHECK(epoch_control_state()->holdover_tcomp_q16 == 0 && !epoch_control_holding_ntp());
+        CHECK(base == mean + at_reference && epoch_control_holding_mean() &&
+              !epoch_control_holding_ntp());
+        CHECK(epoch_control_tcomp_change_q16(&change) && change == 0);
         // 2 C warmer: 40 ppb slower, -1.6 ticks a second.
         epoch_control_set_tcomp(true, at_reference - 104858);
         (void)epoch_control_update(&snap, false, 0);
         CHECK(epoch_control_state()->commanded_offset_q16 == base - 104858 &&
               epoch_control_holdover_offset_q16() == base - 104858);
-        // No temperature now: none applied.
+        CHECK(epoch_control_tcomp_change_q16(&change) && change == -104858);
+        // No temperature now: the Kalman path, nothing applied.
         epoch_control_set_tcomp(false, 0);
+        kalman_less_integral = epoch_control_holdover_offset_q16();
         (void)epoch_control_update(&snap, false, 0);
-        CHECK(epoch_control_state()->commanded_offset_q16 == base &&
-              epoch_control_state()->holdover_tcomp_q16 == 0);
-        printf("  GNSS: holdover %ld Q16 ticks, 2 C warmer %ld\n", (long)base, (long)(base - 104858));
+        CHECK(!epoch_control_holding_mean() &&
+              epoch_control_state()->commanded_offset_q16 == kalman_less_integral &&
+              epoch_control_state()->holdover_tcomp_q16 == 0 &&
+              !epoch_control_tcomp_change_q16(&change));
+        printf("  GNSS: holdover the mean, %ld Q16 ticks (%u blocks), 2 C warmer %ld\n",
+               (long)base, (unsigned)blocks, (long)(base - 104858));
+    }
+
+    // A block is the mean of what it was filled with: the temperature effect
+    // changed half way through each, the loop's frequency not, so each block
+    // at the reference temperature is the loop's less the average effect.
+    {
+        int32_t mean = 0;
+        uint8_t blocks = 0;
+        const int32_t first = 2 * 65536, second = 4 * 65536;
+        int32_t kalman_less_integral;
+
+        run_tcomp = true;
+        run_tcomp_alternate = second;
+        run_tcomp_q16 = first;
+        (void)run(0.0, 9, NONE, 0);
+        run_tcomp = false;
+        run_tcomp_alternate = 0;
+        kalman_less_integral =
+            servo_holdover_offset(&epoch_control_state()->pi,
+                                  kalman_phase_q16(&epoch_control_state()->pps_kf));
+        CHECK(epoch_control_mean_q16(&mean, &blocks));
+        CHECK(labs((long)(mean + (first + second) / 2 - kalman_less_integral)) < 65536L / 4);
+        printf("  mean against the average temperature effect: %ld\n",
+               (long)(mean + (first + second) / 2 - kalman_less_integral));
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

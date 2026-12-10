@@ -370,6 +370,40 @@ static void limits(void)
 }
 
 
+// The ESP's NTP confirmed for the check of holdover against NTP (sync.h):
+// following a server, two or more usable, no DISAGREE, and fresh.
+static void confirmation(void)
+{
+    SML_TIME_ESP_PAYLOAD esp;
+
+    printf("confirmation\n");
+    osc_ntp_init();
+    CHECK(!osc_ntp_esp_confirmed(1000U)); // none yet
+    memset(&esp, 0, sizeof esp);
+    esp.flags = SML_ESP_FOLLOWING;
+    esp.followed = 0;
+    esp.usable = 0x01; // the DHCP server alone
+    osc_ntp_esp(&esp, 1000U);
+    CHECK(!osc_ntp_esp_confirmed(1000U));
+    esp.usable = 0x0D; // and two WAN servers vouching: followed alone, combined with none
+    esp.combined = 0x01;
+    osc_ntp_esp(&esp, 2000U);
+    CHECK(osc_ntp_esp_confirmed(2000U));
+    CHECK(osc_ntp_esp_confirmed(2000U + OSC_NTP_ESP_FRESH_MS));
+    CHECK(!osc_ntp_esp_confirmed(2001U + OSC_NTP_ESP_FRESH_MS)); // stale
+    esp.flags = SML_ESP_FOLLOWING | SML_ESP_DISAGREE; // no majority
+    osc_ntp_esp(&esp, 3000U);
+    CHECK(!osc_ntp_esp_confirmed(3000U));
+    esp.flags = 0; // following none
+    osc_ntp_esp(&esp, 4000U);
+    CHECK(!osc_ntp_esp_confirmed(4000U));
+    esp.flags = SML_ESP_FOLLOWING;
+    esp.usable = 0x12; // two
+    osc_ntp_esp(&esp, 5000U);
+    CHECK(osc_ntp_esp_confirmed(5000U));
+}
+
+
 int main(void)
 {
     srand(1);
@@ -379,6 +413,7 @@ int main(void)
     limits();
     reference_changes();
     temperature();
+    confirmation();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

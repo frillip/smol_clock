@@ -167,7 +167,8 @@ static const char *cause_name(uint8_t cause)
 {
     static const char *const names[] = {
         "none",        "qualified",   "tracking",      "phase lost", "source lost",
-        "source back", "alternative", "better source", "expired",    "resync"};
+        "source back", "alternative", "better source", "expired",    "resync",
+        "holdover disagreed with NTP"};
 
     return cause < sizeof(names) / sizeof(names[0]) ? names[cause] : "?";
 }

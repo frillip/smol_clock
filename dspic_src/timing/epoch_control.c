@@ -106,6 +106,7 @@ static void update_kalman(const PpsCaptureSample *capture, bool learn)
 static void request_offset(int32_t offset_q16)
 {
     loop.holding = false;
+    loop.holding_mean = false;
     loop.commanded_offset_q16 = offset_q16;
     loop.commanded_period = servo_fraction_next(&loop.fractional, TIMING_NOMINAL_TICKS, offset_q16);
     epoch_timer_set_period(loop.commanded_period);
@@ -127,16 +128,50 @@ static bool use_hold(void)
 }
 
 
-// The Kalman estimate less the integral, as request_frequency(), plus the
-// temperature's effect since the reference was last usable: the estimate is
-// the oscillator at that temperature.
+// The mean of the closed blocks (EPOCH_MEAN_*), at the reference
+// temperature.
+static bool mean_q16(int32_t *offset_q16)
+{
+    int64_t sum = 0;
+    uint8_t index;
+
+    if (loop.mean_blocks == 0U)
+    {
+        return false;
+    }
+    for (index = 0; index < loop.mean_blocks; index++)
+    {
+        sum += loop.mean_block_q16[index];
+    }
+    *offset_q16 = (int32_t)(sum / (int64_t)loop.mean_blocks);
+    return true;
+}
+
+
+// What holdover holds for a profile that teaches the filter: the mean at
+// the temperature now if there are both.
+static bool use_mean(void)
+{
+    return loop.profile != NULL && loop.profile->learn_frequency && loop.mean_blocks != 0U &&
+           loop.tcomp_valid;
+}
+
+
+// Without the mean: the Kalman estimate less the integral, as
+// request_frequency(), plus the temperature's effect since the reference
+// was last usable: the estimate is the oscillator at that temperature.
 static int32_t holdover_offset(void)
 {
-    loop.holdover_tcomp_q16 = loop.tcomp_valid && loop.tcomp_reference_valid
-                                  ? loop.tcomp_q16 - loop.tcomp_reference_q16
-                                  : 0;
+    int32_t mean;
+
+    if (use_mean() && mean_q16(&mean))
+    {
+        return mean + loop.tcomp_q16;
+    }
     return servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf)) +
-           loop.holdover_tcomp_q16;
+           (loop.tcomp_valid && loop.tcomp_reference_valid
+                ? loop.tcomp_q16 - loop.tcomp_reference_q16
+                : 0);
 }
 
 
@@ -150,6 +185,35 @@ static void request_holdover(void)
         return;
     }
     request_offset(holdover_offset());
+    loop.holding_mean = use_mean();
+}
+
+
+// After a measured epoch: the loop's frequency at the reference temperature
+// into the block being filled (EPOCH_MEAN_*).
+static void add_to_mean(EpochUpdateKind kind)
+{
+    if (kind != EPOCH_UPDATE_MEASURED || loop.state != EPOCH_STATE_TRACK ||
+        loop.profile == NULL || !loop.profile->learn_frequency || !loop.tcomp_valid ||
+        loop.step_hold != 0U || loop.reference_epochs <= EPOCH_MEAN_SETTLE_EPOCHS)
+    {
+        return;
+    }
+    loop.mean_sum_q16 += (int64_t)servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf)) -
+                         loop.tcomp_q16;
+    loop.mean_count++;
+    if (loop.mean_count < EPOCH_MEAN_BLOCK_EPOCHS)
+    {
+        return;
+    }
+    loop.mean_block_q16[loop.mean_next] = (int32_t)(loop.mean_sum_q16 / (int64_t)loop.mean_count);
+    loop.mean_next = (uint8_t)((loop.mean_next + 1U) % EPOCH_MEAN_BLOCKS);
+    if (loop.mean_blocks < EPOCH_MEAN_BLOCKS)
+    {
+        loop.mean_blocks++;
+    }
+    loop.mean_sum_q16 = 0;
+    loop.mean_count = 0;
 }
 
 
@@ -351,7 +415,13 @@ void epoch_control_init(void)
     loop.tcomp_q16 = 0;
     loop.tcomp_reference_valid = false;
     loop.tcomp_reference_q16 = 0;
+    loop.tcomp_change_valid = false;
     loop.holdover_tcomp_q16 = 0;
+    loop.mean_sum_q16 = 0;
+    loop.mean_count = 0;
+    loop.mean_blocks = 0;
+    loop.mean_next = 0;
+    loop.holding_mean = false;
     loop.filtered_pps_period = TIMING_NOMINAL_TICKS;
     loop.predicted_phase_q16 = 0;
     loop.commanded_offset_q16 = 0;
@@ -464,7 +534,14 @@ EpochUpdate epoch_control_update(const TimingSnapshot *snapshot, bool reference_
         loop.tcomp_reference_valid = loop.tcomp_valid;
         loop.tcomp_reference_q16 = loop.tcomp_q16;
     }
+    loop.tcomp_change_valid = loop.tcomp_valid && loop.tcomp_reference_valid;
+    loop.holdover_tcomp_q16 =
+        loop.tcomp_change_valid ? loop.tcomp_q16 - loop.tcomp_reference_q16 : 0;
     update.kind = reference_usable ? use_reference(snapshot, &update) : hold(snapshot);
+    if (reference_usable)
+    {
+        add_to_mean(update.kind);
+    }
     return update;
 }
 
@@ -540,6 +617,32 @@ bool epoch_control_hold_available(void)
 bool epoch_control_holding_ntp(void)
 {
     return loop.holding;
+}
+
+
+bool epoch_control_mean_available(void)
+{
+    return use_mean();
+}
+
+
+bool epoch_control_mean_q16(int32_t *offset_q16, uint8_t *blocks)
+{
+    *blocks = loop.mean_blocks;
+    return mean_q16(offset_q16);
+}
+
+
+bool epoch_control_holding_mean(void)
+{
+    return loop.holding_mean;
+}
+
+
+bool epoch_control_tcomp_change_q16(int32_t *change_q16)
+{
+    *change_q16 = loop.holdover_tcomp_q16;
+    return loop.tcomp_change_valid;
 }
 
 

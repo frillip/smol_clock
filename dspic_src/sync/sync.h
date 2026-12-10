@@ -17,15 +17,34 @@
  *                  ESP's bound plus an allowance for the jitter of its PPS.
  *                  A candidate once GOOD for SYNC_QUALIFY_EPOCHS.
  *   HOLDOVER       our own oscillator since the loop last steered:
- *                  u0 + f.t + D.t^2/2, where u0 is the bound when it last
- *                  steered, f the frequency error left by that source
- *                  (SYNC_HOLDOVER_FREQUENCY_*) and D the oscillator's drift
- *                  rate (SYNC_HOLDOVER_DRIFT_PPT_PER_S). A candidate once
- *                  the loop has locked.
+ *                  u0 + f.t + A.t^2/2 + e.sum|dT|, where u0 is the bound
+ *                  when it last steered, f the frequency error left by that
+ *                  source (SYNC_HOLDOVER_FREQUENCY_*), A the oscillator's
+ *                  ageing (SYNC_HOLDOVER_AGEING_PPB_PER_DAY) and the last
+ *                  term a share (SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) of the
+ *                  temperature correction made each second since. Without
+ *                  a temperature at any second of it, D.t^2/2 instead of
+ *                  the last two, D the drift rate the temperature can cause
+ *                  (SYNC_HOLDOVER_DRIFT_PPT_PER_S). A candidate once the
+ *                  loop has locked.
  *
  * So when GNSS fails, holdover takes over and is kept while it is still
  * better than NTP, which only takes over once its bound is less than half
  * of holdover's.
+ *
+ * Holdover is also checked against NTP while it is in use, at each NTP
+ * update (a poll, sync_set_ntp_check): if NTP's phase is further from our
+ * epoch than holdover's bound and NTP's together, plus a margin
+ * (SYNC_DISAGREE_MARGIN_*), the two cannot both be right. After
+ * SYNC_DISAGREE_UPDATES such updates in a row, with NTP confirmed (the ESP
+ * has two or more usable servers and they have a majority: one followed
+ * alone, a local server, counts when the others' wider intervals vouch for
+ * it), holdover is dropped and NTP taken up: one model and one temperature
+ * sensor against a vote of servers. A knock that shifts the oscillator, a
+ * wrong coefficient or a bad temperature is found in hours, not when
+ * holdover's bound has grown past twice NTP's. With NTP unconfirmed (a
+ * single server) it is only reported. Updates while the ESP is correcting
+ * its clock, or NTP is not GOOD, are not judged and end a run.
  *
  * The accuracy limits (SYNC_*_QUALIFY_NS, SYNC_*_HOLD_NS) decide what is a
  * candidate, not whether the clock runs at all. In free run, with nothing
@@ -63,7 +82,8 @@
  *                          worse than holdover (the loop's phase gate decides
  *                          whether it is still in phase)
  *   HOLDOVER  -> ACQUIRE   s is back but its edge is not routed to the
- *                          capture, or another source beats holdover
+ *                          capture, another source beats holdover, or
+ *                          holdover disagrees with confirmed NTP (above)
  *   HOLDOVER  -> FREE_RUN  the holdover bound passes SYNC_SYNCHRONISED_LIMIT_NS
  *   ACQUIRE/LOCKED(s) -> ACQUIRE(t)
  *                          t beats s (see above)
@@ -175,9 +195,8 @@ typedef enum
 #endif
 
 /*
- * The holdover model, u0 + f.t + D.t^2/2. f is the frequency error left by
- * the source last steered by, in ns/s (= ppb); D the oscillator's frequency
- * drift rate, in ppt/s.
+ * The holdover model, u0 + f.t + A.t^2/2 + e.sum|dT| (above). f is the
+ * frequency error left by the source last steered by, in ns/s (= ppb).
  *
  * GNSS values from the V2 bench (2026-10-20/21, 41 two-hour virtual
  * holdover trials, sync_tuning.c). Error held minus true, RMS / worst:
@@ -208,9 +227,48 @@ typedef enum
 #ifndef SYNC_HOLDOVER_FREQUENCY_NTP_MEAN
 #define SYNC_HOLDOVER_FREQUENCY_NTP_MEAN 100UL // ns/s
 #endif
+/* After GNSS, holding the loop's 6 h mean at the board temperature now
+ * (EPOCH_MEAN_*, epoch_control.h). Live, with the frequency at the loss and
+ * the temperature correction (2026-12-09/10, .146, 29.0 h): 1.107 ms, 10.6
+ * ppb mean, of it ~9 ppb the frequency at the loss, taken while the board
+ * warmed 1.2 C in 5 min; the mean of the 50 min before would have left ~1.5
+ * ppb. Simulated over the GNSS clock's 38 h, phase worst 43 us at 1 h, 107 at
+ * 3, 198 at 6, 329 at 12 (7.6 ppb). 20 ns/s: the 12 h worst three times.
+ */
+#ifndef SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN
+#define SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN 20UL // ns/s
+#endif
+/* Ageing, while the temperature is followed: the 8 ppb a day (3 ppm a year)
+ * the oscillator record allows. The Kalman estimate on the GNSS clock moved
+ * under 1 ppb in 29 h at the same temperature (2026-12-09/10). */
+#ifndef SYNC_HOLDOVER_AGEING_PPB_PER_DAY
+#define SYNC_HOLDOVER_AGEING_PPB_PER_DAY 8UL
+#endif
+/* The temperature correction's own error, as a share of it: the
+ * coefficient (OSC_TCOMP_PPB_PER_C, -20 ppb/C) has fitted -18 to -25 ppb/C
+ * on either clock's data (2026-12-04 to 12-09); 35 % is 7 ppb/C. With the two terms above, the bound after GNSS on the live run
+ * would have been ~3.5 ms at 29 h against 1.107 ms measured (31.4 ms with
+ * the drift term), after NTP ~10 ms at 26 h against 0.96 ms (32.6 ms). */
+#ifndef SYNC_HOLDOVER_TCOMP_ERROR_PERCENT
+#define SYNC_HOLDOVER_TCOMP_ERROR_PERCENT 35UL
+#endif
+/* Without a temperature: the drift the board's heating cycles can cause,
+ * ~1 C an hour at -20 ppb/C. */
 #ifndef SYNC_HOLDOVER_DRIFT_PPT_PER_S
 #define SYNC_HOLDOVER_DRIFT_PPT_PER_S 5UL
 #endif
+// Holdover against NTP (above): NTP updates in a row, and the margin added
+// to the two bounds, a share of them and a fixed amount.
+#ifndef SYNC_DISAGREE_UPDATES
+#define SYNC_DISAGREE_UPDATES 3U
+#endif
+#ifndef SYNC_DISAGREE_MARGIN_PERCENT
+#define SYNC_DISAGREE_MARGIN_PERCENT 10UL
+#endif
+#ifndef SYNC_DISAGREE_MARGIN_NS
+#define SYNC_DISAGREE_MARGIN_NS 100000UL // 100 us
+#endif
+
 // Synchronised (the colon blinks, the ESP is told LOCKED or HOLDOVER) while
 // the bound is within this; beyond it holdover ends in free run. No lower
 // than SYNC_NTP_HOLD_NS, so holdover outlasts any NTP worth using.
@@ -241,7 +299,8 @@ typedef enum
     SYNC_REASON_ALTERNATIVE,   // another source took over a failed one
     SYNC_REASON_BETTER_SOURCE, // a better source took over
     SYNC_REASON_EXPIRED,       // holdover ran out
-    SYNC_REASON_RESYNC         // asked for (sync_resync): every source judged again
+    SYNC_REASON_RESYNC,        // asked for (sync_resync): every source judged again
+    SYNC_REASON_DISAGREE       // holdover disagreed with confirmed NTP
 } SyncReason;
 
 typedef struct
@@ -263,6 +322,9 @@ typedef struct
     uint32_t age;          // epochs since
     uint32_t base_ns;      // the bound at that epoch (u0)
     uint32_t frequency_ns; // the frequency error that source leaves, ns/s
+    bool temperature;      // a temperature every second since: ageing and the
+                           // correction's share, not the drift term
+    uint64_t tcomp_sum_q16; // sum of |the correction| each second, Q16 ticks
     uint32_t bound_ns;     // the bound now
 } SyncHoldover;
 
@@ -302,6 +364,16 @@ typedef struct
 
     // A resync from tracking: the next source taken up may be slewed onto.
     bool resync_slew;
+
+    // Holdover against NTP (sync_set_ntp_check).
+    bool ntp_confirmed;
+    uint32_t ntp_updates;       // the latest count handed in
+    uint32_t ntp_updates_seen;  // ... at the last epoch
+    uint8_t disagree_run;       // NTP updates in a row disagreeing with holdover
+    bool disagree_unconfirmed;  // ... the latest with NTP unconfirmed
+    uint32_t disagree_ns;       // NTP's phase at the latest update judged, 0 none
+    uint32_t disagree_limit_ns; // ... and what it was judged against
+    uint32_t disagreements;     // times holdover was dropped for it
 } SyncStatus;
 
 typedef struct
@@ -319,6 +391,12 @@ void sync_init(void);
 SyncUpdate sync_update(const TimingSnapshot *snapshot, uint32_t now_ms);
 
 const SyncStatus *sync_status(void);
+
+// Each epoch, before sync_update(): whether the ESP's NTP is confirmed (two
+// or more usable servers with a majority, TIME-ESP) and its count of NTP
+// updates (polls), which changes at each, for the check of holdover against
+// NTP (above).
+void sync_set_ntp_check(bool confirmed, uint32_t updates);
 
 // An announced leap second from elsewhere (the ESP's choice of GNSS or its
 // leap data): used whenever the selected source announces none, including

@@ -177,19 +177,34 @@ static void judge_sources(const TimingSnapshot *snapshot, uint32_t now_ms)
 }
 
 
-// u0 + f.t + D.t^2/2, D in ppt/s: D.t^2/2 ns = D x t^2 / 2000.
+/* u0 + f.t, and with a temperature every second A.t^2/2 + e.sum|dT|: A in
+ * ppb a day, A.t^2/2 ns = A x t^2 / (2 x 86400); the correction's share,
+ * from Q16 ticks a second summed over seconds, x 25 ns a tick. Without:
+ * D.t^2/2, D in ppt/s: D x t^2 / 2000 ns. */
 static void update_holdover_bound(void)
 {
     SyncHoldover *holdover = &status.holdover;
     uint64_t age = holdover->age;
+    uint64_t bound;
 
     if (!holdover->ready)
     {
         holdover->bound_ns = SYNC_BOUND_NONE;
         return;
     }
-    holdover->bound_ns = saturate((uint64_t)holdover->base_ns + holdover->frequency_ns * age +
-                                  (SYNC_HOLDOVER_DRIFT_PPT_PER_S * age * age) / 2000U);
+    bound = (uint64_t)holdover->base_ns + (uint64_t)holdover->frequency_ns * age;
+    if (holdover->temperature)
+    {
+        bound += (SYNC_HOLDOVER_AGEING_PPB_PER_DAY * age * age) / (2U * 86400U) +
+                 (holdover->tcomp_sum_q16 * SYNC_CAPTURE_RESOLUTION_NS *
+                  SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) /
+                     (100U * 65536U);
+    }
+    else
+    {
+        bound += (SYNC_HOLDOVER_DRIFT_PPT_PER_S * age * age) / 2000U;
+    }
+    holdover->bound_ns = saturate(bound);
 }
 
 
@@ -354,6 +369,60 @@ uint8_t sync_candidate_rank(uint8_t candidate)
         }
     }
     return rank;
+}
+
+
+/* At each NTP update while in holdover: NTP's phase against the two bounds
+ * and the margin. A run of updates that disagree, or nothing judged. */
+static void check_holdover(void)
+{
+    const SyncSourceTracker *ntp = &status.sources[SYNC_SOURCE_NTP];
+    bool update = status.ntp_updates != status.ntp_updates_seen;
+    uint64_t limit;
+    uint32_t difference;
+
+    status.ntp_updates_seen = status.ntp_updates;
+    if (status.state != SYNC_HOLDOVER || !status.holdover.ready)
+    {
+        status.disagree_run = 0;
+        status.disagree_unconfirmed = false;
+        status.disagree_ns = 0;
+        status.disagree_limit_ns = 0;
+        return;
+    }
+    if (!update)
+    {
+        return;
+    }
+    if (ntp->check != SYNC_CHECK_GOOD || !ntp->phase_valid || ntp->report.stepped)
+    {
+        status.disagree_run = 0;
+        return;
+    }
+    difference = ticks_to_ns(ntp->phase_ticks);
+    limit = (uint64_t)status.holdover.bound_ns + ntp->bound_ns;
+    limit += limit * SYNC_DISAGREE_MARGIN_PERCENT / 100U + SYNC_DISAGREE_MARGIN_NS;
+    status.disagree_ns = difference;
+    status.disagree_limit_ns = saturate(limit);
+    if (difference <= status.disagree_limit_ns)
+    {
+        status.disagree_run = 0;
+        status.disagree_unconfirmed = false;
+        return;
+    }
+    if (status.disagree_run < UINT8_MAX)
+    {
+        status.disagree_run++;
+    }
+    status.disagree_unconfirmed = !status.ntp_confirmed;
+}
+
+
+// Holdover has disagreed with NTP long enough, and NTP is confirmed.
+static bool holdover_discredited(void)
+{
+    return status.disagree_run >= SYNC_DISAGREE_UPDATES && status.ntp_confirmed &&
+           source_good(SYNC_SOURCE_NTP);
 }
 
 
@@ -547,6 +616,14 @@ static void follow_sources(uint32_t epoch)
                 // Back, but its edge is no longer routed to the capture.
                 acquire(selected, SYNC_REASON_SOURCE_BACK, epoch, false);
             }
+            else if (holdover_discredited())
+            {
+                // Not to be fallen back on: NTP until a source locks again.
+                status.holdover.ready = false;
+                status.holdover.bound_ns = SYNC_BOUND_NONE;
+                status.disagreements++;
+                acquire(SYNC_SOURCE_NTP, SYNC_REASON_DISAGREE, epoch, false);
+            }
             else if (challenge(best, status.holdover.bound_ns))
             {
                 acquire(best, SYNC_REASON_ALTERNATIVE, epoch, false);
@@ -583,10 +660,11 @@ static void follow_loop(const TimingSnapshot *snapshot, const EpochUpdate *updat
 
 
 // Each epoch steered while locked restarts holdover from that epoch's bound;
-// any other epoch ages it.
+// any other epoch ages it, and adds the temperature correction it makes.
 static void follow_holdover(const EpochUpdate *update)
 {
     SyncHoldover *holdover = &status.holdover;
+    int32_t change;
 
     if (status.state == SYNC_LOCKED && update->kind == EPOCH_UPDATE_MEASURED)
     {
@@ -596,15 +674,29 @@ static void follow_holdover(const EpochUpdate *update)
         holdover->base_ns = saturate((uint64_t)status.sources[status.source].bound_ns +
                                      ticks_to_ns(update->utc_offset_ticks));
         holdover->frequency_ns = sources[status.source].holdover_frequency_ns;
-        // NTP with its 6 h mean to hold: the tighter bound.
+        // A 6 h mean to hold, NTP's or the loop's own: the tighter bound.
         if (status.source == SYNC_SOURCE_NTP && epoch_control_hold_available())
         {
             holdover->frequency_ns = SYNC_HOLDOVER_FREQUENCY_NTP_MEAN;
         }
+        else if (status.source == SYNC_SOURCE_GNSS && epoch_control_mean_available())
+        {
+            holdover->frequency_ns = SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN;
+        }
+        holdover->temperature = true;
+        holdover->tcomp_sum_q16 = 0;
     }
     else if (holdover->ready && holdover->age < UINT32_MAX)
     {
         holdover->age++;
+        if (epoch_control_tcomp_change_q16(&change))
+        {
+            holdover->tcomp_sum_q16 += (uint64_t)(change < 0 ? -(int64_t)change : (int64_t)change);
+        }
+        else
+        {
+            holdover->temperature = false;
+        }
     }
 }
 
@@ -812,6 +904,7 @@ SyncUpdate sync_update(const TimingSnapshot *snapshot, uint32_t now_ms)
         status.fallback = false;
     }
     update_holdover_bound();
+    check_holdover();
     // Before a source is taken up in the same epoch: the RTC first.
     align_to_time_of_day();
     follow_sources(snapshot->timer.sequence);
@@ -872,6 +965,13 @@ void sync_resync(void)
 const SyncStatus *sync_status(void)
 {
     return &status;
+}
+
+
+void sync_set_ntp_check(bool confirmed, uint32_t updates)
+{
+    status.ntp_confirmed = confirmed;
+    status.ntp_updates = updates;
 }
 
 
@@ -966,6 +1066,7 @@ const char *sync_reason_name(uint8_t reason)
         case SYNC_REASON_BETTER_SOURCE: return "better source";
         case SYNC_REASON_EXPIRED: return "holdover expired";
         case SYNC_REASON_RESYNC: return "resync";
+        case SYNC_REASON_DISAGREE: return "holdover disagrees with NTP";
         default: return "?";
     }
 }
