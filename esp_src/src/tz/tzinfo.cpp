@@ -67,6 +67,9 @@ typedef struct
     Position pending_position;
     bool pending_check;
     bool pending_asked;
+    // Due, but the clock not set for certificates yet (net_task_clock_ready):
+    // started the pass it is, not failed and backed off.
+    bool waiting_clock;
 } TzInfo;
 
 static TzInfo tz;
@@ -361,6 +364,16 @@ static void finish_lookup(void)
         return;
     }
     tz.pending = false;
+    if (done.get.result == NET_GET_CLOCK && !tz.pending_check)
+    {
+        // Not tried: the clock lost a race with the start. Again once it is
+        // set, neither a failure nor a back-off.
+        net_task_release(&done);
+        tz.lookups--;
+        tz.waiting_clock = true;
+        tz.next_lookup_ms = millis();
+        return;
+    }
     ok = parse_result(&done, &result);
     net_task_release(&done);
     if (tz.pending_check)
@@ -594,8 +607,14 @@ void tzinfo_service(bool network_up)
 
         const char *why;
 
-        // Busy (the updater's work): due still, so tried on a later pass.
-        (void)start_lookup(&position, false, false, &why);
+        // Not before the clock is set for certificates: at once after
+        // (the PIC's time, after an ESP restart alone, or NTP).
+        tz.waiting_clock = !net_task_clock_ready();
+        if (!tz.waiting_clock)
+        {
+            // Busy (the updater's work): due still, so tried on a later pass.
+            (void)start_lookup(&position, false, false, &why);
+        }
     }
     send_state();
 }
@@ -729,6 +748,10 @@ void tzinfo_print(Stream *output, bool verbose)
         int32_t due = (int32_t)(tz.next_lookup_ms - now) / 1000;
 
         output->printf(", next in %ld s", (long)(due < 0 ? 0 : due));
+    }
+    if (tz.waiting_clock)
+    {
+        output->printf(", waiting for the time (certificates)");
     }
     output->printf("\n");
     if (lookup_timing.have)

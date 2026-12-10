@@ -24,7 +24,7 @@
 void nvs_cache_init(Stream *output);
 bool nvs_cache_ready(void);
 
-// "NVS:      nvs 212 of 504 entries used (42 %), 6 namespaces; cache 0 of 1512
+// "NVS:      nvs 227 of 630 entries used (36 %), 8 namespaces; cache 0 of 1638
 // (0 %), 0 namespaces": both partitions' use, for esp -v.
 void nvs_print_usage(Stream *output);
 

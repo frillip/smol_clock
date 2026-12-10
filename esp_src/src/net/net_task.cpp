@@ -183,6 +183,13 @@ static void set_clock_for_tls(void)
 }
 
 
+bool net_task_clock_ready(void)
+{
+    set_clock_for_tls();
+    return time(NULL) >= (time_t)NET_CLOCK_SET_S;
+}
+
+
 bool net_task_start(const NetJob *given, uint32_t *id)
 {
     if (task == NULL)

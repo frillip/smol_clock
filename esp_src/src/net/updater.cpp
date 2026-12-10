@@ -271,7 +271,14 @@ typedef struct
     bool restart;          // the ESP's: restart once installed
     bool then_pic;         // ... and the PIC's updates follow
     int percent;           // of the download, last said
+    bool clock_wait;       // the manifest's request waits for the clock (below)
+    uint32_t clock_wait_ms;
 } Op;
+
+// An operation's first request waits this long at most for the clock to be
+// set for certificates (net_task_clock_ready), then is tried and fails
+// "the clock is not set yet" as before.
+#define CLOCK_WAIT_MS 120000UL
 
 static Op op;
 
@@ -1318,6 +1325,22 @@ static void op_service(void)
     // they are checked (pic_store_service()), a few ms after a restart.
     if (!op.waiting)
     {
+        // The manifest first, and with it every operation: not before the
+        // clock is set (after an ESP restart alone, the PIC's time; else
+        // NTP's), up to CLOCK_WAIT_MS, rather than fail at once.
+        if (op.step == STEP_FETCH && !net_task_clock_ready())
+        {
+            if (!op.clock_wait)
+            {
+                op.clock_wait = true;
+                op.clock_wait_ms = millis();
+                console_printf("Update: waiting for the time, for the server's certificate\n");
+            }
+            if (millis() - op.clock_wait_ms < CLOCK_WAIT_MS)
+            {
+                return;
+            }
+        }
         if (op.step == STEP_FETCH || pic_store_settled())
         {
             op_step();

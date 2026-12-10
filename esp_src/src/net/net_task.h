@@ -56,6 +56,12 @@ typedef struct
 void net_task_init(void);
 // Starts a job unless one is running (false). *id: to take its result by.
 bool net_task_start(const NetJob *job, uint32_t *id);
+// The system clock is set well enough for certificates' dates (after
+// NET_CLOCK_SET_S), set from the PIC's time first if it is not: NTP, or the
+// PIC's time from GNSS, NTP or its RTC, after an ESP restart alone. A job
+// with a CA started before then fails NET_GET_CLOCK without trying, so the
+// callers wait for this rather than fail and back off (tzinfo, updater).
+bool net_task_clock_ready(void);
 // A finished job's result, once, if it is id's.
 bool net_task_take(uint32_t id, NetResult *result);
 void net_task_release(NetResult *result);
