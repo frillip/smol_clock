@@ -82,6 +82,8 @@ The ESP is dual stack: IPv4 by DHCP, IPv6 by SLAAC. IPv6 is turned on before Wi-
 
 Wi-Fi power save is off. With it on (arduino-esp32's default, modem sleep), the radio sleeps between the access point's beacons, and a frame for the clock waits at the access point until the radio next wakes: tens to hundreds of milliseconds, on the way in only. That lands in the round trip and the asymmetry of every NTP exchange. The cost is the radio's receive current all the time, some tens of milliamps, from a clock on mains power. It is set before Wi-Fi starts and checked on every new connection, and `wifi -v` shows it (`Sleep:  OFF`).
 
+TLS checks each certificate's dates against the ESP's clock, which NTP sets. A request made before NTP has set it (a GNSS clock's first time-zone lookup, as soon as the network is up) takes the clock from the PIC's time instead; with neither, it is not tried, and fails as `the clock is not set yet` rather than as a certificate that did not verify.
+
 `wifi ipv6 off` turns IPv6 off for a network where it causes trouble (on by default, saved with `save`, NVS key `WIFI_IPV6`): from that moment nothing is looked up or tried over IPv6, IPv6 literals give no address, and NTP's first poll no longer waits for SLAAC; the interface itself drops its IPv6 addresses only when it next connects (`wifi connect`). `wifi -v` then shows `IPv6:  OFF (wifi ipv6)` and `Prefer: IPv4 only (wifi ipv6 off)`.
 
 `wifi -v` shows which family is preferred and any recent failures: `Prefer: IPv4 first; IPv6 failed 00:12:05 ago`.

@@ -345,6 +345,10 @@ int main(void)
         net_http_get("https://dual.example/", "CA", 8000, 0, collect, &body, &get, &timing);
         net_get_describe(&get, why, sizeof why);
         CHECK(get.result == NET_GET_TIMEOUT && strcmp(why, "no answer") == 0);
+        // Not tried before the clock is set (the network task's).
+        get.result = NET_GET_CLOCK;
+        net_get_describe(&get, why, sizeof why);
+        CHECK(strcmp(why, "the clock is not set yet") == 0);
 
         printf("  only a 200's body: a 404's never reaches the sink\n");
         body.clear();

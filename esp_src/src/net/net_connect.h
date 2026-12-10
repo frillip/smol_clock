@@ -24,6 +24,7 @@
 #define NET_ADDRESSES      2                      // one per family
 #define NET_FAMILY_HOLD_MS (60UL * 60UL * 1000UL) // 1 h
 #define NET_TLS_TEXT       64                     // a TLS error's text, kept
+#define NET_CLOCK_SET_S    1767225600UL           // 2026-01-01: before it, the clock is not set
 
 // host's addresses in the order to try them: a literal as it is (IPv6
 // bracketed or not), else its
@@ -106,6 +107,7 @@ typedef enum
     NET_GET_TIMEOUT,       // nothing more for timeout_ms
     NET_GET_RESPONSE,      // malformed, cut short, a line too long
     NET_GET_SINK,          // the sink refused the body
+    NET_GET_CLOCK,         // not tried: the clock is not set, so TLS could not check dates
 } NetGetResult;
 
 typedef struct
@@ -120,6 +122,12 @@ typedef struct
 
 // only_status: not 0, a response with another status ends after its
 // headers, the sink never called (NET_GET_OK; status says which).
+//
+// TLS checks a certificate's dates against the system clock (time()):
+// before it is set (NET_CLOCK_SET_S), every handshake fails as
+// certificate verification (-0x2700). The network task does not try then
+// (NET_GET_CLOCK), and net_task_start() sets the clock from the PIC's time
+// when NTP has not (net_task.cpp).
 void net_http_get(const char *url, const char *ca, uint32_t timeout_ms, int only_status,
                   HttpSink sink, void *context, NetGet *get, NetTiming *timing);
 // Why a GET failed, or "HTTP <status>", in text.

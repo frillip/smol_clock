@@ -3,6 +3,10 @@
 #include <Arduino.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "../timing/esp_time.h"
 
 /*
  * Core 0, priority 1, just above its idle task (2026-11-25, measured on the
@@ -121,8 +125,15 @@ static void net_task(void *)
         }
         heap_free = ESP.getFreeHeap();
         heap_largest = ESP.getMaxAllocHeap();
-        net_http_get(job.url, job.ca, job.timeout_ms, job.only_status, take_body, &collect,
-                     &done.get, &done.timing);
+        if (job.ca != NULL && time(NULL) < (time_t)NET_CLOCK_SET_S)
+        {
+            done.get.result = NET_GET_CLOCK; // not tried: it could only fail
+        }
+        else
+        {
+            net_http_get(job.url, job.ca, job.timeout_ms, job.only_status, take_body, &collect,
+                         &done.get, &done.timing);
+        }
         net_timing_end(&done.timing);
         // The heap as the connection began: shown when it failed.
         done.timing.heap_free = heap_free;
@@ -153,12 +164,32 @@ void net_task_init(void)
 }
 
 
+// Certificates' dates need the system clock: NTP sets it (ntp.cpp), but a
+// GNSS clock's first time-zone lookup comes before NTP's first poll, and
+// failed certificate verification (2026-12-09). Set from the PIC's time
+// then; whole seconds do for dates.
+static void set_clock_for_tls(void)
+{
+    uint32_t utc;
+    struct timeval value;
+
+    if (time(NULL) >= (time_t)NET_CLOCK_SET_S || !esp_time_utc_now(&utc))
+    {
+        return;
+    }
+    value.tv_sec = (time_t)utc;
+    value.tv_usec = 0;
+    settimeofday(&value, NULL);
+}
+
+
 bool net_task_start(const NetJob *given, uint32_t *id)
 {
     if (task == NULL)
     {
         return false;
     }
+    set_clock_for_tls();
     portENTER_CRITICAL(&lock);
     if (busy)
     {

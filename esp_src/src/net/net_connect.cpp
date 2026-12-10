@@ -550,6 +550,7 @@ void net_get_describe(const NetGet *get, char *text, size_t size)
             snprintf(text, size, "%s", http_response_name(get->response));
             break;
         case NET_GET_SINK: snprintf(text, size, "write failed"); break;
+        case NET_GET_CLOCK: snprintf(text, size, "the clock is not set yet"); break;
         default: snprintf(text, size, "?"); break;
     }
 }
