@@ -115,6 +115,17 @@ typedef struct
     int32_t hold_offset_q16;
     bool holding; // the latest period requested is it
 
+    // The board temperature's effect on the oscillator, Q16 ticks against
+    // the reference temperature (epoch_control_set_tcomp), now and at the
+    // latest epoch with a usable reference: holdover after a profile that
+    // teaches the filter (GNSS) adds the difference to the Kalman estimate,
+    // which is the frequency at that epoch's temperature.
+    bool tcomp_valid;
+    int32_t tcomp_q16;
+    bool tcomp_reference_valid;
+    int32_t tcomp_reference_q16;
+    int32_t holdover_tcomp_q16; // what holdover adds now (0 without both)
+
     uint32_t filtered_pps_period; // Kalman estimate, whole ticks
     int32_t predicted_phase_q16;  // phase acted on, Q16 ticks
     int32_t commanded_offset_q16; // period - nominal, Q16 ticks
@@ -186,12 +197,19 @@ void epoch_control_seed(int32_t offset_q16);
 void epoch_control_set_hold(bool valid, int32_t offset_q16);
 // The latest period requested was the hold.
 bool epoch_control_holding_ntp(void);
+// Each epoch, before epoch_control_update(): the board temperature's effect
+// on the oscillator now, Q16 ticks (osc_ntp_tcomp_q16: OSC_TCOMP_PPB_PER_C x
+// (T - T_ref)); not valid without a temperature. Holdover from GNSS holds
+// the Kalman estimate plus how far this has moved since the last epoch with
+// a usable reference: rate only, as the temperature changes.
+void epoch_control_set_tcomp(bool valid, int32_t tcomp_q16);
 // Holdover now would hold the hold: there is one, and the profile never
 // teaches the filter (sync.c: the holdover bound).
 bool epoch_control_hold_available(void);
 
 // The offset from nominal the loop would hold in holdover now: the hold
-// (above), or the Kalman estimate less the servo integral, Q16 ticks.
+// (above), or the Kalman estimate less the servo integral, corrected for
+// the temperature since the reference was last usable, Q16 ticks.
 int32_t epoch_control_holdover_offset_q16(void);
 
 const EpochControl *epoch_control_state(void);

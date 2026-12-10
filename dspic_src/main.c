@@ -310,6 +310,13 @@ static void run_epoch(const TimingSnapshot *snapshot)
 
         epoch_control_set_hold(hold, hold_q16);
     }
+    {
+        // GNSS holdover: the temperature's effect on the oscillator now.
+        int32_t centic = 0;
+        bool known = osc_ntp_temperature_now(scheduler_now_ms(), &centic);
+
+        epoch_control_set_tcomp(known, known ? osc_ntp_tcomp_q16(centic) : 0);
+    }
     settings_epoch_time(sync_status()->time.known, sync_status()->time.utc_seconds);
     update = sync_update(snapshot, epoch_timer_ms());
     sound_epoch();

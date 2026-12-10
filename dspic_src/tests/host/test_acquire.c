@@ -81,6 +81,11 @@ typedef struct
     long holdovers; // epochs reported as holdover
 } Result;
 
+// The temperature's effect handed to the loop every epoch of run() (GNSS
+// holdover's correction), when set.
+static bool run_tcomp;
+static int32_t run_tcomp_q16;
+
 static Result run(double jitter_ticks, unsigned seed, Disturbance kind, double size_ticks)
 {
     // Bench start: epoch 16 413 240 ticks after the PPS.
@@ -154,6 +159,8 @@ static Result run(double jitter_ticks, unsigned seed, Disturbance kind, double s
 
         if (epoch_control_state()->state == EPOCH_STATE_TRACK && first_track < 0)
             first_track = k;
+        if (run_tcomp)
+            epoch_control_set_tcomp(true, run_tcomp_q16);
         update = epoch_control_update(&snap, true, 0);
         if (snap.capture.reference_capture_valid)
             // A gated edge is measured but run as holdover.
@@ -280,6 +287,40 @@ int main(void)
               epoch_control_state()->commanded_offset_q16 == kalman_less_integral);
         printf("  NTP: holds the hold, %ld Q16 ticks; without, %ld\n", (long)hold,
                (long)kalman_less_integral);
+    }
+
+    // GNSS holdover: the Kalman estimate (less the integral) plus how far the
+    // temperature's effect has moved since the reference was last usable.
+    {
+        TimingSnapshot snap;
+        const int32_t at_reference = 3 * 65536; // any: only changes from it count
+        int32_t base;
+
+        run_tcomp = true;
+        run_tcomp_q16 = at_reference;
+        (void)run(0.0, 9, NONE, 0); // ends tracking on GNSS's profile
+        run_tcomp = false;
+        CHECK(epoch_control_state()->state == EPOCH_STATE_TRACK &&
+              epoch_control_state()->tcomp_reference_valid &&
+              epoch_control_state()->tcomp_reference_q16 == at_reference);
+        memset(&snap, 0, sizeof snap);
+        snap.timer.running_period = TIMING_NOMINAL_TICKS;
+        // Same temperature: the Kalman estimate less the integral, as before.
+        epoch_control_set_tcomp(true, at_reference);
+        (void)epoch_control_update(&snap, false, 0);
+        base = epoch_control_state()->commanded_offset_q16;
+        CHECK(epoch_control_state()->holdover_tcomp_q16 == 0 && !epoch_control_holding_ntp());
+        // 2 C warmer: 40 ppb slower, -1.6 ticks a second.
+        epoch_control_set_tcomp(true, at_reference - 104858);
+        (void)epoch_control_update(&snap, false, 0);
+        CHECK(epoch_control_state()->commanded_offset_q16 == base - 104858 &&
+              epoch_control_holdover_offset_q16() == base - 104858);
+        // No temperature now: none applied.
+        epoch_control_set_tcomp(false, 0);
+        (void)epoch_control_update(&snap, false, 0);
+        CHECK(epoch_control_state()->commanded_offset_q16 == base &&
+              epoch_control_state()->holdover_tcomp_q16 == 0);
+        printf("  GNSS: holdover %ld Q16 ticks, 2 C warmer %ld\n", (long)base, (long)(base - 104858));
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

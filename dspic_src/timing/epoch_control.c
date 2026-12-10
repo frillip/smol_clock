@@ -127,6 +127,19 @@ static bool use_hold(void)
 }
 
 
+// The Kalman estimate less the integral, as request_frequency(), plus the
+// temperature's effect since the reference was last usable: the estimate is
+// the oscillator at that temperature.
+static int32_t holdover_offset(void)
+{
+    loop.holdover_tcomp_q16 = loop.tcomp_valid && loop.tcomp_reference_valid
+                                  ? loop.tcomp_q16 - loop.tcomp_reference_q16
+                                  : 0;
+    return servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf)) +
+           loop.holdover_tcomp_q16;
+}
+
+
 static void request_holdover(void)
 {
     loop.holdover_epochs++;
@@ -136,7 +149,7 @@ static void request_holdover(void)
         loop.holding = true;
         return;
     }
-    request_frequency();
+    request_offset(holdover_offset());
 }
 
 
@@ -334,6 +347,11 @@ void epoch_control_init(void)
     loop.hold_valid = false;
     loop.hold_offset_q16 = 0;
     loop.holding = false;
+    loop.tcomp_valid = false;
+    loop.tcomp_q16 = 0;
+    loop.tcomp_reference_valid = false;
+    loop.tcomp_reference_q16 = 0;
+    loop.holdover_tcomp_q16 = 0;
     loop.filtered_pps_period = TIMING_NOMINAL_TICKS;
     loop.predicted_phase_q16 = 0;
     loop.commanded_offset_q16 = 0;
@@ -442,6 +460,9 @@ EpochUpdate epoch_control_update(const TimingSnapshot *snapshot, bool reference_
     if (reference_usable)
     {
         loop.free_run_step = 0; // a reference decides the phase now
+        // The temperature the Kalman estimate is at, for holdover.
+        loop.tcomp_reference_valid = loop.tcomp_valid;
+        loop.tcomp_reference_q16 = loop.tcomp_q16;
     }
     update.kind = reference_usable ? use_reference(snapshot, &update) : hold(snapshot);
     return update;
@@ -503,6 +524,13 @@ void epoch_control_set_hold(bool valid, int32_t offset_q16)
 }
 
 
+void epoch_control_set_tcomp(bool valid, int32_t tcomp_q16)
+{
+    loop.tcomp_valid = valid;
+    loop.tcomp_q16 = valid ? tcomp_q16 : 0;
+}
+
+
 bool epoch_control_hold_available(void)
 {
     return use_hold();
@@ -521,7 +549,7 @@ int32_t epoch_control_holdover_offset_q16(void)
     {
         return loop.hold_offset_q16;
     }
-    return servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf));
+    return holdover_offset();
 }
 
 
