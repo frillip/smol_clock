@@ -29,6 +29,7 @@
 #include "src/net/wifi_link.h"
 #include "src/pic/pic_boot.h"
 #include "src/pic/pic_link.h"
+#include "src/settings/nvs_cache.h"
 #include "src/settings/user_prefs.h"
 #include "src/timing/ntp.h"
 #include "src/timing/ntp_gnss.h"
@@ -60,6 +61,7 @@ void setup()
     digitalWrite(BOARD_STATUS_LED_PIN, LOW);
 
     user_prefs_init(&Serial);
+    nvs_cache_init(&Serial); // what may be lost without harm (nvs_cache.h)
     pps_init();
     pic_link_init();
     pic_link_set_command_handler(commands_from_pic);

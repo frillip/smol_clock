@@ -13,6 +13,7 @@
 #include "../pic/pic_boot.h"
 #include "../pic/pic_link.h"
 #include "../pic/pic_report.h"
+#include "../settings/nvs_cache.h"
 #include "../settings/user_prefs.h"
 #include "../timing/ntp.h"
 #include "../timing/ntp_gnss.h"
@@ -1792,6 +1793,10 @@ static void bare_esp(Stream *output, bool verbose)
     time_print_duration(output, (uint32_t)(esp_timer_get_time() / 1000000));
     output->printf(", last reset: %s\n", commands_reset_reason());
     print_loop_timing(output, verbose);
+    if (verbose)
+    {
+        nvs_print_usage(output);
+    }
     user_prefs_print(output);
 }
 

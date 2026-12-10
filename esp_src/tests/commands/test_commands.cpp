@@ -92,6 +92,10 @@ void user_prefs_print(Stream *output)
 {
     output->printf("(prefs)\n");
 }
+void nvs_print_usage(Stream *output)
+{
+    output->printf("(nvs)\n");
+}
 void user_prefs_set_string(char *field, const char *value)
 {
     memset(field, 0, USER_PREFS_STORED_STRING_SIZE);
@@ -1092,6 +1096,8 @@ static void test_esp(void)
     CHECK(contains(out, "  longest: pic_link 1.000 ms, tzinfo 2.300 s (1 over 1 s), loop 1.000 ms, "
                         "telnet 500.0 ms \"update check\"\n"));
     CHECK(contains(out, "  watchdog: 10 s on loop() and core 0's idle task\n"));
+    // NVS use with -v only.
+    CHECK(contains(out, "(nvs)\n") && !contains(run("esp"), "(nvs)"));
 
     printf("The watchdog's record of what loop() was doing\n");
     {
