@@ -920,6 +920,26 @@ static void test_setup(void)
     CHECK(gnss_fresh_epoch(now) != NULL && gnss_fresh_epoch(now)->ended);
     gnss_print(now, true);
 
+    // No fix: TIM-TP stops, as a NEO-M9N's does, and is not called missing;
+    // once the fix is back it is judged again, after its window.
+    sim_set_locked(false);
+    run_until(now + 35000);
+    CHECK(!gnss_watch_missing(&g->watch, item_named("TIM-TP"), now));
+    CHECK(!gnss_watch_missing(&g->watch, item_named("NAV-EOE"), now));
+    sim_set_locked(true);
+    run_until(now + 2000);
+    CHECK(!gnss_watch_missing(&g->watch, item_named("TIM-TP"), now)); // too soon to tell
+    run_until(now + 10000);
+    CHECK(!gnss_watch_missing(&g->watch, item_named("TIM-TP"), now));
+    {
+        // TIM-TP off while the fix holds: missing again.
+        sim_set_message_rate(UBX_CFG_MSGOUT_TIM_TP_UART1, 0);
+        run_until(now + 5000);
+        CHECK(gnss_watch_missing(&g->watch, item_named("TIM-TP"), now));
+        sim_set_message_rate(UBX_CFG_MSGOUT_TIM_TP_UART1, 1);
+        run_until(now + 2000);
+    }
+
     // Again: nothing differs, so only the read.
     frames = sim_cfg_frames();
     CHECK(run_setup(GNSS_SETUP_SETUP, true) == GNSS_SETUP_OK);

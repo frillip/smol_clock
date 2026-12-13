@@ -326,7 +326,12 @@ void gnss_service(uint32_t now_ms, GnssPpsReference pps)
     (void)ubx_parser_service(&parser, now_ms, 0U);
     gnss_detect_service(&gnss.detection, now_ms);
     service_setup(now_ms);
-    gnss_watch_service(&gnss.watch, gnss_is_present(now_ms), parser.stats.non_ubx_bytes, now_ms);
+    {
+        const GnssEpoch *epoch = gnss_fresh_epoch(now_ms);
+
+        gnss_watch_service(&gnss.watch, gnss_is_present(now_ms), epoch != NULL && epoch->time_valid,
+                           parser.stats.non_ubx_bytes, now_ms);
+    }
     recover_silent_link(now_ms);
 }
 

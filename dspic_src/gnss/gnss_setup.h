@@ -70,6 +70,8 @@ typedef enum
 // Item flags.
 #define GNSS_ITEM_OPTIONAL    0x01U // set, but "gnss -v" does not ask for it
 #define GNSS_ITEM_REPORT_ONLY 0x02U // read by "gnss config" only, never set
+// Sent only while the receiver's time is valid: "gnss -v" judges it only then.
+#define GNSS_ITEM_NEEDS_TIME 0x04U
 
 typedef struct
 {
@@ -154,7 +156,8 @@ void gnss_setup_print(const GnssSetup *setup);
 /* ---- The watch: "gnss -v" ----------------------------------------------
  * A message the setup enables is missing if it has not arrived for three of
  * its periods (its item's maximum rate, in epochs of a second), counted from
- * when the receiver last started talking. Non-UBX bytes are counted over
+ * when the receiver last started talking, or for GNSS_ITEM_NEEDS_TIME items
+ * from when its time last became valid. Non-UBX bytes are counted over
  * windows of GNSS_WATCH_WINDOW_MS. */
 #define GNSS_WATCH_WINDOW_MS     10000U
 #define GNSS_WATCH_NON_UBX_LIMIT 64U // more than this in a window: NMEA on
@@ -165,6 +168,8 @@ typedef struct
     uint32_t seen; // bit per item: arrived since talking
     bool talking;
     uint32_t talking_since_ms;
+    bool timed; // the receiver's time valid (the latest epoch's)
+    uint32_t timed_since_ms;
     uint32_t window_start_ms;
     uint32_t window_start_bytes;  // the parser's non_ubx_bytes then
     uint32_t non_ubx_last_window; // in the last complete window
@@ -173,9 +178,10 @@ typedef struct
 void gnss_watch_init(GnssWatch *watch, uint32_t now_ms);
 // Every frame the parser dispatches.
 void gnss_watch_message(GnssWatch *watch, uint8_t class_id, uint8_t message_id, uint32_t now_ms);
-// Every service: talking = frames arriving (gnss_is_present), and the
-// parser's non_ubx_bytes count.
-void gnss_watch_service(GnssWatch *watch, bool talking, uint32_t non_ubx_bytes, uint32_t now_ms);
+// Every service: talking = frames arriving (gnss_is_present), timed = the
+// receiver's time valid, and the parser's non_ubx_bytes count.
+void gnss_watch_service(GnssWatch *watch, bool talking, bool timed, uint32_t non_ubx_bytes,
+                        uint32_t now_ms);
 bool gnss_watch_missing(const GnssWatch *watch, uint8_t index, uint32_t now_ms);
 // One line: what is missing and whether NMEA arrives, and the prompt to
 // run "gnss setup"; or that all is there.

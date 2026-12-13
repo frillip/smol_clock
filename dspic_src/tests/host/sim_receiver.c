@@ -588,8 +588,9 @@ static void emit_epoch(void)
         emit(UBX_CLASS_TIM, UBX_ID_TIM_TM2, p, 28);
     }
     // TIM-TP: the next pulse, sent with this epoch's solution. GNSS time
-    // base, UTC available, qErr valid while locked.
-    if (value_of(UBX_CFG_MSGOUT_TIM_TP_UART1))
+    // base, UTC available, qErr valid while locked. Not sent without a fix,
+    // as a NEO-M9N (seen on .146 with the antenna off, 2026-12-13).
+    if (value_of(UBX_CFG_MSGOUT_TIM_TP_UART1) && cfg.locked)
     {
         memset(p, 0, 16);
         put_u32(p, (tow + 1000U) % 604800000U);

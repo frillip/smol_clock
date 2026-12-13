@@ -38,7 +38,9 @@ static const GnssSetupItem items[GNSS_SETUP_ITEMS] = {
      MSG(UBX_CLASS_NAV, UBX_ID_NAV_TIMELS), 0U},
     {"NAV-EOE", M9(UBX_CFG_MSGOUT_NAV_EOE_UART1), 1U, 1U, 1U, MSG(UBX_CLASS_NAV, UBX_ID_NAV_EOE),
      0U},
-    {"TIM-TP", M9(UBX_CFG_MSGOUT_TIM_TP_UART1), 1U, 1U, 1U, MSG(UBX_CLASS_TIM, UBX_ID_TIM_TP), 0U},
+    // Not sent without a fix (seen on .146, antenna off, 2026-12-13).
+    {"TIM-TP", M9(UBX_CFG_MSGOUT_TIM_TP_UART1), 1U, 1U, 1U, MSG(UBX_CLASS_TIM, UBX_ID_TIM_TP),
+     GNSS_ITEM_NEEDS_TIME},
     {"TIM-TM2", M9(UBX_CFG_MSGOUT_TIM_TM2_UART1), 1U, 1U, 1U, MSG(UBX_CLASS_TIM, UBX_ID_TIM_TM2),
      0U},
     // Diagnostics: set, but its absence is not a problem.
@@ -735,13 +737,19 @@ void gnss_watch_message(GnssWatch *watch, uint8_t class_id, uint8_t message_id, 
 }
 
 
-void gnss_watch_service(GnssWatch *watch, bool talking, uint32_t non_ubx_bytes, uint32_t now_ms)
+void gnss_watch_service(GnssWatch *watch, bool talking, bool timed, uint32_t non_ubx_bytes,
+                        uint32_t now_ms)
 {
     if (talking && !watch->talking)
     {
         watch->talking_since_ms = now_ms; // nothing is missing until it has had time
     }
     watch->talking = talking;
+    if (timed && !watch->timed)
+    {
+        watch->timed_since_ms = now_ms;
+    }
+    watch->timed = timed;
     if (time_ms_has_elapsed(now_ms, watch->window_start_ms, GNSS_WATCH_WINDOW_MS))
     {
         watch->non_ubx_last_window = non_ubx_bytes - watch->window_start_bytes;
@@ -763,6 +771,11 @@ bool gnss_watch_missing(const GnssWatch *watch, uint8_t index, uint32_t now_ms)
     if (!time_ms_has_elapsed(now_ms, watch->talking_since_ms, after_ms))
     {
         return false; // too soon to tell
+    }
+    if ((items[index].flags & GNSS_ITEM_NEEDS_TIME) != 0U &&
+        (!watch->timed || !time_ms_has_elapsed(now_ms, watch->timed_since_ms, after_ms)))
+    {
+        return false; // not sent without a valid time: nothing to judge
     }
     return (watch->seen & (1UL << index)) == 0UL ||
            time_ms_has_elapsed(now_ms, watch->seen_ms[index], after_ms);
