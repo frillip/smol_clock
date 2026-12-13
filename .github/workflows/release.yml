@@ -1,0 +1,73 @@
+# Releases, from tags only, on caesium (a self-hosted runner: the build VM
+# beside rubidium, with XC16 and arduino-cli; tools/ci/README.md). A tag
+# names a release; each component keeps its own version (tools/release.py).
+#
+#   vX.Y.Z-test  built and released to the "dev" configuration: whatever
+#                differs from what dev is offered, whatever its version
+#   vX.Y.Z       checked (on master; each of the ESP and the application
+#                that differs from what everyone is offered says X.Y.Z, at
+#                least one), then waits for approval (the "production"
+#                environment), then built from the tag and released to
+#                everyone and to GitHub
+#
+# Nothing else starts this workflow: no pull requests (a public repository's
+# forks must never reach the self-hosted runner), and only tags pushed by
+# the owner (also a tag ruleset on GitHub: only the owner creates v* tags).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # the GitHub release
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # The machine's settings (the upload's target, key and host key), outside
+  # the checkout.
+  SMOL_RELEASE_SETTINGS: /home/smolbuild/release.local.json
+
+jobs:
+  check:
+    if: github.actor == 'frillip' && github.repository == 'frillip/smol_clock'
+    runs-on: [self-hosted, caesium]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # origin/master, for the check that a release is on it
+          submodules: true
+      - name: The tag's checks
+        run: python3 tools/release.py --check-tag "$GITHUB_REF_NAME"
+
+  test:
+    needs: check
+    if: endsWith(github.ref_name, '-test')
+    runs-on: [self-hosted, caesium]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: true
+      - name: Test release (dev)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py --from-tag "$GITHUB_REF_NAME"
+
+  release:
+    needs: check
+    if: ${{ !endsWith(github.ref_name, '-test') }}
+    runs-on: [self-hosted, caesium]
+    environment: production # a required reviewer: the manual approval
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: true
+      - name: Release (everyone, and GitHub)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py --from-tag "$GITHUB_REF_NAME"

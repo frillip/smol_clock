@@ -4,23 +4,27 @@
   release.py [--config NAME] [--device MAC ...] [--tag vX.Y.Z]
              [--skip-tests] [--skip-build] [--no-esp] [--no-upload]
              [--no-verify] [--allow-dirty] [--dry-run]
-  release.py --check-tag TAG [--no-ci-check]
-  release.py --from-tag TAG [--no-ci-check]
+  release.py --check-tag TAG
+  release.py --from-tag TAG
 
-Tags (the CI on caesium, .github/workflows/release.yml, runs these):
+Tags (the CI on caesium, .github/workflows/release.yml, runs these). A tag
+names a release; each component keeps its own version.
 
-  vX.Y.Z-test  a test release: the ESP's and the application's version
-               headers must say X.Y.Z, HEAD must be the tag; released to the
-               "dev" configuration only, no GitHub release.
-  vX.Y.Z       a release: as above, and promoted from a test: the newest
-               vA.B.C-test tag before it (an ancestor, A.B.C lower) differs
-               from it in the version headers alone, its CI run succeeded
-               (the release workflow, by its commit: the GitHub CLI, unless
-               --no-ci-check), and the commit is on origin/master. Released
-               to the default configuration, and a GitHub release of it.
+  vX.Y.Z-test  a test release, to the "dev" configuration only, no GitHub
+               release. HEAD must be the tag. Whatever versions the headers
+               say: what differs from what dev is offered is built.
+  vX.Y.Z       a release, built from the tag (not the test's files: a
+               release need not follow a test tag). HEAD must be the tag,
+               on origin/master, and against what the default configuration
+               is offered now (the live manifest): each of the ESP and the
+               application whose version header differs must say X.Y.Z, and
+               at least one must. Unchanged components keep their live files.
+               The SPL keeps its own numbering: released when its header
+               differs, whatever the tag. Then a GitHub release.
 
 --check-tag runs those checks alone (the workflow's first job, before the
-manual approval); --from-tag runs them and then the release.
+manual approval: so a release is refused before it is approved, not after);
+--from-tag runs them and then the release.
 
 In order, stopping at the first failure:
 
@@ -112,7 +116,6 @@ import upload_dist  # noqa: E402
 # On the CI machine the settings live outside the checkout.
 SETTINGS = os.environ.get("SMOL_RELEASE_SETTINGS") or os.path.join(TOOLS, "release.local.json")
 VERSION_HEADERS = ["esp_src/src/version.h", "dspic_src/platform/version.h", "dspic_spl/spl_version.h"]
-RELEASE_WORKFLOW = "release.yml"
 PIC_PROJECTS = ["dspic_ipl", "dspic_spl", "dspic_src"]
 # Each component of a release: the version header it is built from, and the
 # project that builds it.
@@ -441,77 +444,62 @@ def header_versions(cwd=ROOT):
             for key, (header, prefix, _) in COMPONENTS.items()}
 
 
-def promoted_from(tag, cwd=ROOT):
-    """The test tag a release is promoted from: the highest vA.B.C-test that
-    is an ancestor of the release's commit and lower than it."""
-    version = tuple(int(part) for part in TAG.match(tag).groups()[:3])
-    tests = []
-    for name in git_lines(["tag", "--merged", tag, "--list", "v*-test"], cwd):
-        match = TAG.match(name)
-        if match and match.group(4):
-            number = tuple(int(part) for part in match.groups()[:3])
-            if number < version:
-                tests.append((number, name))
-    if not tests:
-        raise ReleaseError("%s: no vX.Y.Z-test tag before it to promote" % tag)
-    return max(tests)[1]
+def tag_components(tag, entry, versions):
+    """A release tag against the live entry of the default configuration
+    (None: none offered) and the headers' versions: the components to
+    release. Each of the ESP and the application that differs from what is
+    offered must say the tag's version, and at least one must differ; the
+    SPL is released when it differs, whatever the tag. A ReleaseError
+    otherwise. Pure: the tests give it everything."""
+    match = TAG.match(tag or "")
+    if not match or match.group(4):
+        raise ReleaseError("%s: a release tag is vX.Y.Z" % tag)
+    version = ".".join(match.groups()[:3])
+    release = []
+    for key in ("esp", "pic", "pic_spl"):
+        offered = (entry or {}).get(key, {}).get("version")
+        if offered is not None and numeric(versions[key]) == numeric(offered):
+            continue
+        if key != "pic_spl" and versions[key] != version:
+            raise ReleaseError("%s: the %s's version header says %s, offered %s: a release "
+                               "tag must name every new version (or leave it as offered)"
+                               % (tag, COMPONENT_NAMES[key], versions[key], offered or "none"))
+        release.append(key)
+    if not any(key in release for key in ("esp", "pic")):
+        raise ReleaseError("%s: neither the ESP nor the application is at %s and new: "
+                           "nothing for this tag to release" % (tag, version))
+    return release
 
 
-def repository(cwd=ROOT):
-    """owner/name, from GITHUB_REPOSITORY (in CI) or the origin URL."""
-    if os.environ.get("GITHUB_REPOSITORY"):
-        return os.environ["GITHUB_REPOSITORY"]
-    url = output(["git", "remote", "get-url", "origin"], cwd).strip()
-    match = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
-    if not match:
-        raise ReleaseError("origin is not on GitHub: %s" % url)
-    return match.group(1)
-
-
-def ci_passed(commit, cwd=ROOT):
-    """Whether the release workflow succeeded for that commit (gh)."""
-    gh = need("gh", "the GitHub CLI, to see the test tag's CI run")
-    runs = output([gh, "api", "repos/%s/actions/workflows/%s/runs?head_sha=%s&status=success"
-                   % (repository(cwd), RELEASE_WORKFLOW, commit), "--jq", ".total_count"], cwd)
-    try:
-        return int(runs.strip() or "0") > 0
-    except ValueError:
-        raise ReleaseError("gh: %s" % runs.strip())
-
-
-def check_tag(tag, ci_check=True, cwd=ROOT):
-    """A tag's checks (above). Whether it is a test tag."""
+def check_tag(tag, live=True, cwd=ROOT, base_url=None):
+    """A tag's checks (above). Whether it is a test tag. live: the release
+    checked against the live manifest (False for the tests' own entry,
+    given as live=dict)."""
     match = TAG.match(tag or "")
     if not match:
         raise ReleaseError("%s: tags are vX.Y.Z (a release) or vX.Y.Z-test (a test)" % tag)
-    version = ".".join(match.groups()[:3])
     test = bool(match.group(4))
     head = output(["git", "rev-parse", "HEAD"], cwd).strip()
     if tag_commit(tag, cwd) != head:
         raise ReleaseError("%s is not HEAD: check out the tag" % tag)
     versions = header_versions(cwd)
-    for key in ("esp", "pic"):
-        if versions[key] != version:
-            raise ReleaseError("%s: the %s's version header says %s" % (tag, COMPONENT_NAMES[key], versions[key]))
-    say("%s: the ESP and the application at %s, the SPL at %s" % (tag, version, versions["pic_spl"]))
+    say("%s: the ESP at %s, the application at %s, the SPL at %s"
+        % (tag, versions["esp"], versions["pic"], versions["pic_spl"]))
     if test:
         say("%s: a test release, for the dev configuration" % tag)
         return True
-    source = promoted_from(tag, cwd)
-    changed = git_lines(["diff", "--name-only", source, tag], cwd)
-    other = [path for path in changed if path not in VERSION_HEADERS]
-    if other:
-        raise ReleaseError("%s: more than the version headers changed since %s: %s"
-                           % (tag, source, ", ".join(other)))
-    say("%s: promoted from %s, only %s changed" % (tag, source, ", ".join(changed) or "nothing"))
-    if ci_check:
+    if live is True:
         output(["git", "fetch", "--quiet", "origin", "master"], cwd)
     if subprocess.call(["git", "merge-base", "--is-ancestor", head, "origin/master"], cwd=cwd) != 0:
         raise ReleaseError("%s is not on origin/master" % tag)
-    if ci_check:
-        if not ci_passed(tag_commit(source, cwd), cwd):
-            raise ReleaseError("%s: no successful %s run for %s" % (tag, RELEASE_WORKFLOW, source))
-        say("%s: %s's CI run succeeded" % (tag, source))
+    if live is True:
+        url = (base_url or make_dist.BASE_URL) + "manifest.json"
+        entry = live_entry(fetch(url), "", [])
+    else:
+        entry = live or None
+    released = tag_components(tag, entry, versions)
+    say("%s: releases %s" % (tag, ", ".join("the %s at %s" % (COMPONENT_NAMES[key], versions[key])
+                                            for key in released)))
     return False
 
 
@@ -535,12 +523,10 @@ def main(argv=None):
     parser.add_argument("--check-tag", metavar="TAG", help="the tag's checks alone (above)")
     parser.add_argument("--from-tag", metavar="TAG",
                         help="the tag's checks, then its release (dev for a -test tag)")
-    parser.add_argument("--no-ci-check", action="store_true",
-                        help="with a release tag: skip the test tag's CI run and the fetch")
     args = parser.parse_args(argv)
     if args.check_tag:
         try:
-            check_tag(args.check_tag, not args.no_ci_check)
+            check_tag(args.check_tag, base_url=args.base_url)
         except ReleaseError as error:
             print("\nrelease: %s" % error, file=sys.stderr)
             return 1
@@ -549,7 +535,7 @@ def main(argv=None):
         if args.tag or args.config or args.device or args.allow_dirty:
             parser.error("--from-tag decides --config and --tag itself")
         try:
-            test = check_tag(args.from_tag, not args.no_ci_check)
+            test = check_tag(args.from_tag, base_url=args.base_url)
         except ReleaseError as error:
             print("\nrelease: %s" % error, file=sys.stderr)
             return 1
@@ -589,6 +575,11 @@ def main(argv=None):
         entry = live_entry(live_manifest(dist_args.base_url, manifest, dry), args.config, devices)
         keys = ["pic", "pic_spl"] + ([] if args.no_esp else ["esp"])
         changed = changed_components(entry, keys)
+        if args.tag:
+            # The release tag's rule again, against the manifest just
+            # downloaded (the check job may have run minutes before).
+            released = tag_components(args.tag, entry, header_versions())
+            changed = {key: key in released for key in keys}
         if args.allow_dirty:
             # A test build: everything rebuilt and offered, whatever its version.
             changed = {key: True for key in keys}

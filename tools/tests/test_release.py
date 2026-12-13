@@ -126,6 +126,21 @@ class MainTest(unittest.TestCase):
                                     check=release.upload_dist.check)
         self.assertEqual(code, 0)
 
+    def test_release_tag_names_the_new_versions(self):
+        # The ESP new at the tag's version, the application as offered: the
+        # ESP alone.
+        code, calls = self.run_main(["--tag", "v0.3.64"], json.dumps(manifest(esp="0.3.63")).encode())
+        self.assertEqual(code, 0)
+        self.assertIn("esp", calls)
+        # (The application is built only when its build is missing.)
+        self.assertFalse(any(isinstance(c, tuple) and "dspic_src" in c and
+                             os.path.isfile(release.make_dist.APP_HEX) for c in calls))
+        # The application new too, but not at the tag's version: refused,
+        # nothing built.
+        code, calls = self.run_main(["--tag", "v0.3.64"],
+                                    json.dumps(manifest(esp="0.3.63", pic="0.3.39")).encode())
+        self.assertEqual((code, [c for c in calls if c != "tests"]), (1, []))
+
     def test_allow_dirty_builds_everything(self):
         code, calls = self.run_main(["--allow-dirty"], json.dumps(manifest()).encode())
         self.assertEqual(code, 0)
@@ -135,8 +150,10 @@ class MainTest(unittest.TestCase):
 
 
 class TagTest(unittest.TestCase):
-    """The CI's tags against a repository of their own: a test tag, then a
-    release promoted from it with the version headers alone changed."""
+    """The CI's tags against a repository of their own. A tag names a
+    release: a test tag builds whatever versions; a release tag must name
+    each new version of the ESP and the application, against what the
+    default configuration is offered."""
 
     def git(self, *arguments):
         import subprocess
@@ -155,115 +172,110 @@ class TagTest(unittest.TestCase):
                 handle.write("#define %s_VERSION_MAJOR %s\n#define %s_VERSION_MINOR %s\n"
                              "#define %s_VERSION_PATCH %s\n" % (prefix, major, prefix, minor, prefix, patch))
 
-    def commit(self, message, tag=None):
+    def commit(self, message, tag=None, master=True):
         self.git("add", "-A")
-        self.git("commit", "-q", "-m", message)
+        self.git("commit", "-q", "--allow-empty", "-m", message)
         if tag:
             self.git("tag", tag)
-        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
-
-    def code(self, text):
-        with open(os.path.join(self.repo, "code.c"), "w") as handle:
-            handle.write(text)
+        if master:
+            self.git("update-ref", "refs/remotes/origin/master", "HEAD")
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.repo = self.folder.name
         self.git("init", "-q", "-b", "master")
-        self.headers("0.3.71", "0.3.71")
-        self.code("one")
+        # As now: the ESP and the application numbered apart.
+        self.headers("0.5.1", "0.4.8")
         self.commit("start")
-        self.code("two")
-        self.headers("0.3.72", "0.3.72")
-        self.commit("work", "v0.3.72-test")
         self.out = []
         self.say = mock.patch.object(release, "say", self.out.append)
         self.say.start()
+        # What the default configuration is offered.
+        self.live = {"esp": {"version": "0.5.1"}, "pic": {"version": "0.4.8"},
+                     "pic_spl": {"version": "1.0.0"}}
 
     def tearDown(self):
         self.say.stop()
         self.folder.cleanup()
 
-    def check(self, tag, ci=None):
+    def check(self, tag, live=None):
         self.git("checkout", "-q", tag)
-        if ci is None:
-            return release.check_tag(tag, ci_check=False, cwd=self.repo)
-        with mock.patch.object(release, "ci_passed", lambda commit, cwd: ci), \
-                mock.patch.object(release, "output", self.no_fetch):
-            return release.check_tag(tag, ci_check=True, cwd=self.repo)
+        return release.check_tag(tag, live=self.live if live is None else live, cwd=self.repo)
 
-    def no_fetch(self, command, cwd=release.ROOT):
-        if command[:2] == ["git", "fetch"]:
-            return ""
-        return self.real_output(command, cwd)
+    def release_of(self, esp, pic, spl="1.0.0", tag="v0.5.2"):
+        self.git("checkout", "-q", "master")
+        self.headers(esp, pic, spl)
+        self.commit(tag, tag)
+        return self.check(tag)
 
-    real_output = staticmethod(release.output)
-
-    def test_test_tag(self):
-        self.assertTrue(self.check("v0.3.72-test"))
+    def test_test_tag_any_versions(self):
+        self.headers("0.5.2", "0.4.8")
+        self.commit("work", "v9.9.9-test")
+        self.assertTrue(self.check("v9.9.9-test"))
         self.assertTrue(any("for the dev configuration" in line for line in self.out))
 
-    def test_promotion(self):
-        self.git("checkout", "-q", "master")
-        self.headers("0.3.73", "0.3.73")
-        self.commit("0.3.73", "v0.3.73")
-        self.assertFalse(self.check("v0.3.73", ci=True))
-        self.assertTrue(any("promoted from v0.3.72-test" in line for line in self.out))
-        with self.assertRaises(release.ReleaseError) as caught:
-            self.check("v0.3.73", ci=False)
-        self.assertIn("no successful release.yml run for v0.3.72-test", str(caught.exception))
+    def test_one_new_at_the_tag(self):
+        self.assertFalse(self.release_of("0.5.2", "0.4.8"))
+        self.assertTrue(any("releases the ESP at 0.5.2" in line for line in self.out))
+        self.assertEqual(release.tag_components("v0.5.2", self.live, release.header_versions(self.repo)),
+                         ["esp"])
 
-    def test_more_than_versions(self):
-        self.git("checkout", "-q", "master")
-        self.headers("0.3.73", "0.3.73")
-        self.code("three")
-        self.commit("0.3.73 and a change", "v0.3.73")
+    def test_both_new_at_the_tag(self):
+        self.release_of("0.5.2", "0.5.2")
+        self.assertEqual(release.tag_components("v0.5.2", self.live, release.header_versions(self.repo)),
+                         ["esp", "pic"])
+
+    def test_new_but_not_the_tag(self):
         with self.assertRaises(release.ReleaseError) as caught:
-            self.check("v0.3.73")
-        self.assertIn("more than the version headers changed since v0.3.72-test: code.c",
+            self.release_of("0.5.2", "0.4.9")
+        self.assertIn("the application's version header says 0.4.9, offered 0.4.8",
                       str(caught.exception))
 
-    def test_versions_must_match(self):
-        self.git("checkout", "-q", "master")
-        self.headers("0.3.73", "0.3.72")
-        self.commit("half", "v0.3.73")
+    def test_nothing_new(self):
         with self.assertRaises(release.ReleaseError) as caught:
-            self.check("v0.3.73")
-        self.assertIn("the application's version header says 0.3.72", str(caught.exception))
+            self.release_of("0.5.1", "0.4.8", tag="v0.5.1")
+        self.assertIn("nothing for this tag to release", str(caught.exception))
 
-    def test_no_test_tag_or_not_on_master(self):
+    def test_spl_numbered_apart(self):
+        self.release_of("0.5.2", "0.4.8", spl="1.0.1")
+        self.assertEqual(release.tag_components("v0.5.2", self.live, release.header_versions(self.repo)),
+                         ["esp", "pic_spl"])
+        # The SPL alone is not a release.
+        self.live["esp"]["version"] = "0.5.2"
+        with self.assertRaises(release.ReleaseError):
+            release.tag_components("v0.5.2", self.live, release.header_versions(self.repo))
+
+    def test_none_offered_yet(self):
         self.git("checkout", "-q", "master")
-        self.headers("0.3.72", "0.3.72")
-        self.git("tag", "v0.3.72")  # the same version as the test: nothing lower to promote
-        with self.assertRaises(release.ReleaseError) as caught:
-            self.check("v0.3.72")
-        self.assertIn("no vX.Y.Z-test tag before it", str(caught.exception))
+        self.headers("0.5.2", "0.5.2")
+        self.commit("first", "v0.5.2")
+        self.assertFalse(self.check("v0.5.2", live={}))
+        with self.assertRaises(release.ReleaseError):
+            release.tag_components("v0.5.2", None, {"esp": "0.5.2", "pic": "0.4.8",
+                                                    "pic_spl": "1.0.0"})
+
+    def test_not_on_master(self):
         self.git("checkout", "-q", "-b", "side")
-        self.headers("0.3.73", "0.3.73")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "side")
-        self.git("tag", "v0.3.73")
+        self.headers("0.5.2", "0.4.8")
+        self.commit("side", "v0.5.2", master=False)
         with self.assertRaises(release.ReleaseError) as caught:
-            self.check("v0.3.73")
+            self.check("v0.5.2")
         self.assertIn("not on origin/master", str(caught.exception))
 
     def test_names_and_head(self):
         for bad in ("0.3.73", "v0.3", "v0.3.73-rc1", "v0.3.73-test2"):
             with self.assertRaises(release.ReleaseError):
-                release.check_tag(bad, ci_check=False, cwd=self.repo)
-        self.git("checkout", "-q", "master")
-        self.code("later")
+                release.check_tag(bad, live={}, cwd=self.repo)
+        with self.assertRaises(release.ReleaseError):
+            release.tag_components("v0.5.2-test", self.live, {"esp": "0.5.2", "pic": "0.4.8",
+                                                              "pic_spl": "1.0.0"})
+        self.headers("0.5.2", "0.4.8")
+        self.commit("work", "v0.5.2-test")
+        self.headers("0.5.3", "0.4.8")
         self.commit("later")
         with self.assertRaises(release.ReleaseError) as caught:
-            release.check_tag("v0.3.72-test", ci_check=False, cwd=self.repo)
+            release.check_tag("v0.5.2-test", live={}, cwd=self.repo)
         self.assertIn("is not HEAD", str(caught.exception))
-
-    def test_repository(self):
-        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "frillip/smol_clock"}):
-            self.assertEqual(release.repository(self.repo), "frillip/smol_clock")
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.git("remote", "add", "origin", "git@github.com:frillip/smol_clock.git")
-            self.assertEqual(release.repository(self.repo), "frillip/smol_clock")
 
     def test_from_tag_sets_the_release(self):
         recorded = []
@@ -272,8 +284,9 @@ class TagTest(unittest.TestCase):
             recorded.append(argv)
             raise release.ReleaseError("stop here")
 
-        for tag, config in (("v0.3.72-test", ["--config", "dev"]), ("v0.3.73", [])):
-            with mock.patch.object(release, "check_tag", lambda t, ci_check=True: t.endswith("-test")), \
+        for tag, config in (("v0.5.2-test", ["--config", "dev"]), ("v0.5.2", [])):
+            with mock.patch.object(release, "check_tag",
+                                   lambda t, **kw: t.endswith("-test")), \
                     mock.patch.object(release, "load_settings", lambda: {}), \
                     mock.patch.object(release, "check_clean", lambda allow: None), \
                     mock.patch.object(release, "head_commit", lambda: "abc"), \
@@ -284,11 +297,7 @@ class TagTest(unittest.TestCase):
             self.assertEqual(recorded[-1][2:], config)  # after --base-url URL
         # --from-tag decides --config and --tag itself.
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
-            release.main(["--from-tag", "v0.3.73", "--config", "dev"])
-
-
-if __name__ == "__main__":
-    unittest.main()
+            release.main(["--from-tag", "v0.5.2", "--config", "dev"])
 
 
 class PicBuildTest(unittest.TestCase):
