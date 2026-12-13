@@ -21,6 +21,8 @@
  * u-blox M9 SPG 4.04 Interface Description UBX-21022436;
  * u-blox F9 TIM 2.24 Interface Description UBXDOC-963802114-13046.
  * TIM-TP: u-blox M9 SPG 4.04 Interface Description, section UBX-TIM-TP.
+ * MON-RF and the CFG-ITFM keys: the same document, sections UBX-MON-RF and
+ * CFG-ITFM.
  * CFG key IDs below were cross-checked against a CFG-VALGET dump from a
  * NEO-M9N running SPG 4.04 (etc/gnss_config.txt).
  */
@@ -56,6 +58,7 @@
 #define UBX_ID_CFG_VALSET  0x8AU
 #define UBX_ID_CFG_VALGET  0x8BU
 #define UBX_ID_MON_VER     0x04U
+#define UBX_ID_MON_RF      0x38U
 #define UBX_ID_TIM_TP      0x01U
 #define UBX_ID_TIM_TM2     0x03U
 
@@ -77,6 +80,8 @@
 #define UBX_MON_VER_SW_VERSION_LENGTH 30U
 #define UBX_MON_VER_HW_VERSION_LENGTH 10U
 #define UBX_CFG_VAL_HEADER_LENGTH     4U  // version, layer(s), 2 bytes
+#define UBX_MON_RF_HEADER_LENGTH      4U  // version, nBlocks, 2 reserved
+#define UBX_MON_RF_BLOCK_LENGTH       24U // each RF block (band)
 #define UBX_CFG_VAL_MAX_KEYS          64U // per VALSET/VALGET message
 
 // ---- NAV-STATUS bits ---------------------------------------------------
@@ -149,6 +154,22 @@
 #define UBX_TIMEBASE_GNSS     1U
 #define UBX_TIMEBASE_UTC      2U
 
+// ---- MON-RF fields -----------------------------------------------------
+#define UBX_RF_JAMMING_MASK     0x03U // flags bits 1..0: jammingState
+#define UBX_RF_JAMMING_UNKNOWN  0U    // or the monitor off (CFG-ITFM-ENABLE)
+#define UBX_RF_JAMMING_OK       1U
+#define UBX_RF_JAMMING_WARNING  2U // interference visible, fix OK
+#define UBX_RF_JAMMING_CRITICAL 3U // interference visible, no fix
+#define UBX_RF_ANT_INIT         0U // antStatus: the antenna supervisor's state
+#define UBX_RF_ANT_DONTKNOW     1U
+#define UBX_RF_ANT_OK           2U
+#define UBX_RF_ANT_SHORT        3U
+#define UBX_RF_ANT_OPEN         4U
+#define UBX_RF_POWER_OFF        0U // antPower
+#define UBX_RF_POWER_ON         1U
+#define UBX_RF_POWER_DONTKNOW   2U
+#define UBX_RF_AGC_FULL_SCALE   8191U // agcCnt at 100 % of the maximum gain
+
 // ---- CFG configuration interface (generation 9 and later) --------------
 // Key ID bits 28..30 encode the value size; see UBX_CFG_KEY_VALUE_SIZE().
 #define UBX_CFG_LAYER_RAM   0x01U
@@ -189,6 +210,11 @@
 #define UBX_CFG_MSGOUT_TIM_TM2_UART1 0x20910179UL // U1
 #define UBX_CFG_MSGOUT_TIM_TP_UART1 \
     0x2091017EUL // U1; from the M9 interface description, not in the dump
+#define UBX_CFG_MSGOUT_MON_RF_UART1 \
+    0x2091035AUL // U1; from the M9 interface description, not in the dump
+// Jamming and interference monitor: MON-RF's jammingState needs it on.
+#define UBX_CFG_ITFM_ENABLE     0x1041000DUL // L
+#define UBX_CFG_ITFM_ANTSETTING 0x20410010UL // E1, 0 unknown, 1 passive, 2 active
 // Navigation rate and solution model.
 #define UBX_CFG_RATE_MEAS       0x30210001UL // U2, ms
 #define UBX_CFG_RATE_NAV        0x30210002UL // U2, measurements per solution
@@ -339,6 +365,33 @@ typedef struct
     uint8_t message_id; // id of the acknowledged message
 } UbxAckWire;
 
+// UBX-MON-RF (0A 38). A 4-byte header, then one block per RF band
+// (blockId 0 = L1; the dual-band F10 also sends 1 = L5).
+typedef struct
+{
+    uint8_t version; // 0
+    uint8_t block_count;
+    uint8_t reserved_0[2];
+} UbxMonRfHeaderWire;
+
+typedef struct
+{
+    uint8_t block_id;
+    uint8_t flags;          // UBX_RF_JAMMING_MASK
+    uint8_t antenna_status; // UBX_RF_ANT_*
+    uint8_t antenna_power;  // UBX_RF_POWER_*
+    uint32_t post_status;
+    uint8_t reserved_1[4];
+    uint16_t noise_per_ms;
+    uint16_t agc_count;     // 0..UBX_RF_AGC_FULL_SCALE
+    uint8_t cw_suppression; // 0 none .. 255 strong CW jamming
+    int8_t offset_i;
+    uint8_t magnitude_i;
+    int8_t offset_q;
+    uint8_t magnitude_q;
+    uint8_t reserved_2[3];
+} UbxMonRfBlockWire;
+
 // Header shared by CFG-VALSET (version 0) and CFG-VALGET (request version 0,
 // response version 1). Key/value pairs follow.
 typedef struct
@@ -361,6 +414,8 @@ UBX_SIZE_CHECK(UbxTimTpWire, UBX_TIM_TP_LENGTH);
 UBX_SIZE_CHECK(UbxTimTm2Wire, UBX_TIM_TM2_LENGTH);
 UBX_SIZE_CHECK(UbxAckWire, UBX_ACK_LENGTH);
 UBX_SIZE_CHECK(UbxCfgValHeaderWire, UBX_CFG_VAL_HEADER_LENGTH);
+UBX_SIZE_CHECK(UbxMonRfHeaderWire, UBX_MON_RF_HEADER_LENGTH);
+UBX_SIZE_CHECK(UbxMonRfBlockWire, UBX_MON_RF_BLOCK_LENGTH);
 #undef UBX_SIZE_CHECK
 
 #endif

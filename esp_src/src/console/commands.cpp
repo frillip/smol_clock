@@ -995,6 +995,27 @@ static void bare_gnss(Stream *output, bool verbose)
     show_pic(output, SML_SHOW_GNSS, verbose);
 }
 
+// The receiver's configuration, by the PIC (gnss_setup.h there): its report
+// is printed as the PIC's text, then the answer if it failed.
+static void gnss_setup(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    request_pic(output, SML_USER_GNSS, value->given ? SML_GNSS_SAVE : SML_GNSS_SETUP, false);
+}
+
+static void gnss_config(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    (void)value;
+    request_pic(output, SML_USER_GNSS, SML_GNSS_CONFIG, false);
+}
+
+static const Entry gnss_entries[] = {
+    {"setup", VALUE_OPTION, "save", 0, 0, "[save]",
+     "Set what the clock needs, in RAM; save: in RAM, BBR and flash", gnss_setup},
+    {"config", VALUE_NONE, NULL, 0, 0, "", "The receiver's configuration, read only", gnss_config},
+};
+
 // The PIC's light sensor and BME280.
 static void bare_sensors(Stream *output, bool verbose)
 {
@@ -1958,7 +1979,7 @@ static const Noun nouns[] = {
     {"alarm", "The alarm", bare_alarm, ENTRIES(alarm_entries)},
     {"rtc", "The RTC", bare_rtc, ENTRIES(rtc_entries)},
     {"osc", "The PIC's oscillator", bare_osc, ENTRIES(osc_entries)},
-    {"gnss", "The GNSS receiver", bare_gnss, NO_ENTRIES},
+    {"gnss", "The GNSS receiver", bare_gnss, ENTRIES(gnss_entries)},
     {"sensors", "The light sensor and the BME280", bare_sensors, NO_ENTRIES},
     {"sources", "The PIC's time sources, ranked", bare_sources, NO_ENTRIES},
     {"debug", "The PIC's debug output", bare_debug, ENTRIES(debug_entries)},

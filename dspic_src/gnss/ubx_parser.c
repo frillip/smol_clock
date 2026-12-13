@@ -27,6 +27,7 @@ static const UbxMessageRule expected_messages[] = {
     {UBX_CLASS_ACK, UBX_ID_ACK_ACK, UBX_ACK_LENGTH, 0U},
     {UBX_CLASS_ACK, UBX_ID_ACK_NAK, UBX_ACK_LENGTH, 0U},
     {UBX_CLASS_MON, UBX_ID_MON_VER, UBX_MON_VER_BASE_LENGTH, UBX_MON_VER_EXTENSION_LENGTH},
+    {UBX_CLASS_MON, UBX_ID_MON_RF, UBX_MON_RF_HEADER_LENGTH, UBX_MON_RF_BLOCK_LENGTH},
     // Key/value pairs of 5, 6, 8 or 12 bytes follow the header: any length.
     {UBX_CLASS_CFG, UBX_ID_CFG_VALGET, UBX_CFG_VAL_HEADER_LENGTH, 1U},
 };
@@ -181,6 +182,7 @@ static void process_frames(UbxParser *parser, uint32_t now_ms, bool flush)
 
         if (frame[0] != UBX_SYNC_CHAR_1)
         {
+            parser->stats.non_ubx_bytes++; // NMEA, or noise
             consume(parser, 1U);
             continue;
         }
@@ -195,6 +197,7 @@ static void process_frames(UbxParser *parser, uint32_t now_ms, bool flush)
         }
         if (frame[1] != UBX_SYNC_CHAR_2)
         {
+            parser->stats.non_ubx_bytes++;
             consume(parser, 1U);
             continue;
         }

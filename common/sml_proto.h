@@ -3,6 +3,9 @@
  * Draft for manual review. Payloads other than TIME-AUTH are provisional.
  * Specification: common/SML_PROTOCOL.md. This header is the single shared
  * copy for the dsPIC and the ESP32; do not fork it.
+ * 2026-12-13 (2.11): CMD-USER GNSS (0x0040): the receiver's configuration,
+ * argument SML_GNSS_SETUP, SML_GNSS_SAVE or SML_GNSS_CONFIG; ACCEPTED, the
+ * report as STAT-DEBUG text, then the final answer. No layout changes.
  * 2026-12-10 (2.10): SML_CAUSE_DISAGREE: holdover dropped for disagreeing
  * with confirmed NTP. No layout changes.
  * 2026-12-03 (2.9): SML-TIME-ESP (ESP->PIC, after each TIME-NTP): the
@@ -80,7 +83,7 @@
 #define SML_TZ_TRANSITION_MAX 8U
 #define SML_SETTINGS_SCHEMA   1U
 #define SML_PROTOCOL_MAJOR    2U
-#define SML_PROTOCOL_MINOR    10U
+#define SML_PROTOCOL_MINOR    11U
 
 #define SML_CLASS_TIME 0x10U
 #define SML_CLASS_TZ   0x20U
@@ -1129,6 +1132,7 @@ typedef struct
 #define SML_USER_RESYNC            0x0030U
 #define SML_USER_RESET             0x0031U
 #define SML_USER_ENTER_BOOTLOADER  0x0032U
+#define SML_USER_GNSS              0x0040U // arg: SML_GNSS_*; ACCEPTED, report, answer (2.11)
 // Run by the ESP.
 #define SML_USER_ESP_FIRST         0x8000U // codes from here run on the ESP
 #define SML_USER_ESP_SAVE          0x8010U // save the ESP's settings
@@ -1140,6 +1144,11 @@ typedef struct
 #define SML_USER_ESP_WIFI_FORGET   0x8060U // forget the credentials, then restart
 #define SML_USER_ESP_WIFI_SETUP    0x8061U // start the setup access point
 #define SML_USER_ESP_UPDATE_CHECK  0x8070U // check for a firmware update
+
+// SML_USER_GNSS operations on the receiver.
+#define SML_GNSS_SETUP  0U // read, set what differs in its RAM, read back
+#define SML_GNSS_SAVE   1U // set it all in RAM, BBR and flash, read back
+#define SML_GNSS_CONFIG 2U // read and print, change nothing
 
 // SML_USER_SHOW topics: what the PIC prints.
 #define SML_SHOW_ALL     0U // every module (the ESP sends this at start)

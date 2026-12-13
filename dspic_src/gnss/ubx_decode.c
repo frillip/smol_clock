@@ -264,6 +264,46 @@ bool ubx_decode_mon_ver(const uint8_t *payload, uint16_t length, UbxMonVer *dest
 }
 
 
+// ---- MON-RF ---------------------------------------------------------------
+// TRUST: block_count comes from the receiver: the length must agree with it,
+// and only the first UBX_MON_RF_MAX_BLOCKS are read.
+bool ubx_decode_mon_rf(const uint8_t *payload, uint16_t length, UbxMonRf *destination)
+{
+    uint8_t count;
+    uint8_t index;
+
+    if (payload == NULL || destination == NULL || length < UBX_MON_RF_HEADER_LENGTH)
+    {
+        return false;
+    }
+    count = read_u8(payload + AT(UbxMonRfHeaderWire, block_count));
+    if (length != UBX_MON_RF_HEADER_LENGTH + (uint16_t)count * UBX_MON_RF_BLOCK_LENGTH)
+    {
+        return false;
+    }
+    memset(destination, 0, sizeof(*destination));
+    destination->version = read_u8(payload + AT(UbxMonRfHeaderWire, version));
+    destination->block_count = count;
+    for (index = 0; index < count && index < UBX_MON_RF_MAX_BLOCKS; index++)
+    {
+        const uint8_t *block =
+            payload + UBX_MON_RF_HEADER_LENGTH + (uint16_t)index * UBX_MON_RF_BLOCK_LENGTH;
+        UbxMonRfBlock *out = &destination->blocks[index];
+
+        out->block_id = read_u8(block + AT(UbxMonRfBlockWire, block_id));
+        out->jamming =
+            (uint8_t)(read_u8(block + AT(UbxMonRfBlockWire, flags)) & UBX_RF_JAMMING_MASK);
+        out->antenna_status = read_u8(block + AT(UbxMonRfBlockWire, antenna_status));
+        out->antenna_power = read_u8(block + AT(UbxMonRfBlockWire, antenna_power));
+        out->post_status = read_u32(block + AT(UbxMonRfBlockWire, post_status));
+        out->noise_per_ms = read_u16(block + AT(UbxMonRfBlockWire, noise_per_ms));
+        out->agc_count = read_u16(block + AT(UbxMonRfBlockWire, agc_count));
+        out->cw_suppression = read_u8(block + AT(UbxMonRfBlockWire, cw_suppression));
+    }
+    return true;
+}
+
+
 // ---- CFG-VALGET -----------------------------------------------------------
 bool ubx_decode_valget_open(const uint8_t *payload, uint16_t length, UbxCfgValueReader *reader)
 {

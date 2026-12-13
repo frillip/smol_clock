@@ -26,6 +26,11 @@ typedef struct
 } KeyValue;
 static KeyValue ram[MAX_KEYS];
 static int key_count;
+// What has been stored in the BBR and flash layers: the receiver builds
+// its RAM layer from them at start.
+static KeyValue bbr[MAX_KEYS], flash[MAX_KEYS];
+static int bbr_count, flash_count;
+static uint32_t cfg_frames;
 
 static SimReceiverConfig cfg;
 static uint32_t baud;
@@ -75,6 +80,27 @@ static void set_key(uint32_t key, uint32_t value)
     if (!kv)
     {
         kv = &ram[key_count++];
+        kv->key = key;
+    }
+    kv->value = value;
+}
+
+
+static KeyValue *find_in(KeyValue *layer, int count, uint32_t key)
+{
+    for (int i = 0; i < count; i++)
+        if (layer[i].key == key)
+            return &layer[i];
+    return NULL;
+}
+
+
+static void store_in(KeyValue *layer, int *count, uint32_t key, uint32_t value)
+{
+    KeyValue *kv = find_in(layer, *count, key);
+    if (!kv)
+    {
+        kv = &layer[(*count)++];
         kv->key = key;
     }
     kv->value = value;
@@ -163,6 +189,20 @@ static void handle_valset(const uint8_t *payload, uint16_t length)
         uint32_t value = 0;
         for (int i = 0; i < size && i < 4; i++)
             value |= (uint32_t)p[4 + i] << (8 * i);
+        if (key == cfg.unapplied_key && key != 0)
+        {
+            p += 4 + size; // ACKed, never applied
+            continue;
+        }
+        if (layers & UBX_CFG_LAYER_BBR)
+            store_in(bbr, &bbr_count, key, value);
+        if (layers & UBX_CFG_LAYER_FLASH)
+            store_in(flash, &flash_count, key, value);
+        if ((layers & UBX_CFG_LAYER_RAM) == 0)
+        {
+            p += 4 + size; // not in force until the next start
+            continue;
+        }
         if (key == UBX_CFG_UART1_BAUDRATE)
             new_baud = value;
         else
@@ -214,6 +254,20 @@ static void handle_valget(const uint8_t *payload, uint16_t length)
             ack(false, UBX_ID_CFG_VALGET);
             return;
         }
+        // The BBR and flash layers answer only for what is stored in them.
+        if (payload[1] == UBX_CFG_GET_LAYER_BBR)
+            kv = find_in(bbr, bbr_count, key);
+        else if (payload[1] == UBX_CFG_GET_LAYER_FLASH)
+        {
+            if (!cfg.has_flash)
+            {
+                ack(false, UBX_ID_CFG_VALGET);
+                return;
+            }
+            kv = find_in(flash, flash_count, key);
+        }
+        if (kv == NULL)
+            continue;
         put_u32(out + n, key);
         n += 4;
         for (int i = 0; i < size; i++)
@@ -239,12 +293,27 @@ static void on_frame(uint8_t class_id, uint8_t message_id, const uint8_t *payloa
             while (*s == ' ')
                 s++;
         }
+        // Another module: its name in the MOD= extension.
+        for (uint16_t i = 40; cfg.module != NULL && i + 30U <= n; i += 30)
+            if (memcmp(mv + i, "MOD=", 4) == 0)
+            {
+                memset(mv + i + 4, 0, 26);
+                memcpy(mv + i + 4, cfg.module, strlen(cfg.module));
+            }
         emit(UBX_CLASS_MON, UBX_ID_MON_VER, mv, n);
     }
     else if (class_id == UBX_CLASS_CFG && message_id == UBX_ID_CFG_VALSET)
-        handle_valset(payload, length);
+    {
+        cfg_frames++;
+        if (!cfg.ignores_cfg)
+            handle_valset(payload, length);
+    }
     else if (class_id == UBX_CLASS_CFG && message_id == UBX_ID_CFG_VALGET)
-        handle_valget(payload, length);
+    {
+        cfg_frames++;
+        if (!cfg.ignores_cfg)
+            handle_valget(payload, length);
+    }
 }
 
 
@@ -329,6 +398,12 @@ void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
     set_key(UBX_CFG_TP_POL_TP1, 1);
     set_key(UBX_CFG_TP_TIMEGRID_TP1, 0);
     set_key(UBX_CFG_TP_ANT_CABLEDELAY, 50);
+    set_key(UBX_CFG_MSGOUT_MON_RF_UART1, 0);
+    set_key(UBX_CFG_ITFM_ENABLE, 0);
+    set_key(UBX_CFG_ITFM_ANTSETTING, 0);
+    bbr_count = 0;
+    flash_count = 0;
+    cfg_frames = 0;
     rx_used = 0;
     last_layers = 0;
     flash_writes = 0;
@@ -458,6 +533,30 @@ static void emit_epoch(void)
         p[23] = 0x03;
         emit(UBX_CLASS_NAV, UBX_ID_NAV_TIMELS, p, 24);
     }
+    // NMEA, while its output is on: one sentence stands for them all.
+    if (cfg.emits_nmea && value_of(UBX_CFG_UART1OUTPROT_NMEA))
+    {
+        static const char sentence[] =
+            "$GNGGA,120000.00,5139.6000,N,00050.4000,W,1,12,0.80,45.0,M,47.0,M,,*6A\r\n";
+        host_uart2_inject_rx((const uint8_t *)sentence, (uint16_t)(sizeof(sentence) - 1U));
+    }
+    // MON-RF at its rate: one block, L1, no supervisor; jamming known only
+    // with the monitor on.
+    uint32_t rf_rate = value_of(UBX_CFG_MSGOUT_MON_RF_UART1);
+    if (rf_rate && epoch_counter % rf_rate == 0)
+    {
+        uint8_t rf[4 + 24];
+        memset(rf, 0, sizeof rf);
+        rf[1] = 1;
+        rf[4] = 0;
+        rf[5] = value_of(UBX_CFG_ITFM_ENABLE) ? UBX_RF_JAMMING_OK : UBX_RF_JAMMING_UNKNOWN;
+        rf[6] = UBX_RF_ANT_DONTKNOW;
+        rf[7] = UBX_RF_POWER_ON;
+        put_u16(rf + 16, 87);   // noisePerMS, at 16 + n * 24
+        put_u16(rf + 18, 4096); // agcCnt: 50 %
+        rf[20] = 3;             // cwSuppression
+        emit(UBX_CLASS_MON, UBX_ID_MON_RF, rf, sizeof rf);
+    }
     // NAV-EOE closes the navigation messages of this epoch.
     if (value_of(UBX_CFG_MSGOUT_NAV_EOE_UART1))
     {
@@ -581,6 +680,23 @@ uint32_t sim_config_value(uint32_t key, bool *found)
     if (found)
         *found = kv != NULL;
     return kv ? kv->value : 0;
+}
+
+
+uint32_t sim_layer_value(uint8_t layer, uint32_t key, bool *found)
+{
+    KeyValue *kv = layer == UBX_CFG_GET_LAYER_BBR     ? find_in(bbr, bbr_count, key)
+                   : layer == UBX_CFG_GET_LAYER_FLASH ? find_in(flash, flash_count, key)
+                                                      : find(key);
+    if (found)
+        *found = kv != NULL;
+    return kv ? kv->value : 0;
+}
+
+
+uint32_t sim_cfg_frames(void)
+{
+    return cfg_frames;
 }
 
 

@@ -4,17 +4,20 @@
  * below instead of sharing globals.
  *
  *   UART2 ring -> UBX parser -> message handler -+-> detection (MON-VER)
+ *                                                +-> setup (CFG-VALGET, ACK)
  *                                                +-> epoch assembler (NAV-*)
  *                                                +-> leap seconds (NAV-TIMELS)
  *                                                +-> time pulse (TIM-TP)
  *                                                +-> time mark (TIM-TM2)
+ *                                                +-> RF front end (MON-RF)
  *
  * Everything runs in the foreground from gnss_service(), every 10 ms. Nothing
  * here is touched from an interrupt.
  *
- * The receiver is expected to be configured already (UBX output on UART1 at
- * GNSS_OPERATING_BAUD, the messages above enabled). Provisioning a factory
- * receiver will come later; until then use u-center.
+ * The receiver is expected to talk UBX on UART1 at GNSS_OPERATING_BAUD
+ * already. The messages the clock uses are set by "gnss setup" (gnss_setup.h),
+ * on command; "gnss -v" says which are missing. Provisioning a factory
+ * receiver (its 38400 baud NMEA) will come later; until then use u-center.
  *
  * Time model: a published epoch labels one PPS edge, identified by the PPS
  * capture sequence number (see gnss_epoch.h). The UTC second of any later
@@ -27,6 +30,7 @@
 #include <stdbool.h>
 #include "gnss_detect.h"
 #include "gnss_epoch.h"
+#include "gnss_setup.h"
 #include "ubx_decode.h"
 #include "ubx_parser.h"
 #include "../platform/utc.h"
@@ -109,6 +113,13 @@ typedef struct
     GnssTimePulse time_pulse;
     uint32_t time_pulses_unassociated;
 
+    bool has_rf; // MON-RF: diagnostics only, never a verdict
+    UbxMonRf rf;
+    uint32_t rf_received_ms;
+
+    GnssSetup setup;
+    GnssWatch watch;
+
     bool has_time_mark; // TIM-TM2: receiver's measurement of our pulse
     UbxTimTm2 time_mark;
     uint32_t time_mark_received_ms;
@@ -158,6 +169,15 @@ bool gnss_time_pulse(uint32_t pps_sequence, const UbxTimTp **time_pulse);
  * receiver's stated accuracy. False unless a fresh, time-valid mark with a
  * new epoch edge within GNSS_TIME_MARK_WINDOW_NS of the second is held. */
 bool gnss_mark_offset(uint32_t now_ms, int32_t *offset_ns, uint32_t *accuracy_ns);
+
+// "gnss setup", "gnss setup save", "gnss config": starts the operation on
+// the receiver identified (gnss_setup.h). GNSS_SETUP_OK if started; its
+// outcome then comes from gnss_setup_done().
+GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms);
+// The operation started has ended: true once, with how.
+bool gnss_setup_done(GnssSetupResult *result);
+// Its report, for the console.
+void gnss_setup_report(void);
 
 // The receiver, its fix and time accuracy, its position and leap seconds.
 // verbose: the link, the time pulse and mark, and the message counts too.

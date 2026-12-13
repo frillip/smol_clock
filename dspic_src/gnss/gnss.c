@@ -15,6 +15,8 @@ static UbxParser parser;
 static uint32_t instruction_frequency_hz;
 // PPS snapshot for the current gnss_service() call; read by the handler.
 static GnssPpsReference service_pps;
+// The setup's frames, built here: too big for the stack.
+static UbxCfgMessage setup_frame;
 
 // ---- Message routing -----------------------------------------------------
 
@@ -194,6 +196,18 @@ static bool within_mark_window(int32_t offset_ns)
 }
 
 
+// MON-RF: kept for "gnss -v", to explain a receiver's verdict, never to make
+// one.
+static void handle_rf(const uint8_t *payload, uint16_t length, uint32_t now_ms)
+{
+    if (ubx_decode_mon_rf(payload, length, &gnss.rf))
+    {
+        gnss.has_rf = true;
+        gnss.rf_received_ms = now_ms;
+    }
+}
+
+
 // TIM-TM2 is kept whatever it holds, for diagnostics. A new epoch edge far
 // from the second is not the epoch (V2: an ad-hoc display latch pulse).
 static void handle_time_mark(const uint8_t *payload, uint16_t length, uint32_t now_ms)
@@ -219,8 +233,10 @@ static void handle_message(uint8_t class_id, uint8_t message_id, const uint8_t *
     (void)context;
     gnss.frame_seen = true;
     gnss.last_frame_ms = now_ms;
+    gnss_watch_message(&gnss.watch, class_id, message_id, now_ms);
 
-    if (gnss_detect_handle(&gnss.detection, class_id, message_id, payload, length, now_ms))
+    if (gnss_detect_handle(&gnss.detection, class_id, message_id, payload, length, now_ms) ||
+        gnss_setup_handle(&gnss.setup, class_id, message_id, payload, length, now_ms))
     {
         return;
     }
@@ -236,6 +252,23 @@ static void handle_message(uint8_t class_id, uint8_t message_id, const uint8_t *
     {
         handle_time_mark(payload, length, now_ms);
     }
+    else if (class_id == UBX_CLASS_MON && message_id == UBX_ID_MON_RF)
+    {
+        handle_rf(payload, length, now_ms);
+    }
+}
+
+
+// STEPS: the setup's next frame, if one is due and the TX ring takes it
+// whole; otherwise tried again next service.
+static void service_setup(uint32_t now_ms)
+{
+    if (gnss_setup_frame(&gnss.setup, &setup_frame) &&
+        uart2_tx_write(setup_frame.frame, setup_frame.frame_length))
+    {
+        gnss_setup_sent(&gnss.setup, now_ms);
+    }
+    gnss_setup_service(&gnss.setup, now_ms);
 }
 
 
@@ -277,6 +310,8 @@ void gnss_init(uint32_t instruction_hz, uint32_t now_ms)
     instruction_frequency_hz = instruction_hz;
     ubx_parser_init(&parser, handle_message, NULL);
     gnss_epoch_init(&gnss.epochs);
+    gnss_setup_init(&gnss.setup);
+    gnss_watch_init(&gnss.watch, now_ms);
 
     IPC7bits.U2RXIP = GNSS_INTERRUPT_PRIORITY;
     IPC7bits.U2TXIP = GNSS_INTERRUPT_PRIORITY;
@@ -290,7 +325,35 @@ void gnss_service(uint32_t now_ms, GnssPpsReference pps)
     service_pps = pps;
     (void)ubx_parser_service(&parser, now_ms, 0U);
     gnss_detect_service(&gnss.detection, now_ms);
+    service_setup(now_ms);
+    gnss_watch_service(&gnss.watch, gnss_is_present(now_ms), parser.stats.non_ubx_bytes, now_ms);
     recover_silent_link(now_ms);
+}
+
+
+GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms)
+{
+    if (gnss.setup.busy)
+    {
+        return GNSS_SETUP_BUSY;
+    }
+    if (!gnss_is_present(now_ms) || gnss.detection.state != GNSS_DETECTION_CONFIRMED)
+    {
+        return GNSS_SETUP_NO_RECEIVER;
+    }
+    return gnss_setup_start(&gnss.setup, operation, gnss.detection.identity.module_name, now_ms);
+}
+
+
+bool gnss_setup_done(GnssSetupResult *result)
+{
+    return gnss_setup_collect(&gnss.setup, result);
+}
+
+
+void gnss_setup_report(void)
+{
+    gnss_setup_print(&gnss.setup);
 }
 
 
@@ -528,6 +591,53 @@ static void print_unexpected(const UbxParserStats *stats)
 }
 
 
+static const char *rf_antenna_name(uint8_t status)
+{
+    static const char *const names[] = {"INIT", "DONTKNOW", "OK", "SHORT", "OPEN"};
+    return status < sizeof(names) / sizeof(names[0]) ? names[status] : "?";
+}
+
+
+static const char *rf_power_name(uint8_t power)
+{
+    static const char *const names[] = {"OFF", "ON", "DONTKNOW"};
+    return power < sizeof(names) / sizeof(names[0]) ? names[power] : "?";
+}
+
+
+static const char *rf_jamming_name(uint8_t jamming)
+{
+    static const char *const names[] = {"unknown", "OK", "WARNING", "CRITICAL"};
+    return names[jamming & UBX_RF_JAMMING_MASK];
+}
+
+
+// MON-RF, a line per band. AGC as a percentage of the full gain, to 0.1 %.
+static void print_rf(uint32_t now_ms)
+{
+    uint8_t index;
+
+    if (!gnss.has_rf)
+    {
+        return;
+    }
+    for (index = 0; index < gnss.rf.block_count && index < UBX_MON_RF_MAX_BLOCKS; index++)
+    {
+        const UbxMonRfBlock *block = &gnss.rf.blocks[index];
+        uint32_t agc_permille = ((uint32_t)block->agc_count * 1000UL + UBX_RF_AGC_FULL_SCALE / 2U) /
+                                UBX_RF_AGC_FULL_SCALE;
+
+        printf(
+            "RF %s: antenna %s, power %s, noise %u, AGC %lu.%lu%%, CW %u, jamming %s, %lus ago\r\n",
+            block->block_id == 0U ? "L1" : "L2/L5", rf_antenna_name(block->antenna_status),
+            rf_power_name(block->antenna_power), block->noise_per_ms,
+            (unsigned long)(agc_permille / 10UL), (unsigned long)(agc_permille % 10UL),
+            block->cw_suppression, rf_jamming_name(block->jamming),
+            (unsigned long)(time_ms_elapsed(now_ms, gnss.rf_received_ms) / 1000UL));
+    }
+}
+
+
 // Degrees from 1e-7 degrees, to 7 places.
 static void print_degrees(int32_t e7)
 {
@@ -611,6 +721,8 @@ void gnss_print(uint32_t now_ms, bool verbose)
     printf("Link: %s at %lu baud, %lu recoveries\r\n",
            gnss_is_present(now_ms) ? "present" : "silent", (unsigned long)gnss.baud,
            (unsigned long)gnss.link_recoveries);
+    gnss_watch_print(&gnss.watch, now_ms);
+    print_rf(now_ms);
     if (gnss.detection.state == GNSS_DETECTION_CONFIRMED)
     {
         printf("Receiver: %s, FW %s, PROTVER %s\r\n", gnss.detection.identity.module_name,
@@ -674,10 +786,11 @@ void gnss_print(uint32_t now_ms, bool verbose)
            (unsigned long)gnss.epochs.stats.published, (unsigned long)gnss.epochs.stats.abandoned,
            (unsigned long)gnss.epochs.stats.unassociated,
            (unsigned long)gnss.epochs.stats.invalid_time);
-    printf("UBX: %lu valid, %lu cksum err, %lu false sync, %lu timeouts, %lu discont.\r\n",
+    printf("UBX: %lu valid, %lu cksum err, %lu false sync, %lu timeouts, %lu discont., "
+           "%lu non-UBX bytes\r\n",
            (unsigned long)stats.valid_frames, (unsigned long)stats.checksum_errors,
            (unsigned long)stats.false_syncs, (unsigned long)stats.timeouts,
-           (unsigned long)stats.discontinuities);
+           (unsigned long)stats.discontinuities, (unsigned long)stats.non_ubx_bytes);
     if (stats.false_syncs != 0U)
     {
         printf("Last false sync: class 0x%02X id 0x%02X length %u\r\n", stats.last_false_sync_class,

@@ -797,6 +797,9 @@ static void test_pic_actions(void)
         {"rtc", SML_USER_SHOW, SML_SHOW_RTC},
         {"osc", SML_USER_SHOW, SML_SHOW_OSC},
         {"gnss", SML_USER_SHOW, SML_SHOW_GNSS},
+        {"gnss setup", SML_USER_GNSS, SML_GNSS_SETUP},
+        {"gnss setup save", SML_USER_GNSS, SML_GNSS_SAVE},
+        {"gnss config", SML_USER_GNSS, SML_GNSS_CONFIG},
         {"sensors", SML_USER_SHOW, SML_SHOW_SENSORS},
         {"sources", SML_USER_REQUEST_MESSAGE, (uint32_t)SML_CLASS_STAT << 8 | SML_STAT_SOURCES},
         {"pic save", SML_USER_SAVE, 0},
@@ -834,6 +837,10 @@ static void test_pic_actions(void)
             printf("  %s\n", action.line);
         }
     }
+    out = run("gnss setup flash");
+    CHECK(sent.empty());
+    out = run("gnss config now");
+    CHECK(sent.empty());
     out = run("debug gnss +ntp");
     CHECK(sent.empty() && contains(out, "debug: bad"));
     out = run("rtc set");

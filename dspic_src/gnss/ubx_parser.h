@@ -29,7 +29,7 @@
 #include "ubx_proto.h"
 
 // Largest payload framed. Sized for MON-VER (40 + 30 per extension: 220
-// bytes on a NEO-M9N) and the provisioning CFG-VALGET response (about 150
+// bytes on a NEO-M9N) and the CFG-VALGET answer to "gnss config" (about 200
 // bytes). Anything declaring more is treated as a false sync.
 #define UBX_PARSER_MAX_PAYLOAD  512U
 #define UBX_PARSER_BUFFER_BYTES (UBX_PARSER_MAX_PAYLOAD + UBX_FRAME_OVERHEAD)
@@ -58,6 +58,9 @@ typedef struct
     uint16_t last_false_sync_length;
     uint32_t timeouts;
     uint32_t discontinuities; // UART errors that invalidated the stream
+    // Bytes that could not start a UBX frame: NMEA output still on, or
+    // noise (a wrong baud rate). Bytes of rejected candidates are not in it.
+    uint32_t non_ubx_bytes;
 
     // Valid frames of messages the clock does not use, by class and id. Each
     // is a message enabled on the receiver for nothing: disable it there, or

@@ -305,8 +305,10 @@ static void handle_response(const SML_CMD_RESPONSE_PAYLOAD *response)
             // REQUEST_MESSAGE, the sources table) is the answer, so the ACK
             // itself only shows with -v.
             bool shown =
-                (slot->command == SML_USER_SHOW || slot->command == SML_USER_REQUEST_MESSAGE) &&
-                response->status == SML_RESULT_ACK;
+                ((slot->command == SML_USER_SHOW || slot->command == SML_USER_REQUEST_MESSAGE) &&
+                 response->status == SML_RESULT_ACK) ||
+                // GNSS: the PIC's report says how it went; only a NACK adds to it.
+                (slot->command == SML_USER_GNSS && response->status != SML_RESULT_NACK);
             bool table = shown && slot->command == SML_USER_REQUEST_MESSAGE &&
                          slot->argument == ((uint32_t)SML_CLASS_STAT << 8 | SML_STAT_SOURCES);
 
@@ -325,7 +327,11 @@ static void handle_response(const SML_CMD_RESPONSE_PAYLOAD *response)
                 pic_report_print_sources(slot->reply_to, slot->verbose);
             }
         }
-        if (response->status != SML_RESULT_ACCEPTED)
+        if (response->status == SML_RESULT_ACCEPTED)
+        {
+            slot->sent_ms = millis(); // the final answer has its own 5 s
+        }
+        else
         {
             slot->token = 0; // final answer
             if (slot->command == SML_OPERATION_SETTINGS_WRITE)

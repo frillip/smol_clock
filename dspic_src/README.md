@@ -22,18 +22,21 @@ The ESP link runs at 921600 baud, set by `CONSOLE_BAUD_RATE` in [console/console
 
 ## GNSS receiver
 
-The receiver must already be configured: provisioning has not been ported yet, so for now that means u-center. The firmware expects UBX on the module's UART1 at 115200 baud, with these messages enabled once per navigation solution:
+The firmware expects UBX on the module's UART1 at 115200 baud, and these messages:
 
-| Message | Used for |
-| --- | --- |
-| NAV-STATUS, NAV-TIMEUTC | Fix, UTC, and the label for each PPS edge |
-| NAV-CLOCK, NAV-POSLLH | Clock bias and drift, position (for timezone lookups) |
-| NAV-TIMELS | Leap seconds, current and announced |
-| NAV-EOE | End of each navigation epoch |
-| TIM-TP | Quantisation error of the next PPS edge |
-| TIM-TM2 | The receiver's own timestamp of the PIC's epoch edge |
+| Message | Rate | Used for |
+| --- | --- | --- |
+| NAV-STATUS, NAV-TIMEUTC | every epoch | Fix, UTC, and the label for each PPS edge |
+| NAV-CLOCK, NAV-POSLLH | every epoch | Clock bias and drift, position (for timezone lookups) |
+| NAV-TIMELS | every 10 epochs (1 to 10 kept) | Leap seconds, current and announced |
+| NAV-EOE | every epoch | End of each navigation epoch |
+| TIM-TP | every epoch | Quantisation error of the next PPS edge |
+| TIM-TM2 | every epoch | The receiver's own timestamp of the PIC's epoch edge |
+| MON-RF | every 10 epochs (optional) | The antenna, noise, AGC and jamming, for `gnss -v` only: it explains the receiver's verdict, never makes one |
 
-MON-VER is polled at startup to identify the receiver. Anything else the receiver sends is counted by class and ID in the GNSS report, so a stray message is easy to spot. NAV-DOP can be turned off.
+`gnss setup` sets them ([gnss/gnss_setup.h](gnss/gnss_setup.h)), with NMEA output off on UART1 and the jamming monitor on (`CFG-ITFM-ENABLE`, without which MON-RF's jamming state is unknown). It reads the receiver's RAM layer, sets what differs there only, and reads it back: a power cycle undoes it. `gnss setup save` sets them all in the RAM, BBR and flash layers, those items only, and reads each back. `gnss config` reads them and the time pulse, rate and model, and changes nothing. All three run on command only, a step a frame, within a second each. They need the receiver identified (MON-VER) and its keys known: the NEO-M9N's are, the NEO-F10N's and NEO-F10T's (V3) are not checked yet and are refused. Finding a factory receiver (38400 baud, NMEA) is not ported yet: for now that means u-center first.
+
+`gnss -v` says which of the messages above have not arrived for three of their periods, and whether non-UBX bytes (NMEA) still arrive, and then to run `gnss setup`. MON-VER is polled at startup to identify the receiver. Anything else the receiver sends is counted by class and ID in the GNSS report, so a stray message is easy to spot. NAV-DOP can be turned off.
 
 ## Tests and formatting
 
@@ -437,6 +440,6 @@ The Fail-safe Clock Monitor is on (the IPL's configuration words). Should the 40
 
 The V2 firmware did rather more than this. Still to come:
 
-- GNSS provisioning.
+- GNSS provisioning of a factory receiver: finding its baud rate and moving it to 115200, before `gnss setup` (which needs UBX at 115200 already).
 
 The SML messages for most of these are already defined.

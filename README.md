@@ -242,7 +242,9 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `rtc set now\|<Unix seconds>` | Set the RTC: the ESP's NTP time, or Unix seconds (from 2000). Not a date, deliberately: a wrong time takes a conversion first |
 | `osc [-v]` | The oscillator: the baseline setting, the loop's measured frequency, its frequency against NTP over hours (the 6-hour mean, at the board temperature and at 30°C, what NTP holdover would hold, and the combined estimate), and both stored values with the one a start would use. `-v` adds what the NTP measurement left out and why |
 | `osc baseline <Hz>` | The oscillator baseline setting, within 1000ppm of 40MHz |
-| `gnss` | The GNSS receiver |
+| `gnss [-v]` | The GNSS receiver. `-v` adds the link, which of the messages the clock uses are missing and whether NMEA still arrives (with a prompt to run `gnss setup`), and MON-RF: the antenna, noise, AGC and jamming state |
+| `gnss setup [save]` | Sets what the clock needs on the receiver (its UBX messages, NMEA off, the jamming monitor on): `setup` reads it, sets what differs in the receiver's RAM only (a power cycle undoes it) and reads it back; `setup save` sets it all in RAM, BBR and flash. The receiver must already talk UBX at 115200 |
+| `gnss config` | The receiver's configuration, read only: the items `setup` sets, the time pulse, rate and model |
 | `sensors` | The light sensor and the BME280: lux, the board's temperature, pressure and humidity |
 | `sources [-v]` | The PIC's time sources, ranked |
 | `debug [names\|+name -name]` | The PIC's debug output: show it, set exactly these, or add and remove. Names are `timing`, `gnss`, `sync`, `sources`, `ntp`, `minute`, `tuning`, `rtc`, `events`, `all` and `none`, or a mask such as `0x1f` |

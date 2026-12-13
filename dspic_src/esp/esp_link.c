@@ -11,6 +11,7 @@
 #include "../drivers/pcf8563.h"
 #include "../drivers/uart1.h"
 #include "../drivers/boot_image.h"
+#include "../gnss/gnss.h"
 #include "../platform/boot.h"
 #include "../platform/system.h"
 #include "../platform/time_ms.h"
@@ -58,6 +59,26 @@ static uint16_t settings_sent_flags;
 static bool save_answer_due;
 static uint16_t save_token;
 static uint16_t save_command;
+
+// GNSS: ACCEPTED, then the receiver works through it (gnss_setup.h), then
+// its report and the final answer, in that order, from the print queue. A
+// new one is BUSY until that answer is out.
+typedef enum
+{
+    GNSS_ANSWER_NONE,
+    GNSS_ANSWER_RUNNING,  // the receiver is being read or set
+    GNSS_ANSWER_REPORTING // report and answer queued, not yet sent
+} GnssAnswer;
+static GnssAnswer gnss_answer;
+static uint16_t gnss_token;
+static uint8_t gnss_error;
+
+// WIRE: the argument is the operation's number.
+typedef char sml_gnss_matches_operations[(SML_GNSS_SETUP == GNSS_SETUP_SETUP &&
+                                          SML_GNSS_SAVE == GNSS_SETUP_SAVE &&
+                                          SML_GNSS_CONFIG == GNSS_SETUP_CONFIG)
+                                             ? 1
+                                             : -1];
 
 // STAT-SOURCES: what was last sent, to send again on a change.
 static bool have_sources;
@@ -342,6 +363,91 @@ static uint8_t start_save(const SML_CMD_USER_PAYLOAD *command, bool *accepted)
 }
 
 
+static uint8_t gnss_result_error(GnssSetupResult result)
+{
+    switch (result)
+    {
+        case GNSS_SETUP_OK: return SML_ERROR_NONE;
+        case GNSS_SETUP_BUSY: return SML_ERROR_BUSY;
+        case GNSS_SETUP_NO_RECEIVER: return SML_ERROR_STATE;
+        case GNSS_SETUP_UNSUPPORTED: return SML_ERROR_UNSUPPORTED;
+        case GNSS_SETUP_FLASH_REFUSED: return SML_ERROR_STORAGE;
+        default: return SML_ERROR_VERIFY; // refused, no answer, malformed, not as set
+    }
+}
+
+
+// GNSS: ACCEPTED now, the report and the final answer once the receiver is
+// done (esp_link_service).
+static uint8_t start_gnss(const SML_CMD_USER_PAYLOAD *command, uint32_t now_ms, bool *accepted)
+{
+    GnssSetupResult result;
+
+    if (command->argument > SML_GNSS_CONFIG)
+    {
+        return SML_ERROR_ARGUMENT;
+    }
+    if (gnss_answer != GNSS_ANSWER_NONE)
+    {
+        return SML_ERROR_BUSY;
+    }
+    result = gnss_setup_command((GnssSetupOperation)command->argument, now_ms);
+    if (result != GNSS_SETUP_OK)
+    {
+        return gnss_result_error(result);
+    }
+    gnss_answer = GNSS_ANSWER_RUNNING;
+    gnss_token = command->token;
+    *accepted = true;
+    return SML_ERROR_NONE;
+}
+
+
+static void gnss_report_step(uint32_t now_ms, uint16_t arg, bool verbose)
+{
+    (void)now_ms;
+    (void)arg;
+    (void)verbose;
+    gnss_setup_report();
+}
+
+
+static void gnss_answer_step(uint32_t now_ms, uint16_t arg, bool verbose)
+{
+    (void)now_ms;
+    (void)arg;
+    (void)verbose;
+    gnss_answer = GNSS_ANSWER_NONE;
+    respond(gnss_token, SML_USER_GNSS,
+            gnss_error == SML_ERROR_NONE ? SML_RESULT_ACK : SML_RESULT_NACK, gnss_error);
+}
+
+
+// STEPS: the receiver done, its report and the answer go to the print
+// queue: the report in a pass of its own (as "gnss -v", up to 30 lines,
+// some 1.2 KB with "gnss config"), the answer after it. A queue too full
+// for both: printed and answered now.
+static void service_gnss_answer(uint32_t now_ms)
+{
+    GnssSetupResult result;
+
+    if (gnss_answer != GNSS_ANSWER_RUNNING || !gnss_setup_done(&result))
+    {
+        return;
+    }
+    gnss_error = gnss_result_error(result);
+    gnss_answer = GNSS_ANSWER_REPORTING;
+    if (print_queue_free() >= 2U)
+    {
+        (void)print_queue_add(gnss_report_step, 0, false);
+        (void)print_queue_add(gnss_answer_step, 0, false);
+        return;
+    }
+    gnss_report_step(now_ms, 0, false);
+    gnss_answer_step(now_ms, 0, false);
+}
+
+
 // SET_DEBUG: clear << 16 | set; 0 changes nothing. Shown either way. Any bit
 // may be cleared (the ESP clears 0xFFFF for "all"); only the defined ones
 // may be set.
@@ -473,6 +579,7 @@ static uint8_t run_command(const SML_CMD_USER_PAYLOAD *command, uint32_t now_ms,
         case SML_USER_RESYNC: sync_resync(); return SML_ERROR_NONE;
         case SML_USER_RESET: *reset = true; return SML_ERROR_NONE;
         case SML_USER_ENTER_BOOTLOADER: return enter_bootloader(reset);
+        case SML_USER_GNSS: return start_gnss(command, now_ms, accepted);
         default: return SML_ERROR_UNSUPPORTED;
     }
 }
@@ -657,6 +764,7 @@ void esp_link_init(void)
     have_response = false;
     have_settings = false;
     save_answer_due = false;
+    gnss_answer = GNSS_ANSWER_NONE;
     next_token = 0;
     last_rx_ms = 0;
     if (ESP_LINK_START_SML)
@@ -704,6 +812,7 @@ void esp_link_service(uint32_t now_ms)
         respond(save_token, save_command,
                 error == SML_ERROR_NONE ? SML_RESULT_ACK : SML_RESULT_NACK, error);
     }
+    service_gnss_answer(now_ms);
     flush_text();
 }
 

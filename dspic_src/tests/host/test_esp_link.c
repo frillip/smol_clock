@@ -14,6 +14,7 @@
 #include "../../drivers/tubes.h"
 #include "../../drivers/uart1.h"
 #include "../../esp/esp_link.h"
+#include "../../gnss/gnss.h"
 #include "../../sync/osc_ntp.h"
 #include "../../sync/source_ntp.h"
 #include "../../esp/esp_report.h"
@@ -273,6 +274,57 @@ bool esp_report_queue(uint32_t topic, bool verbose)
         return false;
     }
     return print_queue_add(show_step, (uint16_t)topic, verbose);
+}
+
+
+// ---- Stand-in GNSS setup (gnss/gnss.h): the test decides how it ends ------
+static GnssSetupResult gnss_refuse = GNSS_SETUP_OK; // what a start answers
+static GnssSetupOperation gnss_operation;
+static bool gnss_running;
+static bool gnss_ended;
+static GnssSetupResult gnss_outcome;
+static int gnss_reports;
+static bool gnss_answered_before_report; // a CMD-RESPONSE out before the report
+
+GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms)
+{
+    (void)now_ms;
+    if (gnss_refuse != GNSS_SETUP_OK)
+    {
+        return gnss_refuse;
+    }
+    gnss_operation = operation;
+    gnss_running = true;
+    return GNSS_SETUP_OK;
+}
+
+
+bool gnss_setup_done(GnssSetupResult *result)
+{
+    if (!gnss_running || !gnss_ended)
+    {
+        return false;
+    }
+    gnss_running = false;
+    gnss_ended = false;
+    *result = gnss_outcome;
+    return true;
+}
+
+
+void gnss_setup_report(void)
+{
+    // A CMD-RESPONSE header (B5 73 80 20) already in what was sent?
+    gnss_answered_before_report = false;
+    for (uint16_t i = 0; i + 3U < tx_length; i++)
+    {
+        if (tx[i] == 0xB5 && tx[i + 1] == 0x73 && tx[i + 2] == SML_CLASS_CMD &&
+            tx[i + 3] == SML_CMD_RESPONSE)
+        {
+            gnss_answered_before_report = true;
+        }
+    }
+    gnss_reports++;
 }
 
 
@@ -655,6 +707,59 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
         CHECK(command_result(SML_USER_SHOW, 72, SML_SHOW_RTC | 0x0200U, SML_RESULT_NACK,
                              SML_ERROR_ARGUMENT));
     }
+    // GNSS: ACCEPTED, then (the receiver done) the report, then the answer.
+    {
+        SML_CMD_RESPONSE_PAYLOAD r;
+        static const struct
+        {
+            GnssSetupResult outcome;
+            uint16_t status;
+            uint16_t detail;
+        } endings[] = {
+            {GNSS_SETUP_OK, SML_RESULT_ACK, SML_ERROR_NONE},
+            {GNSS_SETUP_FLASH_REFUSED, SML_RESULT_NACK, SML_ERROR_STORAGE},
+            {GNSS_SETUP_NOT_AS_SET, SML_RESULT_NACK, SML_ERROR_VERIFY},
+            {GNSS_SETUP_NO_ANSWER, SML_RESULT_NACK, SML_ERROR_VERIFY},
+            {GNSS_SETUP_REFUSED, SML_RESULT_NACK, SML_ERROR_VERIFY},
+        };
+
+        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_CONFIG + 1U, SML_RESULT_NACK,
+                             SML_ERROR_ARGUMENT));
+        gnss_refuse = GNSS_SETUP_NO_RECEIVER;
+        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_SETUP, SML_RESULT_NACK, SML_ERROR_STATE));
+        gnss_refuse = GNSS_SETUP_UNSUPPORTED;
+        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_SETUP, SML_RESULT_NACK,
+                             SML_ERROR_UNSUPPORTED));
+        gnss_refuse = GNSS_SETUP_OK;
+        for (unsigned i = 0; i < sizeof endings / sizeof endings[0]; i++)
+        {
+            int reports = gnss_reports;
+
+            CHECK(command_result(SML_USER_GNSS, (uint16_t)(81 + i), SML_GNSS_SAVE,
+                                 SML_RESULT_ACCEPTED, SML_ERROR_NONE) &&
+                  gnss_operation == GNSS_SETUP_SAVE);
+            // One at a time.
+            CHECK(
+                command_result(SML_USER_GNSS, 90, SML_GNSS_SETUP, SML_RESULT_NACK, SML_ERROR_BUSY));
+            service();
+            CHECK(sent_count == 0 && gnss_reports == reports); // still running
+            gnss_outcome = endings[i].outcome;
+            gnss_ended = true;
+            service();
+            CHECK(gnss_reports == reports + 1 && !gnss_answered_before_report);
+            CHECK(response(&r) && r.token == 81 + i && r.command == SML_USER_GNSS &&
+                  r.status == endings[i].status && r.detail == endings[i].detail);
+        }
+        // Free again once answered.
+        CHECK(command_result(SML_USER_GNSS, 95, SML_GNSS_CONFIG, SML_RESULT_ACCEPTED,
+                             SML_ERROR_NONE) &&
+              gnss_operation == GNSS_SETUP_CONFIG);
+        gnss_outcome = GNSS_SETUP_OK;
+        gnss_ended = true;
+        service();
+        CHECK(response(&r) && r.token == 95 && r.status == SML_RESULT_ACK);
+    }
+
     CHECK(command_result(SML_USER_REQUEST_MESSAGE, 73, SML_CLASS_STAT << 8 | SML_STAT_SETTINGS,
                          SML_RESULT_ACK, SML_ERROR_NONE) &&
           sent[0].message_id == SML_STAT_SETTINGS);

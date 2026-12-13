@@ -106,6 +106,29 @@ typedef struct
     uint8_t message_id; // id of the message being acknowledged
 } UbxAck;
 
+// MON-RF: the receiver's RF front end, one block per band. Blocks beyond
+// UBX_MON_RF_MAX_BLOCKS are counted in block_count but not kept.
+#define UBX_MON_RF_MAX_BLOCKS 2U // L1, and L5 on a dual-band receiver
+
+typedef struct
+{
+    uint32_t post_status;
+    uint16_t noise_per_ms;
+    uint16_t agc_count; // 0..UBX_RF_AGC_FULL_SCALE
+    uint8_t block_id;   // 0 L1, 1 L2 or L5
+    uint8_t jamming;    // UBX_RF_JAMMING_*
+    uint8_t antenna_status;
+    uint8_t antenna_power;
+    uint8_t cw_suppression;
+} UbxMonRfBlock;
+
+typedef struct
+{
+    UbxMonRfBlock blocks[UBX_MON_RF_MAX_BLOCKS];
+    uint8_t block_count; // as sent; blocks[] holds the first UBX_MON_RF_MAX_BLOCKS
+    uint8_t version;
+} UbxMonRf;
+
 // MON-VER strings, always NUL-terminated. Selected extensions are copied out;
 // raw extensions are only available during the message callback.
 typedef struct
@@ -128,6 +151,8 @@ bool ubx_decode_tim_tp(const uint8_t *payload, uint16_t length, UbxTimTp *destin
 bool ubx_decode_tim_tm2(const uint8_t *payload, uint16_t length, UbxTimTm2 *destination);
 bool ubx_decode_ack(const uint8_t *payload, uint16_t length, UbxAck *destination);
 bool ubx_decode_mon_ver(const uint8_t *payload, uint16_t length, UbxMonVer *destination);
+// The length must be the header plus block_count blocks exactly.
+bool ubx_decode_mon_rf(const uint8_t *payload, uint16_t length, UbxMonRf *destination);
 
 /* ---- CFG-VALGET response reader ----------------------------------------
  * Usage:

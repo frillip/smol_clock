@@ -471,7 +471,8 @@ static void run_until(uint32_t until)
 // messages enabled.
 static void boot_receiver_at(bool with_time_pulse, int64_t start_unix_seconds)
 {
-    SimReceiverConfig configured = {true, GNSS_OPERATING_BAUD, true, true, true, false, 120};
+    SimReceiverConfig configured = {
+        true, GNSS_OPERATING_BAUD, true, true, true, false, 120, false, false, 0, NULL};
     host_uart2_reset();
     now = 1;
     sim_init(&configured, start_unix_seconds);
@@ -710,7 +711,8 @@ static void test_service(void)
 
     // Absent receiver: detection gives up, nothing claims to be present.
     {
-        SimReceiverConfig absent = {false, GNSS_OPERATING_BAUD, true, true, true, false, 120};
+        SimReceiverConfig absent = {
+            false, GNSS_OPERATING_BAUD, true, true, true, false, 120, false, false, 0, NULL};
         host_uart2_reset();
         now = 1;
         sim_init(&absent, 1791900000);
@@ -718,6 +720,311 @@ static void test_service(void)
         run_until(now + 3000);
         CHECK(gnss_state()->detection.state == GNSS_DETECTION_FAILED);
         CHECK(!gnss_is_present(now));
+    }
+}
+
+
+// ---- Setup: the receiver's configuration on command ------------------------
+
+// MON-RF decoding: the length must match the block count; blocks beyond
+// the two kept are counted.
+static void test_mon_rf_decode(void)
+{
+    uint8_t p[4 + 3 * 24];
+    UbxMonRf rf;
+
+    printf("MON-RF decode\n");
+    memset(p, 0, sizeof p);
+    p[1] = 2;
+    p[4] = 0;
+    p[5] = 0x02 | 0x40; // warning, and bits above the jamming field
+    p[6] = UBX_RF_ANT_OPEN;
+    p[7] = UBX_RF_POWER_OFF;
+    // The interface description's offsets count the 4-byte header: noise at
+    // 16 + n * 24 is the block's 12th byte.
+    p[16] = 0x34;
+    p[17] = 0x12; // noise 0x1234
+    p[18] = 0xFF;
+    p[19] = 0x1F; // AGC 8191
+    p[20] = 200;
+    p[28] = 1; // the second block: L5
+    CHECK(ubx_decode_mon_rf(p, 4 + 2 * 24, &rf) && rf.block_count == 2);
+    CHECK(rf.blocks[0].jamming == UBX_RF_JAMMING_WARNING &&
+          rf.blocks[0].antenna_status == UBX_RF_ANT_OPEN &&
+          rf.blocks[0].antenna_power == UBX_RF_POWER_OFF && rf.blocks[0].noise_per_ms == 0x1234 &&
+          rf.blocks[0].agc_count == UBX_RF_AGC_FULL_SCALE && rf.blocks[0].cw_suppression == 200);
+    CHECK(rf.blocks[1].block_id == 1);
+    CHECK(!ubx_decode_mon_rf(p, 4 + 24, &rf)); // says 2, holds 1
+    CHECK(!ubx_decode_mon_rf(p, 4 + 2 * 24 + 1, &rf));
+    p[1] = 3;
+    CHECK(ubx_decode_mon_rf(p, 4 + 3 * 24, &rf) && rf.block_count == 3 &&
+          rf.blocks[1].block_id == 1);
+    CHECK(!ubx_decode_mon_rf(p, 3, &rf));
+}
+
+
+// Bytes that cannot start a UBX frame are counted: NMEA, or noise.
+static void test_non_ubx_count(void)
+{
+    static const char nmea[] = "$GNRMC,120000.00,A*6A\r\n";
+    UbxParser parser;
+    uint8_t f[64];
+    uint16_t n = frame(f, UBX_CLASS_NAV, UBX_ID_NAV_EOE, UBX_NAV_EOE_LENGTH);
+
+    printf("non-UBX bytes\n");
+    ubx_parser_init(&parser, count_handler, NULL);
+    feed(&parser, (const uint8_t *)nmea, sizeof nmea - 1U, 0);
+    feed(&parser, f, n, 0);
+    CHECK(parser.stats.non_ubx_bytes == sizeof nmea - 1U && parser.stats.valid_frames == 1);
+    // A B5 not followed by 62: both bytes counted.
+    f[1] = 0x00;
+    feed(&parser, f, 2, 1);
+    CHECK(parser.stats.non_ubx_bytes == sizeof nmea - 1U + 2U);
+}
+
+
+// A field V2's receiver: configured in u-center for the stock firmware, so
+// UBX at 115200 with NAV-STATUS, TIMEUTC, CLOCK, POSLLH and TIM-TM2, but
+// no NAV-TIMELS, NAV-EOE or TIM-TP, NMEA still on, the jamming monitor off.
+static void boot_field_receiver(SimReceiverConfig config)
+{
+    host_uart2_reset();
+    now = 1;
+    sim_init(&config, 1791900000);
+    sim_set_message_rate(UBX_CFG_MSGOUT_NAV_POSLLH_UART1, 1);
+    sim_set_message_rate(UBX_CFG_MSGOUT_NAV_STATUS_UART1, 1);
+    sim_set_message_rate(UBX_CFG_MSGOUT_NAV_TIMEUTC_UART1, 1);
+    sim_set_message_rate(UBX_CFG_MSGOUT_NAV_CLOCK_UART1, 1);
+    sim_set_message_rate(UBX_CFG_MSGOUT_TIM_TM2_UART1, 1);
+    gnss_init(40000000UL, now);
+}
+
+
+static SimReceiverConfig field_receiver(void)
+{
+    SimReceiverConfig config = {
+        true, GNSS_OPERATING_BAUD, true, true, true, false, 120, true, false, 0, NULL};
+    return config;
+}
+
+
+// Runs until the operation started is done (or 5 s): its result.
+static GnssSetupResult run_setup(GnssSetupOperation operation, bool print)
+{
+    GnssSetupResult result = gnss_setup_command(operation, now);
+    uint32_t until = now + 5000U;
+
+    if (result != GNSS_SETUP_OK)
+    {
+        return result;
+    }
+    while (now < until)
+    {
+        run_until(now + 10U);
+        if (gnss_setup_done(&result))
+        {
+            if (print)
+            {
+                gnss_setup_report();
+            }
+            return result;
+        }
+    }
+    return GNSS_SETUP_BUSY; // never ended
+}
+
+
+static uint8_t item_named(const char *name)
+{
+    for (uint8_t i = 0; i < GNSS_SETUP_ITEMS; i++)
+        if (strcmp(gnss_setup_item(i)->name, name) == 0)
+            return i;
+    return GNSS_SETUP_ITEMS;
+}
+
+
+static bool layer_is(uint8_t layer, uint32_t key, uint32_t value)
+{
+    bool found;
+    uint32_t held = sim_layer_value(layer, key, &found);
+    return found && held == value;
+}
+
+
+static bool stored_in(uint8_t layer, uint32_t key)
+{
+    bool found;
+    (void)sim_layer_value(layer, key, &found);
+    return found;
+}
+
+
+static void test_setup(void)
+{
+    const GnssState *g = gnss_state();
+    uint32_t frames;
+
+    printf("setup\n");
+    // The items: every one has an M9 key, none an F10 key yet.
+    for (uint8_t i = 0; i < GNSS_SETUP_ITEMS; i++)
+    {
+        CHECK(gnss_setup_item(i)->keys[GNSS_FAMILY_M9] != 0UL);
+        CHECK(gnss_setup_item(i)->keys[GNSS_FAMILY_F10] == 0UL);
+    }
+    CHECK(gnss_setup_family("NEO-M9N") == GNSS_FAMILY_M9);
+    CHECK(gnss_setup_family("NEO-F10T") == GNSS_FAMILY_F10);
+    CHECK(gnss_setup_family("NEO-F10N") == GNSS_FAMILY_F10);
+    CHECK(gnss_setup_family("MAX-M10S") == GNSS_FAMILY_UNKNOWN);
+
+    // Before: the watch names what is missing, once it can tell, and sees NMEA.
+    boot_field_receiver(field_receiver());
+    run_until(now + 2500);
+    CHECK(g->detection.state == GNSS_DETECTION_CONFIRMED);
+    CHECK(!gnss_watch_missing(&g->watch, item_named("NAV-EOE"), now)); // too soon to tell
+    run_until(now + 35000);
+    CHECK(gnss_watch_missing(&g->watch, item_named("NAV-EOE"), now));
+    CHECK(gnss_watch_missing(&g->watch, item_named("NAV-TIMELS"), now));
+    CHECK(gnss_watch_missing(&g->watch, item_named("TIM-TP"), now));
+    CHECK(!gnss_watch_missing(&g->watch, item_named("NAV-STATUS"), now));
+    CHECK(!gnss_watch_missing(&g->watch, item_named("TIM-TM2"), now));
+    CHECK(!gnss_watch_missing(&g->watch, item_named("MON-RF"), now)); // optional
+    CHECK(g->watch.non_ubx_last_window > GNSS_WATCH_NON_UBX_LIMIT);
+    CHECK(!g->has_rf);
+    gnss_print(now, true);
+
+    // setup: read, the differing items set in RAM, read back. Nothing stored.
+    frames = sim_cfg_frames();
+    CHECK(run_setup(GNSS_SETUP_SETUP, true) == GNSS_SETUP_OK);
+    CHECK(sim_cfg_frames() == frames + 3U); // VALGET, VALSET, VALGET
+    CHECK(sim_last_layers() == UBX_CFG_LAYER_RAM);
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_MSGOUT_NAV_EOE_UART1, 1));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_MSGOUT_NAV_TIMELS_UART1, 10));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_MSGOUT_TIM_TP_UART1, 1));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_MSGOUT_MON_RF_UART1, 10));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_UART1OUTPROT_NMEA, 0));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_ITFM_ENABLE, 1));
+    CHECK(!stored_in(UBX_CFG_GET_LAYER_BBR, UBX_CFG_MSGOUT_NAV_EOE_UART1));
+    CHECK(!stored_in(UBX_CFG_GET_LAYER_FLASH, UBX_CFG_MSGOUT_NAV_EOE_UART1));
+    CHECK(g->setup.items[item_named("NAV-STATUS")].written == false);
+    CHECK(g->setup.items[item_named("NAV-EOE")].written &&
+          g->setup.items[item_named("NAV-EOE")].before == 0);
+
+    // After: everything arrives, MON-RF with the jamming monitor's state,
+    // and the NMEA stops.
+    run_until(now + 35000);
+    for (uint8_t i = 0; i < GNSS_SETUP_ITEMS; i++)
+        CHECK(!gnss_watch_missing(&g->watch, i, now));
+    CHECK(g->watch.non_ubx_last_window == 0);
+    CHECK(g->has_rf && g->rf.block_count == 1 && g->rf.blocks[0].jamming == UBX_RF_JAMMING_OK &&
+          g->rf.blocks[0].antenna_status == UBX_RF_ANT_DONTKNOW);
+    CHECK(gnss_fresh_epoch(now) != NULL && gnss_fresh_epoch(now)->ended);
+    gnss_print(now, true);
+
+    // Again: nothing differs, so only the read.
+    frames = sim_cfg_frames();
+    CHECK(run_setup(GNSS_SETUP_SETUP, true) == GNSS_SETUP_OK);
+    CHECK(sim_cfg_frames() == frames + 1U);
+
+    // save: everything in RAM, BBR and flash, each read back.
+    frames = sim_cfg_frames();
+    CHECK(run_setup(GNSS_SETUP_SAVE, true) == GNSS_SETUP_OK);
+    CHECK(sim_cfg_frames() == frames + 4U); // VALSET, then a VALGET per layer
+    CHECK(sim_last_layers() == (UBX_CFG_LAYER_RAM | UBX_CFG_LAYER_BBR | UBX_CFG_LAYER_FLASH));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_BBR, UBX_CFG_MSGOUT_NAV_EOE_UART1, 1));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_FLASH, UBX_CFG_MSGOUT_NAV_EOE_UART1, 1));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_FLASH, UBX_CFG_UART1OUTPROT_NMEA, 0));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_FLASH, UBX_CFG_MSGOUT_NAV_STATUS_UART1, 1));
+    CHECK(layer_is(UBX_CFG_GET_LAYER_FLASH, UBX_CFG_ITFM_ENABLE, 1));
+    // Only the setup's items: nothing report-only is stored.
+    CHECK(!stored_in(UBX_CFG_GET_LAYER_FLASH, UBX_CFG_TP_ANT_CABLEDELAY));
+    CHECK(!stored_in(UBX_CFG_GET_LAYER_BBR, UBX_CFG_UART1_BAUDRATE));
+
+    // config: one read, nothing set.
+    frames = sim_cfg_frames();
+    CHECK(run_setup(GNSS_SETUP_CONFIG, true) == GNSS_SETUP_OK);
+    CHECK(sim_cfg_frames() == frames + 1U);
+    CHECK(g->setup.items[item_named("Antenna cable delay ns")].before == 50);
+    CHECK(g->setup.items[item_named("UART1 baud")].before == GNSS_OPERATING_BAUD);
+
+    // One at a time.
+    CHECK(gnss_setup_command(GNSS_SETUP_SETUP, now) == GNSS_SETUP_OK);
+    CHECK(gnss_setup_command(GNSS_SETUP_CONFIG, now) == GNSS_SETUP_BUSY);
+    CHECK(run_setup(GNSS_SETUP_CONFIG, false) == GNSS_SETUP_BUSY);
+    {
+        GnssSetupResult result;
+        run_until(now + 1000);
+        CHECK(gnss_setup_done(&result) && result == GNSS_SETUP_OK);
+        CHECK(!gnss_setup_done(&result)); // collected once
+    }
+
+    // No flash layer: save is set in RAM and BBR, and said to be.
+    {
+        SimReceiverConfig config = field_receiver();
+        config.has_flash = false;
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        frames = sim_cfg_frames();
+        CHECK(run_setup(GNSS_SETUP_SAVE, true) == GNSS_SETUP_FLASH_REFUSED);
+        CHECK(sim_cfg_frames() == frames + 4U); // VALSET refused, again without flash, RAM, BBR
+        CHECK(sim_last_layers() == (UBX_CFG_LAYER_RAM | UBX_CFG_LAYER_BBR));
+        CHECK(layer_is(UBX_CFG_GET_LAYER_BBR, UBX_CFG_MSGOUT_NAV_EOE_UART1, 1));
+        CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_MSGOUT_NAV_EOE_UART1, 1));
+    }
+
+    // A receiver that never answers: the step times out.
+    {
+        SimReceiverConfig config = field_receiver();
+        uint32_t started;
+        config.ignores_cfg = true;
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        started = now;
+        CHECK(run_setup(GNSS_SETUP_SETUP, true) == GNSS_SETUP_NO_ANSWER);
+        CHECK(now - started >= GNSS_SETUP_STEP_TIMEOUT_MS && now - started < 1100U);
+    }
+
+    // A key ACKed but not applied: read back, not as set.
+    {
+        SimReceiverConfig config = field_receiver();
+        config.unapplied_key = UBX_CFG_MSGOUT_NAV_EOE_UART1;
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        CHECK(run_setup(GNSS_SETUP_SETUP, true) == GNSS_SETUP_NOT_AS_SET);
+    }
+
+    // A key the receiver does not know: the whole read is NAKed.
+    {
+        SimReceiverConfig config = field_receiver();
+        config.supports_tim_tm2 = false;
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        frames = sim_cfg_frames();
+        CHECK(run_setup(GNSS_SETUP_SETUP, true) == GNSS_SETUP_REFUSED);
+        CHECK(sim_cfg_frames() == frames + 1U); // nothing written
+    }
+
+    // Receivers whose keys are not known: refused before anything is sent.
+    {
+        SimReceiverConfig config = field_receiver();
+        config.module = "NEO-F10T";
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        CHECK(strcmp(g->detection.identity.module_name, "NEO-F10T") == 0);
+        CHECK(gnss_setup_command(GNSS_SETUP_SETUP, now) == GNSS_SETUP_UNSUPPORTED);
+        config.module = "MAX-M10S";
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        CHECK(gnss_setup_command(GNSS_SETUP_CONFIG, now) == GNSS_SETUP_UNSUPPORTED);
+        CHECK(sim_cfg_frames() == 0);
+    }
+
+    // No receiver: refused.
+    {
+        SimReceiverConfig config = field_receiver();
+        config.present = false;
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        CHECK(gnss_setup_command(GNSS_SETUP_SETUP, now) == GNSS_SETUP_NO_RECEIVER);
     }
 }
 
@@ -731,6 +1038,9 @@ int main(void)
     test_service();
     test_leap_second(+1);
     test_leap_second(-1);
+    test_mon_rf_decode();
+    test_non_ubx_count();
+    test_setup();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

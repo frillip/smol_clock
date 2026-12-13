@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.10 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 10) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.11 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 11) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -734,6 +734,7 @@ Commands run by the PIC:
 | 0x0030 | `RESYNC` | — | ✓ (2.4) Every source judged again and the choice made again, at the next epoch: each source's record starts afresh, holdover is dropped, and the clock free runs on its learnt frequency, counting the time of day on, until a source qualifies again (3 epochs). The best by bound is then taken up as at start-up, slewed onto if the loop was tracking and its edge is close, else stepped. TIME-PIC `last_sync_cause` RESYNC. ACK at once |
 | 0x0031 | `RESET` | — | ✓ ACK, flush, then software reset |
 | 0x0032 | `ENTER_BOOTLOADER` | — | ✓ ACK, then a reset into the SPL, which starts `HELD` ([Entering the SPL](#entering-the-spl)). NACK BUSY while a settings save is pending, NACK STATE without the IPL's mailbox or a usable SPL (intact and not rejected) |
+| 0x0040 | `GNSS` | `SML_GNSS_*` | ✓ (2.11) The receiver's configuration (below). ACCEPTED, then the report as STAT-DEBUG text, then ACK, or NACK `VERIFY` (the receiver refused, did not answer, or read back otherwise) or `STORAGE` (save: the flash layer refused, RAM and BBR set). Within about 4 s of the ACCEPTED. At once: NACK `BUSY` while one is under way, `STATE` with no receiver identified, `UNSUPPORTED` for a receiver whose keys are not known, `ARGUMENT` for another operation |
 
 `SHOW` topics:
 
@@ -747,6 +748,14 @@ Commands run by the PIC:
 | 5 | `SML_SHOW_OSC` | The oscillator: the stored baseline, the frequency the loop has measured, and what is in flash |
 | 6 | `SML_SHOW_GNSS` | The receiver |
 | 7 | `SML_SHOW_SENSORS` | The light sensor and the BME280 (2.8) |
+
+`GNSS` operations, on the items the clock needs (the UBX messages it uses on the receiver's UART1, at 1 per epoch, NAV-TIMELS and MON-RF at 10; NMEA output off; the jamming monitor on):
+
+| Argument | Name | The V2+ PIC |
+| --- | --- | --- |
+| 0 | `SML_GNSS_SETUP` | Reads the items from the receiver's RAM layer, sets those that differ in the RAM layer only (a power cycle undoes it), and reads them back |
+| 1 | `SML_GNSS_SAVE` | Sets every item in the RAM, BBR and flash layers (those items only, not everything in RAM) and reads each layer back |
+| 2 | `SML_GNSS_CONFIG` | Reads the items and a few more (time pulse, rate, model) from the RAM layer and prints them. Changes nothing |
 
 Running settings, written by CMD-SETTINGS or from the menu, take effect at once and are kept over a reset only once saved (`SAVE`, or CMD-SETTINGS with `SML_WRITE_PERSIST`). STAT-SETTINGS shows `DIRTY` until then. The debug mask (`SET_DEBUG`) is saved with them, though it is not in the settings body and does not change the revision.
 

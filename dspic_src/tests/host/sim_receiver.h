@@ -1,6 +1,7 @@
 // Simulated u-blox receiver for host tests: answers MON-VER, CFG-VALSET and
-// CFG-VALGET, models baud mismatch on the UART, and emits navigation epochs
-// and PPS edges once configured to.
+// CFG-VALGET (RAM, BBR and flash layers apart, as a NEO-M9N keeps them),
+// models baud mismatch on the UART, and emits navigation epochs, PPS edges,
+// MON-RF and NMEA once configured to.
 #ifndef SIM_RECEIVER_H
 #define SIM_RECEIVER_H
 #include <stdint.h>
@@ -16,6 +17,11 @@ typedef struct
     bool locked;               // PPS and valid time
     bool lose_baud_ack;        // switch baud before sending the ACK
     uint32_t message_delay_ms; // epoch messages after the PPS edge
+    // Beyond these, zero unless set:
+    bool emits_nmea;        // an NMEA sentence each epoch while NMEA output is on
+    bool ignores_cfg;       // never answers CFG-VALSET or CFG-VALGET
+    uint32_t unapplied_key; // a key VALSET ACKs but never changes
+    const char *module;     // MON-VER's module name; NULL: NEO-M9N
 } SimReceiverConfig;
 
 void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds);
@@ -32,6 +38,10 @@ bool sim_leap_of_last_pps(void);
 void sim_schedule_leap(int64_t event_utc, int8_t change);
 uint32_t sim_baud(void);
 uint32_t sim_config_value(uint32_t key, bool *found);
+// A layer's value (UBX_CFG_GET_LAYER_*): found false if not stored there.
+uint32_t sim_layer_value(uint8_t layer, uint32_t key, bool *found);
+// CFG frames the receiver has been sent, VALSET and VALGET.
+uint32_t sim_cfg_frames(void);
 uint8_t sim_last_layers(void);
 uint32_t sim_flash_writes(void);
 // Test controls.
