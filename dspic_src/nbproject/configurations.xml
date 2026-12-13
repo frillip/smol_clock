@@ -51,6 +51,7 @@
         <itemPath>platform/boot.h</itemPath>
         <itemPath>platform/fault.h</itemPath>
         <itemPath>platform/format.h</itemPath>
+        <itemPath>platform/critical.h</itemPath>
         <itemPath>../common/boot_layout.h</itemPath>
         <itemPath>../common/boot_crc.h</itemPath>
         <itemPath>../common/enums.h</itemPath>

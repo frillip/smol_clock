@@ -2,6 +2,8 @@
 
 #include <xc.h>
 
+#include "../platform/critical.h"
+
 bool timing_init(PpsCaptureSync *sync)
 {
     bool aligned = pps_capture_init(sync);
@@ -23,11 +25,11 @@ bool timing_snapshot(TimingSnapshot *snapshot)
     }
 
     // Held off together so the samples describe the same epoch.
-    __builtin_disi(0x3FFF);
+    CRITICAL_ENTER();
     epoch_timer_sample(&snapshot->timer);
     pps_capture_sample(&snapshot->capture);
     pps_monitor_sample(&snapshot->monitor);
     epoch_output_sample(&snapshot->output);
-    __builtin_disi(0);
+    CRITICAL_EXIT();
     return true;
 }

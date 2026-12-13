@@ -179,7 +179,8 @@ void fault_trap(uint16_t trap, uint16_t pc_low, uint16_t pc_high)
     record.pc = (uint32_t)(pc_high & 0x007FU) << 16 | (pc_low & 0xFFFEU);
     record.running = 1;
 #ifdef __XC16__
-    __asm__ volatile("reset");
+    // The record's stores go before the reset at any optimisation level.
+    __asm__ volatile("reset" ::: "memory");
     while (1)
         ;
 #else

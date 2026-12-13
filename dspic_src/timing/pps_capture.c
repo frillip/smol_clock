@@ -2,6 +2,7 @@
 
 #include <xc.h>
 
+#include "../platform/critical.h"
 #include "../platform/system.h"
 #include "timing_config.h"
 
@@ -207,7 +208,7 @@ bool pps_capture_init(PpsCaptureSync *sync)
     }
 
     // Switch to the real signals with nothing able to capture half-way.
-    __builtin_disi(0x3FFF);
+    CRITICAL_ENTER();
     route_inputs(input_pin(PPS_INPUT_GNSS), DISPLAY_LATCH_OC_RPIN);
     flush_captures();
     ic12_correction = (uint32_t)sync->correction;
@@ -217,7 +218,7 @@ bool pps_capture_init(PpsCaptureSync *sync)
     ic12_previous_valid = false;
     ic12_stamp_valid = false;
     ic34_stamp_valid = false;
-    __builtin_disi(0);
+    CRITICAL_EXIT();
 
     return sync->valid;
 }
@@ -256,7 +257,7 @@ void pps_capture_route(PpsInput input)
     // If the new pin is high (its pulse lasts 100 ms), switching to it is a
     // rising edge to the capture: let it through the input synchroniser,
     // then flush it.
-    __builtin_disi(0x3FFF);
+    CRITICAL_ENTER();
     route_inputs(input_pin(input), DISPLAY_LATCH_OC_RPIN);
     __builtin_nop();
     __builtin_nop();
@@ -267,7 +268,7 @@ void pps_capture_route(PpsInput input)
     ic12_previous_valid = false;
     ic12_period_valid = false;
     ic12_stamp_valid = false;
-    __builtin_disi(0);
+    CRITICAL_EXIT();
 }
 
 

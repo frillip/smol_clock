@@ -146,7 +146,8 @@ uint16_t system_reset_cause(void)
 void system_reset(void)
 {
     fault_reset_planned();
-    __asm__ volatile("reset");
+    // The fault record's stores go before the reset at any optimisation level.
+    __asm__ volatile("reset" ::: "memory");
     while (1)
         ;
 }

@@ -3,6 +3,7 @@
 #include <xc.h>
 
 #include "../platform/board.h"
+#include "../platform/critical.h"
 #include "epoch_output.h"
 
 #define SLOT_MIDPOINT_TICKS (EPOCH_SLOT_TICKS / 2UL)
@@ -73,10 +74,10 @@ void epoch_timer_init(void)
 
 void epoch_timer_set_period(uint32_t period_ticks)
 {
-    __builtin_disi(0x3FFF);
+    CRITICAL_ENTER();
     requested_period = period_ticks;
     requested_period_pending = true;
-    __builtin_disi(0);
+    CRITICAL_EXIT();
 }
 
 
@@ -119,10 +120,10 @@ uint16_t epoch_timer_slot(void)
 
 void epoch_timer_position(uint32_t *sequence, uint16_t *slot)
 {
-    __builtin_disi(0x3FFF);
+    CRITICAL_ENTER();
     *sequence = epoch_sequence;
     *slot = current_slot;
-    __builtin_disi(0);
+    CRITICAL_EXIT();
 }
 
 
