@@ -16,8 +16,8 @@ A release is built from its tag, not promoted from a test: a change tested on th
 
 ## GitHub, once
 
-- **Tag ruleset** (Settings > Rules > Rulesets > New tag ruleset): target `v*`, restrict creations, updates and deletions, bypass list: you alone.
-- **Environment** `production` (Settings > Environments): required reviewer, you; deployment tags `v*` only.
+- **Tag ruleset** (Settings > Rules > Rulesets > New tag ruleset): target `v*`, restrict creations, updates and deletions, bypass list: the Repository admin role, "Always allow" (on a personal repository there is no adding yourself by name: the admin is you).
+- **Environment** `production` (Settings > Environments): required reviewer, you, with "Prevent self-review" left off (on, nobody could approve your own releases); deployment branches and tags: selected, a tag rule `v*`.
 - **Actions > General:** fork pull request workflows require approval for all outside collaborators. The release workflow starts on tag pushes only, so forks never reach caesium, but this keeps it so if a workflow is ever added carelessly.
 - **The runner:** Settings > Actions > Runners > New self-hosted runner gives the registration token (below).
 
@@ -43,6 +43,7 @@ Ubuntu Server 26.04 LTS (2026-12-12). The PIC is built with XC16 alone (`tools/b
    sudo -u smolbuild ./config.sh --url https://github.com/frillip/smol_clock --token TOKEN --name caesium --labels caesium --unattended
    sudo ./svc.sh install smolbuild && sudo ./svc.sh start
    ```
+   Run these from an admin account: only the service's install needs root (it writes a systemd unit), and the service runs as `smolbuild`, which has no sudo, as anything a workflow runs, runs as it.
    (`setup_caesium.sh` downloads the runner; by hand: GitHub's Settings > Actions > Runners > New self-hosted runner shows the download and the token.)
 
 ## What runs where

@@ -44,9 +44,12 @@ In order, stopping at the first failure:
     builds and releases everything, whatever its version.
  3. Every host test (run_tests.py).
  4. The builds of what is new: the ESP with arduino-cli, the SPL and the
-    application with MPLAB X's own Makefiles, headless, as the IDE builds
-    them (production); a PIC project also when its build is missing, the IPL
-    only when none is released (dspic_ipl/release/).
+    application with XC16 (or MPLAB X's own Makefiles, "pic_build"); the
+    application also when its build is missing, the IPL only when none is
+    released (dspic_ipl/release/). An SPL as offered is never built: its
+    served file is downloaded (and checked against the manifest's SHA-256)
+    for the first-installation hex, which then carries the SPL the clocks
+    run, not a rebuild of it.
  5. make_dist.py: the release files and the manifest, as before.
  6. The upload, by upload_dist.py (also run on its own): WinSCP on
     Windows, OpenSSH's sftp elsewhere, SFTP only (a chrooted SFTP-only
@@ -100,6 +103,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -362,6 +366,15 @@ def changed_components(entry, keys):
     return changed
 
 
+def served(component):
+    """A live component's file, as served: checked against its manifest
+    entry's SHA-256."""
+    data = fetch(component["url"])
+    if data is None or hashlib.sha256(data).hexdigest() != component["sha256"]:
+        raise ReleaseError("%s: not served as the manifest says: cannot keep it" % component["url"])
+    return data
+
+
 def keep_live(manifest_path, config, devices, live, keys, dist, folder):
     """The live files of unchanged components put back, so their clocks are
     not offered a rebuild of the same version (another SHA-256, another
@@ -377,9 +390,7 @@ def keep_live(manifest_path, config, devices, live, keys, dist, folder):
     for key in keys:
         entry[key] = live[key]
         name = live[key]["url"].rsplit("/", 1)[-1]
-        data = fetch(live[key]["url"])
-        if data is None or hashlib.sha256(data).hexdigest() != live[key]["sha256"]:
-            raise ReleaseError("%s: not served as the manifest says: cannot keep it" % live[key]["url"])
+        data = served(live[key])
         path = os.path.join(dist, folder, name)
         with open(path, "wb") as handle:
             handle.write(data)
@@ -596,6 +607,21 @@ def main(argv=None):
             elif run_tests.main([]) != 0:
                 raise ReleaseError("host tests failed")
 
+        # The SPL kept: the merged hex is made from the file the clocks are
+        # offered, not from a rebuild (another build of the same source can
+        # differ: XC16 orders some instructions differently from one
+        # machine to the next), and the SPL is not built.
+        scratch = tempfile.TemporaryDirectory()  # removed when main() returns
+        spl_served = not changed["pic_spl"] and bool((entry or {}).get("pic_spl"))
+        if spl_served:
+            name = entry["pic_spl"]["url"].rsplit("/", 1)[-1]
+            if dry:
+                say("SPL %s: the merged hex from %s, as served" % (entry["pic_spl"]["version"], name))
+            else:
+                dist_args.spl_file = os.path.join(scratch.name, name)
+                with open(dist_args.spl_file, "wb") as handle:
+                    handle.write(served(entry["pic_spl"]))
+
         if not args.skip_build:
             step("4. Builds")
             if "esp" in keys and changed["esp"]:
@@ -607,6 +633,8 @@ def main(argv=None):
             if make_dist.released_ipl() is None:
                 projects.append("dspic_ipl")
             for key, built in (("pic_spl", make_dist.SPL_HEX), ("pic", make_dist.APP_HEX)):
+                if key == "pic_spl" and spl_served:
+                    continue
                 if changed[key] or not os.path.isfile(built):
                     projects.append(COMPONENTS[key][2])
             build_pic(settings, dry, [p for p in PIC_PROJECTS if p in projects])

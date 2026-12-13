@@ -126,6 +126,9 @@ sudo -u "$BUILD_USER" -H bash -c "
     [ -f ~/.ssh/smolupload_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C 'smolbuild@caesium' -f ~/.ssh/smolupload_ed25519
 "
 SETTINGS="$HOME_DIR/release.local.json"
+if [ -f "$SETTINGS" ]; then
+    echo "$SETTINGS kept (delete it to have it written again)"
+else
 cat > "$SETTINGS" <<JSON
 {
   "upload": "$UPLOAD_TARGET",
@@ -141,6 +144,8 @@ cat > "$SETTINGS" <<JSON
 }
 JSON
 chown "$BUILD_USER:" "$SETTINGS"
+chmod 600 "$SETTINGS"
+fi
 
 say "4. The GitHub Actions runner"
 RUNNER="$HOME_DIR/actions-runner"

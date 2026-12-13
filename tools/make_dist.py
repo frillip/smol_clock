@@ -10,8 +10,12 @@ configuration in dist/manifest.json:
   manifest.json                   the update manifest (make_manifest.py)
 
   make_dist.py [--config NAME] [--base-url URL] [--dist DIR] [--manifest FILE]
-               [--device MAC ...] [--ipl HEX] [--spl HEX] [--app HEX]
-               [--esp BIN] [--no-esp] [--check]
+               [--device MAC ...] [--ipl HEX] [--spl HEX | --spl-file SMOLSPL]
+               [--app HEX] [--esp BIN] [--no-esp] [--check]
+
+--spl-file: a released SPL file used as it is, in place of a build of it:
+its file in dist/ and in the first-installation hex is the one the clocks
+are offered (release.py gives it whenever the SPL is kept).
 
 --config is the ESP's "update config": the manifest's configuration for it,
 and the folder its files go in, <base URL><config>/. Without it (or with
@@ -214,7 +218,8 @@ def build(args):
     released = args.ipl is None and released_ipl() is not None
     if args.ipl is None:
         args.ipl = released_ipl() or IPL_HEX
-    for path, what in ((args.ipl, "IPL"), (args.spl, "SPL"), (args.app, "application")):
+    spl_source = args.spl_file or args.spl
+    for path, what in ((args.ipl, "IPL"), (spl_source, "SPL"), (args.app, "application")):
         if not os.path.isfile(path):
             raise DistError("%s: no %s build there" % (path, what))
     if not args.no_esp and not os.path.isfile(args.esp):
@@ -235,9 +240,15 @@ def build(args):
         made.append((ipl_path, summary))
 
     # The SPL's and the application's files.
-    check_fresh(args.spl, mi.SPL_VERSION_HEADER, "SPL")
     check_fresh(args.app, mi.VERSION_HEADER, "application")
-    spl_data = mi.build_spl(args.spl, mi.spl_version(), 0, mi.default_build_time(args.spl), warn)
+    if args.spl_file:
+        # A released SPL, as it is: the merged hex then carries the SPL the
+        # clocks run, not a rebuild of it.
+        with open(args.spl_file, "rb") as handle:
+            spl_data = handle.read()
+    else:
+        check_fresh(args.spl, mi.SPL_VERSION_HEADER, "SPL")
+        spl_data = mi.build_spl(args.spl, mi.spl_version(), 0, mi.default_build_time(args.spl), warn)
     app_data = mi.build_app(args.app, mi.default_build_time(args.app), warn)
     spl_file, app_file = mi.parse_file(spl_data), mi.parse_file(app_data)
     spl = mi.version_text(spl_file["version"])
@@ -246,12 +257,13 @@ def build(args):
     app_path = os.path.join(out, "app-%s.smolpic" % app)
     write(spl_path, spl_data)
     write(app_path, app_data)
-    made.append((spl_path, "SPL %s, %d instructions" % (spl, spl_file["length"])))
+    made.append((spl_path, "SPL %s, %d instructions%s" % (spl, spl_file["length"],
+                                                          ", released" if args.spl_file else "")))
     made.append((app_path, "application %s, %d instructions, SML %d.%d" % (
         app, app_file["length"], app_file["sml_version"] >> 8, app_file["sml_version"] & 0xFF)))
 
     # The first installation, from the released IPL.
-    merged = mi.build_install(ipl_path, args.spl, args.app, spl_file["version"],
+    merged = mi.build_install(ipl_path, spl_source, args.app, spl_file["version"],
                               mi.default_build_time(args.app), warn)
     merged_path = os.path.join(out, "merged-i%s-s%s-a%s.hex" % (ipl, spl, app))
     mi.write_hex(merged_path, merged)
@@ -309,6 +321,7 @@ def parse_args(argv=None):
                         help="the IPL's production hex (default: the newest in dspic_ipl/release/, "
                              "else the production build)")
     parser.add_argument("--spl", default=SPL_HEX, help="the SPL's production hex")
+    parser.add_argument("--spl-file", help="a released SPL (.smolspl), used as it is in place of --spl")
     parser.add_argument("--app", default=APP_HEX, help="the application's production hex")
     parser.add_argument("--esp", default=ESP_BIN, help="the ESP's image (Arduino's build folder)")
     parser.add_argument("--no-esp", action="store_true", help="leave the ESP out")

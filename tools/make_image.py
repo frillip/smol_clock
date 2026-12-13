@@ -443,7 +443,20 @@ def build_ipl(path, build_time, warn):
     return words, summary
 
 
+def spl_file_words(path):
+    """A released SPL file's (.smolspl) words and fields: the SPL as the
+    clocks are offered it, byte for byte."""
+    with open(path, "rb") as handle:
+        f = parse_file(handle.read())
+    if f["kind"] != "spl":
+        raise ImageError("%s: an application file, not the SPL's" % path)
+    return unpack(f["image"], L["SPL_START"]), f
+
+
 def build_install(ipl_path, spl_path, app_path, spl_version, build_time, warn):
+    """spl_path: the SPL's production hex, or a released .smolspl, used as it
+    is: its own length, CRC-32 and build time in the SPL's record, as an
+    update from that file leaves them."""
     ipl, config = split_config(read_hex(ipl_path))
     take_region(ipl, L["IPL_START"], L["IPL_END"], ipl_path)
     if not config:
@@ -456,12 +469,20 @@ def build_install(ipl_path, spl_path, app_path, spl_version, build_time, warn):
     out.update(config)
 
     if spl_path is not None:
-        spl = spl_words(spl_path, warn)
-        length = image_length(spl, L["SPL_START"])
-        crc = zlib.crc32(pack(spl, L["SPL_START"], length)) & 0xFFFFFFFF
+        spl_time = build_time
+        if spl_path.endswith(".smolspl"):
+            spl, f = spl_file_words(spl_path)
+            if f["version"] != spl_version:
+                raise ImageError("%s: SPL %s, not %s" % (spl_path, version_text(f["version"]),
+                                                         version_text(spl_version)))
+            length, crc, spl_time = f["length"], f["crc32"], f["build_time"]
+        else:
+            spl = spl_words(spl_path, warn)
+            length = image_length(spl, L["SPL_START"])
+            crc = zlib.crc32(pack(spl, L["SPL_START"], length)) & 0xFFFFFFFF
         out.update(spl)
         out.update(record_instructions(L["SPL_RECORD_ADDRESS"],
-                                       spl_record(spl_version, length, crc, build_time, boot_protocol(), True)))
+                                       spl_record(spl_version, length, crc, spl_time, boot_protocol(), True)))
 
     length = image_length(app, L["APP_START"])
     crc = zlib.crc32(pack(app, L["APP_START"], length)) & 0xFFFFFFFF

@@ -114,8 +114,49 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("esp", calls)
         self.assertTrue(any(isinstance(c, tuple) and "dspic_src" in c for c in calls))
-        self.assertFalse(any(isinstance(c, tuple) and "dspic_spl" in c and
-                             os.path.isfile(release.make_dist.SPL_HEX) for c in calls))
+        # The SPL as offered: never built, the merged hex made from the
+        # served file.
+        self.assertFalse(any(isinstance(c, tuple) and "dspic_spl" in c for c in calls))
+
+    def test_merged_hex_from_the_served_spl(self):
+        # Not a dry run: the SPL as offered is fetched, checked, and given
+        # to make_dist as --spl-file; nothing builds it.
+        seen = {}
+
+        def build(args):
+            with open(args.spl_file, "rb") as handle:
+                seen["spl"] = (os.path.basename(args.spl_file), handle.read())
+            return [(os.path.join(args.dist, "prod", "app-0.3.41.smolpic"), "application")]
+
+        live = json.dumps(manifest(pic="0.3.39")).encode()
+        calls = []
+        with mock.patch.object(release, "source_version", sources), \
+                mock.patch.object(release, "say", lambda text: None), \
+                mock.patch.object(release, "step", lambda text: None), \
+                mock.patch.object(release, "check_clean", lambda allow: None), \
+                mock.patch.object(release, "head_commit", lambda: "0" * 40), \
+                mock.patch.object(release, "load_settings", lambda: {}), \
+                mock.patch.object(release, "live_manifest", lambda url, path, dry: live), \
+                mock.patch.object(release, "fetch", lambda url: ("live pic_spl" if url.endswith(".smolspl")
+                                                                 else "?").encode()), \
+                mock.patch.object(release.run_tests, "main", lambda a: 0), \
+                mock.patch.object(release, "build_esp", lambda s, d: calls.append("esp")), \
+                mock.patch.object(release, "build_pic", lambda s, d, p=None: calls.append(tuple(p))), \
+                mock.patch.object(release.make_dist, "build", build), \
+                mock.patch.object(release, "keep_live", lambda *a: []):
+            code = release.main(["--no-upload"])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["spl"], ("spl-1.0.0.smolspl", b"live pic_spl"))
+        self.assertFalse(any(isinstance(c, tuple) and "dspic_spl" in c for c in calls))
+
+    def test_served_file_checked(self):
+        component = manifest()["configurations"][0]["pic_spl"]
+        with mock.patch.object(release, "fetch", lambda url: b"live pic_spl"):
+            self.assertEqual(release.served(component), b"live pic_spl")
+        for data in (b"another build", None):
+            with mock.patch.object(release, "fetch", lambda url: data):
+                with self.assertRaises(release.ReleaseError):
+                    release.served(component)
 
     def test_upload_checked_before_anything_is_built(self):
         # The real check: no target set, so it stops at step 1.

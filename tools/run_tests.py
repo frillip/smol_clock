@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Every host test, in order, with a summary: the shared files' copies, then
-the dsPIC's (IPL, SPL, application, the release tools), then the ESP's.
+"""Every host test, with a summary: the shared files' copies, the dsPIC's
+(IPL, SPL, application, the release tools), the ESP's.
 
-  run_tests.py [--list] [--only NAME ...] [--clean] [--no-wsl]
+  run_tests.py [--list] [--only NAME ...] [--clean] [--jobs N] [--no-wsl]
+
+The suites run side by side, as many at once as there are processors
+(--jobs, 1 for one after another). Each suite's output is held until it
+ends and then printed whole, so the log reads as if they ran in turn; the
+order of the suites in it is the order they finished.
 
 Each suite is built and run by its own Makefile, so a suite is also run by
 hand with make in its folder. Needs make, gcc and g++. On Windows, where
@@ -15,6 +20,7 @@ missing, and count as not passed. Exits non-zero unless every suite passed.
 Used by CI (.github/workflows/ci.yml) and by release.py.
 """
 import argparse
+import concurrent.futures
 import os
 import shutil
 import subprocess
@@ -24,8 +30,8 @@ import time
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 PYTHON = sys.executable or "python3"
 
-# (name, folder from the root, command). spl_sim (dspic-spl) is built before
-# the release tools' tests, which run pic_boot.py against it.
+# (name, folder from the root, command). Each suite builds in its own folder
+# alone, so any two can run at once, but for AFTER.
 SUITES = [
     ("shared-copies", ".", [PYTHON, "tools/sync_common.py", "--check"]),
     ("dspic-ipl", "dspic_ipl/tests/host", ["make"]),
@@ -41,6 +47,10 @@ SUITES = [
     ("esp-pic-update", "esp_src/tests/pic_update", ["make", "test"]),
     ("esp-settings", "esp_src/tests/settings", ["make", "test"]),
 ]
+
+# A suite and the suites that must finish before it starts: the release
+# tools' tests run pic_boot.py against spl_sim, which dspic-spl builds.
+AFTER = {"release-tools": ("dspic-spl",)}
 
 
 TOOLS = ("make", "gcc", "g++")
@@ -62,18 +72,46 @@ def in_wsl(argv):
 
 
 def run(name, folder, command, clean):
+    """One suite: (exit code, seconds, its output). The output is held, not
+    printed, so suites running together do not interleave."""
     path = os.path.join(ROOT, folder)
     if clean and command[0] == "make":
         subprocess.call(["make", "clean"], cwd=path, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL)
-    print("=== %s (%s: %s)" % (name, folder, " ".join(command)), flush=True)
+    header = "=== %s (%s: %s)\n" % (name, folder, " ".join(command))
     start = time.time()
     try:
-        code = subprocess.call(command, cwd=path)
+        done = subprocess.run(command, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        code, output = done.returncode, done.stdout.decode("utf-8", "replace")
     except OSError as error:
-        print("%s: %s" % (name, error), file=sys.stderr)
-        code = 127
-    return code, time.time() - start
+        code, output = 127, "%s: %s\n" % (name, error)
+    return code, time.time() - start, header + output
+
+
+def run_all(suites, clean, jobs):
+    """Every suite given, up to jobs at once, each started once those it
+    comes AFTER have finished (or are not being run). {name: (code, seconds)}."""
+    names = set(suite[0] for suite in suites)
+    waiting = list(suites)
+    finished = {}
+    running = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        while waiting or running:
+            for suite in list(waiting):
+                if len(running) >= jobs:
+                    break
+                needs = [n for n in AFTER.get(suite[0], ()) if n in names]
+                if all(n in finished for n in needs):
+                    waiting.remove(suite)
+                    running[pool.submit(run, suite[0], suite[1], suite[2], clean)] = suite[0]
+            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                name = running.pop(future)
+                code, seconds, output = future.result()
+                sys.stdout.write(output)
+                sys.stdout.flush()
+                finished[name] = (code, seconds)
+    return finished
 
 
 def main(argv=None):
@@ -81,6 +119,8 @@ def main(argv=None):
     parser.add_argument("--list", action="store_true", help="list the suites and stop")
     parser.add_argument("--only", action="append", help="run only this suite (repeatable)")
     parser.add_argument("--clean", action="store_true", help="make clean before each build")
+    parser.add_argument("--jobs", "-j", type=int, default=os.cpu_count() or 1,
+                        help="suites at once (default: the processors, %(default)s)")
     parser.add_argument("--no-wsl", action="store_true", help="on Windows, never run in WSL")
     raw = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(raw)
@@ -97,16 +137,20 @@ def main(argv=None):
         code = in_wsl([part for part in raw if part != "--no-wsl"])
         if code is not None:
             return code
-    results = []
+    chosen = []
     for name, folder, command in SUITES:
         if args.only and name not in args.only:
             continue
         if command[0] == "make" and missing:
             print("=== %s: SKIPPED, %s not found" % (name, ", ".join(missing)), flush=True)
-            results.append((name, None, 0.0))
             continue
-        code, seconds = run(name, folder, command, args.clean)
-        results.append((name, code, seconds))
+        chosen.append((name, folder, command))
+    start = time.time()
+    finished = run_all(chosen, args.clean, max(1, args.jobs))
+    # The summary in the suites' own order, whatever order they finished in.
+    results = [(name, finished[name][0] if name in finished else None,
+                finished[name][1] if name in finished else 0.0)
+               for name, _, _ in SUITES if not args.only or name in args.only]
     print()
     for name, code, seconds in results:
         state = "SKIPPED" if code is None else "ok" if code == 0 else "FAILED"
@@ -123,7 +167,7 @@ def main(argv=None):
                   "sudo apt install python3 make gcc g++")
     if failed or skipped:
         return 1
-    print("all %d suites passed" % len(results))
+    print("all %d suites passed, %.0f s" % (len(results), time.time() - start))
     return 0
 
 

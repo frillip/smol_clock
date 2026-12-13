@@ -1,5 +1,6 @@
 # Every push and pull request: every host test, and the ESP's build.
-# The PIC's builds need MPLAB X and XC16, and are made by tools/release.py.
+# The PIC's builds need XC16 and its device pack, and are made by
+# tools/release.py on caesium (release.yml).
 name: CI
 
 on:

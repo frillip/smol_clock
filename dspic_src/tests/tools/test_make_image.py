@@ -279,6 +279,39 @@ class TestInstall(Files):
         self.assertEqual(crc, zlib.crc32(mi.pack(out, 0x2000, length)))
         self.assertEqual(record[2] << 16 | record[3], mi.app_version())
 
+    def test_install_from_the_served_spl(self):
+        # The merged hex from a released .smolspl: the SPL's words as the
+        # file has them, and its record as an update from that file leaves
+        # it (the file's length, CRC-32 and build time).
+        ipl, app = self.hexfile("ipl.hex", ipl_words()), self.hexfile("app.hex", app_words())
+        spl_hex = self.hexfile("spl.hex", spl_words(100))
+        data = mi.build_spl(spl_hex, 0x000100, 0, 1700000000, self.warn)
+        served = self.path("spl-1.0.0.smolspl")
+        with open(served, "wb") as handle:
+            handle.write(data)
+        from_file = mi.build_install(ipl, served, app, 0x000100, 1793000000, self.warn)
+        from_hex = mi.build_install(ipl, spl_hex, app, 0x000100, 1793000000, self.warn)
+        record = L["SPL_RECORD_ADDRESS"]
+        spl_area = [a for a in from_hex if L["SPL_START"] <= a < record]
+        self.assertEqual([from_file.get(a) for a in spl_area], [from_hex[a] for a in spl_area])
+        self.assertEqual(set(from_file), set(from_hex))
+        f = mi.parse_file(data)
+        words = [from_file[record + 2 * i] & 0xFFFF for i in range(L["SPL_RECORD_REJECT"])]
+        self.assertEqual(words[L["SPL_RECORD_LENGTH"] + 1], f["length"])
+        self.assertEqual(words[L["SPL_RECORD_CRC32"]] << 16 | words[L["SPL_RECORD_CRC32"] + 1], f["crc32"])
+        self.assertEqual(words[L["RECORD_CRC"]], mi.record_crc(words))
+        # Only the record's build time differs from the hex's: the file's.
+        differ = [a for a in from_hex if from_file[a] != from_hex[a]]
+        self.assertTrue(differ and all(record <= a < record + 2 * L["SPL_RECORD_REJECT"] for a in differ))
+        # Another version than the one asked for, or an application file: refused.
+        with self.assertRaises(mi.ImageError):
+            mi.build_install(ipl, served, app, 0x000101, 0, self.warn)
+        app_file = self.path("app.smolspl")
+        with open(app_file, "wb") as handle:
+            handle.write(mi.build_app(app, 0, self.warn))
+        with self.assertRaises(mi.ImageError):
+            mi.build_install(ipl, app_file, app, 0x000100, 0, self.warn)
+
     def test_install_without_spl(self):
         words = mi.build_install(self.hexfile("ipl.hex", ipl_words()), None, self.hexfile("app.hex", app_words()),
                                  None, 0, self.warn)
@@ -431,6 +464,26 @@ class DistAgainstManifest(Files):
                                    "--ipl", self.ipl, "--spl", self.spl, "--app", self.app,
                                    "--esp", self.esp] + list(extra))
         return code, out.getvalue(), err.getvalue()
+
+    def test_released_spl_used_as_it_is(self):
+        # --spl-file: the SPL's file in dist/ is the released one, byte for
+        # byte, and no SPL hex is needed.
+        words, _ = mi.build_ipl(self.hexfile("ipl_build.hex", ipl_words()), 0x6A081F00, self.warn)
+        self.ipl = self.path("ipl-1.0.0.hex")
+        mi.write_hex(self.ipl, words)
+        self.spl = self.path("no-such.hex")
+        self.app = self.hexfile("app.hex", app_words())
+        self.esp = self.esp_bin(b"build")
+        data = mi.build_spl(self.hexfile("spl.hex", spl_words()), mi.spl_version(), 0, 1700000000, self.warn)
+        released = self.path("released.smolspl")
+        with open(released, "wb") as handle:
+            handle.write(data)
+        code, out, err = self.run_dist("--spl-file", released)
+        self.assertEqual(code, 0, err)
+        name = "spl-%s.smolspl" % mi.version_text(mi.spl_version())
+        with open(os.path.join(self.path("dist"), "prod", name), "rb") as handle:
+            self.assertEqual(handle.read(), data)
+        self.assertIn("released", out)
 
     def test_rebuild_under_the_same_version(self):
         words, _ = mi.build_ipl(self.hexfile("ipl_build.hex", ipl_words()), 0x6A081F00, self.warn)
