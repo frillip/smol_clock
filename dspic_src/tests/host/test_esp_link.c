@@ -312,6 +312,24 @@ bool gnss_setup_done(GnssSetupResult *result)
 }
 
 
+// "gnss reset": what the stand-in answers, and what it was asked.
+static GnssSetupResult reset_refuse = GNSS_SETUP_OK;
+static int resets_sent;
+static GnssResetKind reset_kind;
+
+GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms)
+{
+    (void)now_ms;
+    if (reset_refuse != GNSS_SETUP_OK)
+    {
+        return reset_refuse;
+    }
+    reset_kind = kind;
+    resets_sent++;
+    return GNSS_SETUP_OK;
+}
+
+
 void gnss_setup_report(void)
 {
     // A CMD-RESPONSE header (B5 73 80 20) already in what was sent?
@@ -723,8 +741,26 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
             {GNSS_SETUP_REFUSED, SML_RESULT_NACK, SML_ERROR_VERIFY},
         };
 
-        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_CONFIG + 1U, SML_RESULT_NACK,
+        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_RESET_COLD + 1U, SML_RESULT_NACK,
                              SML_ERROR_ARGUMENT));
+        // Resets: answered at once (no ACCEPTED), each kind as asked.
+        CHECK(command_result(SML_USER_GNSS, 70, SML_GNSS_RESET_HOT, SML_RESULT_ACK,
+                             SML_ERROR_NONE) &&
+              resets_sent == 1 && reset_kind == GNSS_RESET_HOT);
+        CHECK(command_result(SML_USER_GNSS, 71, SML_GNSS_RESET_WARM, SML_RESULT_ACK,
+                             SML_ERROR_NONE) &&
+              reset_kind == GNSS_RESET_WARM);
+        CHECK(command_result(SML_USER_GNSS, 72, SML_GNSS_RESET_COLD, SML_RESULT_ACK,
+                             SML_ERROR_NONE) &&
+              resets_sent == 3 && reset_kind == GNSS_RESET_COLD);
+        reset_refuse = GNSS_SETUP_NO_RECEIVER;
+        CHECK(command_result(SML_USER_GNSS, 73, SML_GNSS_RESET_HOT, SML_RESULT_NACK,
+                             SML_ERROR_STATE));
+        reset_refuse = GNSS_SETUP_BUSY;
+        CHECK(command_result(SML_USER_GNSS, 74, SML_GNSS_RESET_HOT, SML_RESULT_NACK,
+                             SML_ERROR_BUSY));
+        reset_refuse = GNSS_SETUP_OK;
+        CHECK(resets_sent == 3);
         gnss_refuse = GNSS_SETUP_NO_RECEIVER;
         CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_SETUP, SML_RESULT_NACK, SML_ERROR_STATE));
         gnss_refuse = GNSS_SETUP_UNSUPPORTED;
@@ -738,9 +774,12 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
             CHECK(command_result(SML_USER_GNSS, (uint16_t)(81 + i), SML_GNSS_SAVE,
                                  SML_RESULT_ACCEPTED, SML_ERROR_NONE) &&
                   gnss_operation == GNSS_SETUP_SAVE);
-            // One at a time.
+            // One at a time, and no reset meanwhile.
             CHECK(
                 command_result(SML_USER_GNSS, 90, SML_GNSS_SETUP, SML_RESULT_NACK, SML_ERROR_BUSY));
+            CHECK(command_result(SML_USER_GNSS, 91, SML_GNSS_RESET_COLD, SML_RESULT_NACK,
+                                 SML_ERROR_BUSY) &&
+                  resets_sent == 3);
             service();
             CHECK(sent_count == 0 && gnss_reports == reports); // still running
             gnss_outcome = endings[i].outcome;

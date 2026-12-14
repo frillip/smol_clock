@@ -1049,6 +1049,88 @@ static void test_setup(void)
 }
 
 
+/* "gnss reset": CFG-RST as the interface description has it, GNSS only, so
+ * an unsaved setup survives; then the fix watched: kept, or lost and back
+ * with the time to first fix, or not back by the timeout. */
+static void test_reset(void)
+{
+    const GnssState *g = gnss_state();
+    uint8_t frame[GNSS_RESET_FRAME_LENGTH];
+    static const uint8_t cold[GNSS_RESET_FRAME_LENGTH] = {0xB5, 0x62, 0x06, 0x04, 0x04, 0x00,
+                                                          0xFF, 0xFF, 0x02, 0x00, 0x0E, 0x61};
+    uint16_t mask;
+    uint8_t mode;
+    uint32_t sent;
+
+    printf("reset\n");
+    // The frames, byte for byte (checksums worked by hand from the spec).
+    CHECK(gnss_reset_encode(GNSS_RESET_COLD, frame) == GNSS_RESET_FRAME_LENGTH);
+    CHECK(memcmp(frame, cold, sizeof(cold)) == 0);
+    CHECK(gnss_reset_encode(GNSS_RESET_WARM, frame) == GNSS_RESET_FRAME_LENGTH);
+    CHECK(frame[6] == 0x01 && frame[7] == 0x00 && frame[8] == 0x02 && frame[10] == 0x11 &&
+          frame[11] == 0x6C);
+    CHECK(gnss_reset_encode(GNSS_RESET_HOT, frame) == GNSS_RESET_FRAME_LENGTH);
+    CHECK(frame[6] == 0x00 && frame[7] == 0x00 && frame[10] == 0x10 && frame[11] == 0x68);
+
+    // No receiver identified yet: refused, nothing sent.
+    boot_field_receiver(field_receiver());
+    CHECK(gnss_reset_command(GNSS_RESET_HOT, now) == GNSS_SETUP_NO_RECEIVER);
+    run_until(now + 2500);
+    CHECK(sim_resets(NULL, NULL) == 0U);
+
+    // Set up in RAM only, then a hot start that keeps the fix: the setup
+    // survives (GNSS only), and the fix is reported kept.
+    CHECK(run_setup(GNSS_SETUP_SETUP, false) == GNSS_SETUP_OK);
+    run_until(now + 3000);
+    CHECK(gnss_has_fix(now));
+    sim_set_reset_outage_ms(0);
+    CHECK(gnss_reset_command(GNSS_RESET_HOT, now) == GNSS_SETUP_OK);
+    run_until(now + 100);
+    CHECK(sim_resets(&mask, &mode) == 1U && mask == 0x0000U && mode == 0x02U);
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_MSGOUT_NAV_EOE_UART1, 1));
+    CHECK(g->reset.phase == GNSS_RESET_AWAIT_LOSS);
+    run_until(now + GNSS_RESET_LOSS_WINDOW_MS);
+    CHECK(g->reset.phase == GNSS_RESET_IDLE && g->reset.outcome == GNSS_RESET_EVENT_KEPT);
+
+    // Cold, the fix gone 30 s: lost within an epoch or so, back after 30 s.
+    sim_set_reset_outage_ms(30000);
+    sent = now;
+    CHECK(gnss_reset_command(GNSS_RESET_COLD, now) == GNSS_SETUP_OK);
+    run_until(now + 3000);
+    CHECK(sim_resets(&mask, &mode) == 2U && mask == 0xFFFFU && mode == 0x02U);
+    CHECK(g->reset.phase == GNSS_RESET_AWAIT_FIX && g->reset.lost_ms - sent <= 1500U);
+    CHECK(!gnss_has_fix(now));
+    run_until(sent + 32000);
+    CHECK(g->reset.phase == GNSS_RESET_IDLE && g->reset.outcome == GNSS_RESET_EVENT_BACK);
+    CHECK(g->reset.fix_after_ms >= 30000U && g->reset.fix_after_ms <= 31500U);
+    printf("  cold, the fix gone 30 s: lost after %lu ms, back after %lu ms\n",
+           (unsigned long)(g->reset.lost_ms - sent), (unsigned long)g->reset.fix_after_ms);
+    gnss_print(now, true);
+
+    // Not while a setup operation runs: its answers would stop with it.
+    CHECK(gnss_setup_command(GNSS_SETUP_CONFIG, now) == GNSS_SETUP_OK);
+    CHECK(gnss_reset_command(GNSS_RESET_WARM, now) == GNSS_SETUP_BUSY);
+    run_until(now + 2000);
+    {
+        GnssSetupResult result;
+        CHECK(gnss_setup_done(&result) && result == GNSS_SETUP_OK);
+    }
+    CHECK(sim_resets(NULL, NULL) == 2U);
+
+    // No fix within the timeout: said once, then no longer watched.
+    sim_set_reset_outage_ms(GNSS_RESET_FIX_TIMEOUT_MS + 60000UL);
+    sent = now;
+    CHECK(gnss_reset_command(GNSS_RESET_WARM, now) == GNSS_SETUP_OK);
+    run_until(sent + GNSS_RESET_FIX_TIMEOUT_MS - 1000UL);
+    CHECK(g->reset.phase == GNSS_RESET_AWAIT_FIX);
+    run_until(sent + GNSS_RESET_FIX_TIMEOUT_MS + 100UL);
+    CHECK(g->reset.phase == GNSS_RESET_IDLE && g->reset.outcome == GNSS_RESET_EVENT_NO_FIX);
+    run_until(sent + GNSS_RESET_FIX_TIMEOUT_MS + 61000UL);
+    CHECK(g->reset.outcome == GNSS_RESET_EVENT_NO_FIX); // the fix's return is not news now
+    CHECK(sim_resets(NULL, NULL) == 3U && g->reset.count == 3U);
+}
+
+
 int main(void)
 {
     test_parser();
@@ -1061,6 +1143,7 @@ int main(void)
     test_mon_rf_decode();
     test_non_ubx_count();
     test_setup();
+    test_reset();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

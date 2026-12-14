@@ -5,6 +5,7 @@
  *
  *   UART2 ring -> UBX parser -> message handler -+-> detection (MON-VER)
  *                                                +-> setup (CFG-VALGET, ACK)
+ *                                                    reset (CFG-RST: sent only)
  *                                                +-> epoch assembler (NAV-*)
  *                                                +-> leap seconds (NAV-TIMELS)
  *                                                +-> time pulse (TIM-TP)
@@ -31,6 +32,7 @@
 #include "gnss_detect.h"
 #include "gnss_epoch.h"
 #include "gnss_setup.h"
+#include "gnss_reset.h"
 #include "ubx_decode.h"
 #include "ubx_parser.h"
 #include "../platform/utc.h"
@@ -119,6 +121,7 @@ typedef struct
 
     GnssSetup setup;
     GnssWatch watch;
+    GnssReset reset; // "gnss reset": the fix watched after it
 
     bool has_time_mark; // TIM-TM2: receiver's measurement of our pulse
     UbxTimTm2 time_mark;
@@ -178,6 +181,11 @@ GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms
 bool gnss_setup_done(GnssSetupResult *result);
 // Its report, for the console.
 void gnss_setup_report(void);
+// "gnss reset hot|warm|cold" (gnss_reset.h): queues CFG-RST and prints that
+// it did, or why not: GNSS_SETUP_BUSY while a setup operation runs or the
+// TX ring is full, GNSS_SETUP_NO_RECEIVER if none is identified. Done once
+// queued: the fix's loss and return are printed as they happen.
+GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms);
 
 // The receiver, its fix and time accuracy, its position and leap seconds.
 // verbose: the link, the time pulse and mark, and the message counts too.

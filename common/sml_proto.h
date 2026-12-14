@@ -3,6 +3,9 @@
  * Draft for manual review. Payloads other than TIME-AUTH are provisional.
  * Specification: common/SML_PROTOCOL.md. This header is the single shared
  * copy for the dsPIC and the ESP32; do not fork it.
+ * 2026-12-14 (2.12): CMD-USER GNSS arguments SML_GNSS_RESET_HOT, _WARM and
+ * _COLD: the receiver's GNSS restarted (UBX-CFG-RST); ACK once sent, the
+ * fix's loss and return printed as they happen. No layout changes.
  * 2026-12-13 (2.11): CMD-USER GNSS (0x0040): the receiver's configuration,
  * argument SML_GNSS_SETUP, SML_GNSS_SAVE or SML_GNSS_CONFIG; ACCEPTED, the
  * report as STAT-DEBUG text, then the final answer. No layout changes.
@@ -83,7 +86,7 @@
 #define SML_TZ_TRANSITION_MAX 8U
 #define SML_SETTINGS_SCHEMA   1U
 #define SML_PROTOCOL_MAJOR    2U
-#define SML_PROTOCOL_MINOR    11U
+#define SML_PROTOCOL_MINOR    12U
 
 #define SML_CLASS_TIME 0x10U
 #define SML_CLASS_TZ   0x20U
@@ -1149,6 +1152,10 @@ typedef struct
 #define SML_GNSS_SETUP  0U // read, set what differs in its RAM, read back
 #define SML_GNSS_SAVE   1U // set it all in RAM, BBR and flash, read back
 #define SML_GNSS_CONFIG 2U // read and print, change nothing
+// Restart its GNSS (2.12): ACK once sent; the fix watched, printed after.
+#define SML_GNSS_RESET_HOT  3U // keeps all it knows
+#define SML_GNSS_RESET_WARM 4U // forgets the ephemeris
+#define SML_GNSS_RESET_COLD 5U // forgets everything
 
 // SML_USER_SHOW topics: what the PIC prints.
 #define SML_SHOW_ALL     0U // every module (the ESP sends this at start)

@@ -79,6 +79,10 @@ typedef char sml_gnss_matches_operations[(SML_GNSS_SETUP == GNSS_SETUP_SETUP &&
                                           SML_GNSS_CONFIG == GNSS_SETUP_CONFIG)
                                              ? 1
                                              : -1];
+typedef char sml_gnss_matches_resets[(SML_GNSS_RESET_WARM - SML_GNSS_RESET_HOT == GNSS_RESET_WARM &&
+                                      SML_GNSS_RESET_COLD - SML_GNSS_RESET_HOT == GNSS_RESET_COLD)
+                                         ? 1
+                                         : -1];
 
 // STAT-SOURCES: what was last sent, to send again on a change.
 static bool have_sources;
@@ -383,6 +387,16 @@ static uint8_t start_gnss(const SML_CMD_USER_PAYLOAD *command, uint32_t now_ms, 
 {
     GnssSetupResult result;
 
+    if (command->argument >= SML_GNSS_RESET_HOT && command->argument <= SML_GNSS_RESET_COLD)
+    {
+        // Done once sent: answered at once, the fix's return printed later.
+        if (gnss_answer != GNSS_ANSWER_NONE)
+        {
+            return SML_ERROR_BUSY;
+        }
+        return gnss_result_error(
+            gnss_reset_command((GnssResetKind)(command->argument - SML_GNSS_RESET_HOT), now_ms));
+    }
     if (command->argument > SML_GNSS_CONFIG)
     {
         return SML_ERROR_ARGUMENT;

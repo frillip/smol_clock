@@ -800,6 +800,9 @@ static void test_pic_actions(void)
         {"gnss setup", SML_USER_GNSS, SML_GNSS_SETUP},
         {"gnss setup save", SML_USER_GNSS, SML_GNSS_SAVE},
         {"gnss config", SML_USER_GNSS, SML_GNSS_CONFIG},
+        {"gnss reset hot", SML_USER_GNSS, SML_GNSS_RESET_HOT},
+        {"gnss reset warm", SML_USER_GNSS, SML_GNSS_RESET_WARM},
+        {"gnss reset cold", SML_USER_GNSS, SML_GNSS_RESET_COLD},
         {"sensors", SML_USER_SHOW, SML_SHOW_SENSORS},
         {"sources", SML_USER_REQUEST_MESSAGE, (uint32_t)SML_CLASS_STAT << 8 | SML_STAT_SOURCES},
         {"pic save", SML_USER_SAVE, 0},
@@ -840,6 +843,11 @@ static void test_pic_actions(void)
     out = run("gnss setup flash");
     CHECK(sent.empty());
     out = run("gnss config now");
+    CHECK(sent.empty());
+    // No default: a bare reset is never a cold start (or any other).
+    out = run("gnss reset");
+    CHECK(sent.empty() && contains(out, "gnss reset hot|warm|cold"));
+    out = run("gnss reset frozen");
     CHECK(sent.empty());
     out = run("debug gnss +ntp");
     CHECK(sent.empty() && contains(out, "debug: bad"));

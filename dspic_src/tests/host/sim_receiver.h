@@ -51,6 +51,10 @@ void sim_drop_next_pps(void);
 int32_t sim_qerr_of_last_pps(void);
 // Where the receiver sees the clock's epoch edge (TIM-TM2), ns from the second.
 void sim_set_epoch_mark_offset(int32_t offset_ns);
+// CFG-RST: the fix goes for this long after each (0: not at all).
+void sim_set_reset_outage_ms(uint32_t outage_ms);
+// CFG-RSTs received, and the last one's navBbrMask and resetMode.
+uint32_t sim_resets(uint16_t *mask, uint8_t *mode);
 // As a provisioned receiver: set a CFG-MSGOUT rate directly.
 void sim_set_message_rate(uint32_t key, uint32_t rate);
 

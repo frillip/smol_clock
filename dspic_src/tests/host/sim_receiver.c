@@ -56,6 +56,14 @@ static uint32_t pending_baud_switch;
 static bool baud_switch_pending;
 static int32_t last_pps_qerr_ps;          // qErr of the last pulse actually output
 static int32_t epoch_mark_offset_ns = 37; // where our epoch edge lands, per the receiver
+// CFG-RST: what was asked, and the fix's outage that follows.
+static uint32_t resets;
+static uint16_t last_reset_mask;
+static uint8_t last_reset_mode;
+static uint32_t reset_outage_ms;
+static bool relock_pending;
+static uint32_t relock_at_ms;
+static uint32_t sim_now_ms;
 
 // The receiver's quantisation error for the pulse at this UTC second: a
 // deterministic sawtooth-like pattern, a few ns either way.
@@ -278,6 +286,33 @@ static void handle_valget(const uint8_t *payload, uint16_t length)
 }
 
 
+// CFG-RST, never acknowledged. A processor reset (modes 0x00, 0x01, 0x04)
+// rebuilds the RAM layer from flash and BBR, so an unsaved setup is lost;
+// a GNSS-only one (0x02) keeps it. Either way the fix goes for the outage
+// set by sim_set_reset_outage_ms().
+static void factory_defaults(void);
+static void handle_reset(const uint8_t *payload)
+{
+    resets++;
+    last_reset_mask = (uint16_t)(payload[0] | payload[1] << 8);
+    last_reset_mode = payload[2];
+    if (last_reset_mode != 0x02U && last_reset_mode != 0x08U && last_reset_mode != 0x09U)
+    {
+        factory_defaults();
+        for (int i = 0; i < flash_count; i++)
+            set_key(flash[i].key, flash[i].value);
+        for (int i = 0; i < bbr_count; i++)
+            set_key(bbr[i].key, bbr[i].value);
+    }
+    if (reset_outage_ms != 0U)
+    {
+        cfg.locked = false;
+        relock_pending = true;
+        relock_at_ms = sim_now_ms + reset_outage_ms;
+    }
+}
+
+
 static void on_frame(uint8_t class_id, uint8_t message_id, const uint8_t *payload, uint16_t length,
                      uint32_t now_ms, void *context)
 {
@@ -301,6 +336,10 @@ static void on_frame(uint8_t class_id, uint8_t message_id, const uint8_t *payloa
                 memcpy(mv + i + 4, cfg.module, strlen(cfg.module));
             }
         emit(UBX_CLASS_MON, UBX_ID_MON_VER, mv, n);
+    }
+    else if (class_id == UBX_CLASS_CFG && message_id == 0x04U && length == 4U) // CFG-RST
+    {
+        handle_reset(payload);
     }
     else if (class_id == UBX_CLASS_CFG && message_id == UBX_ID_CFG_VALSET)
     {
@@ -361,10 +400,8 @@ static void receiver_feed(uint8_t byte)
 }
 
 
-void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
+static void factory_defaults(void)
 {
-    cfg = *config;
-    baud = cfg.initial_baud;
     key_count = 0;
     // Factory defaults: UBX and NMEA on, no UBX messages.
     set_key(UBX_CFG_UART1_BAUDRATE, baud);
@@ -401,6 +438,14 @@ void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
     set_key(UBX_CFG_MSGOUT_MON_RF_UART1, 0);
     set_key(UBX_CFG_ITFM_ENABLE, 0);
     set_key(UBX_CFG_ITFM_ANTSETTING, 0);
+}
+
+
+void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
+{
+    cfg = *config;
+    baud = cfg.initial_baud;
+    factory_defaults();
     bbr_count = 0;
     flash_count = 0;
     cfg_frames = 0;
@@ -416,6 +461,11 @@ void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
     epoch_pending = false;
     epoch_counter = 0;
     baud_switch_pending = false;
+    resets = 0;
+    last_reset_mask = 0;
+    last_reset_mode = 0;
+    reset_outage_ms = 0;
+    relock_pending = false;
 }
 
 
@@ -612,6 +662,12 @@ void sim_step(uint32_t now_ms)
 
     if (!cfg.present)
         return;
+    sim_now_ms = now_ms;
+    if (relock_pending && now_ms >= relock_at_ms)
+    {
+        relock_pending = false;
+        cfg.locked = true;
+    }
     if (n > 0 && host_uart2_baud() == baud)
         for (uint16_t i = 0; i < n; i++)
             receiver_feed(tx[i]);
@@ -740,4 +796,20 @@ void sim_set_epoch_mark_offset(int32_t offset_ns)
 void sim_set_message_rate(uint32_t key, uint32_t rate)
 {
     set_key(key, rate);
+}
+
+
+void sim_set_reset_outage_ms(uint32_t outage_ms)
+{
+    reset_outage_ms = outage_ms;
+}
+
+
+uint32_t sim_resets(uint16_t *mask, uint8_t *mode)
+{
+    if (mask != NULL)
+        *mask = last_reset_mask;
+    if (mode != NULL)
+        *mode = last_reset_mode;
+    return resets;
 }

@@ -312,6 +312,7 @@ void gnss_init(uint32_t instruction_hz, uint32_t now_ms)
     gnss_epoch_init(&gnss.epochs);
     gnss_setup_init(&gnss.setup);
     gnss_watch_init(&gnss.watch, now_ms);
+    gnss_reset_init(&gnss.reset);
 
     IPC7bits.U2RXIP = GNSS_INTERRUPT_PRIORITY;
     IPC7bits.U2TXIP = GNSS_INTERRUPT_PRIORITY;
@@ -328,9 +329,14 @@ void gnss_service(uint32_t now_ms, GnssPpsReference pps)
     service_setup(now_ms);
     {
         const GnssEpoch *epoch = gnss_fresh_epoch(now_ms);
+        GnssResetEvent event;
 
         gnss_watch_service(&gnss.watch, gnss_is_present(now_ms), epoch != NULL && epoch->time_valid,
                            parser.stats.non_ubx_bytes, now_ms);
+        // Rare, and asked for: printf will do.
+        event = gnss_reset_service(&gnss.reset, epoch != NULL && epoch->fix_ok && epoch->time_valid,
+                                   now_ms);
+        gnss_reset_print_event(&gnss.reset, event, now_ms);
     }
     recover_silent_link(now_ms);
 }
@@ -347,6 +353,33 @@ GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms
         return GNSS_SETUP_NO_RECEIVER;
     }
     return gnss_setup_start(&gnss.setup, operation, gnss.detection.identity.module_name, now_ms);
+}
+
+
+GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms)
+{
+    uint8_t frame[GNSS_RESET_FRAME_LENGTH];
+
+    if (kind >= GNSS_RESET_KIND_COUNT)
+    {
+        return GNSS_SETUP_UNSUPPORTED;
+    }
+    if (gnss.setup.busy)
+    {
+        return GNSS_SETUP_BUSY; // its answers would stop with the receiver
+    }
+    if (!gnss_is_present(now_ms) || gnss.detection.state != GNSS_DETECTION_CONFIRMED)
+    {
+        return GNSS_SETUP_NO_RECEIVER;
+    }
+    if (gnss_reset_encode(kind, frame) == 0U || !uart2_tx_write(frame, GNSS_RESET_FRAME_LENGTH))
+    {
+        return GNSS_SETUP_BUSY;
+    }
+    gnss_reset_sent(&gnss.reset, kind, now_ms);
+    printf("GNSS reset %s: sent (CFG-RST, GNSS only); the fix is watched\r\n",
+           gnss_reset_kind_name(kind));
+    return GNSS_SETUP_OK;
 }
 
 
@@ -727,6 +760,7 @@ void gnss_print(uint32_t now_ms, bool verbose)
            gnss_is_present(now_ms) ? "present" : "silent", (unsigned long)gnss.baud,
            (unsigned long)gnss.link_recoveries);
     gnss_watch_print(&gnss.watch, now_ms);
+    gnss_reset_print(&gnss.reset, now_ms);
     print_rf(now_ms);
     if (gnss.detection.state == GNSS_DETECTION_CONFIRMED)
     {

@@ -1010,10 +1010,27 @@ static void gnss_config(Stream *output, const Entry *entry, const Value *value)
     request_pic(output, SML_USER_GNSS, SML_GNSS_CONFIG, false);
 }
 
+// Restarts the receiver's GNSS: answered once sent; the PIC prints the
+// fix's loss and return as they happen.
+static void gnss_reset(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (!value->given || value->choice < 0)
+    {
+        // Nothing to show, and no default: a cold start is not an accident.
+        output->printf("gnss reset hot|warm|cold\n");
+        return;
+    }
+    request_pic(output, SML_USER_GNSS, SML_GNSS_RESET_HOT + (uint32_t)value->choice, false);
+}
+
 static const Entry gnss_entries[] = {
     {"setup", VALUE_OPTION, "save", 0, 0, "[save]",
      "Set what the clock needs, in RAM; save: in RAM, BBR and flash", gnss_setup},
     {"config", VALUE_NONE, NULL, 0, 0, "", "The receiver's configuration, read only", gnss_config},
+    // WIRE: the choices in SML_GNSS_RESET_* order.
+    {"reset", VALUE_CHOICE, "hot warm cold", 0, 0, "hot|warm|cold",
+     "Restart its GNSS: hot keeps all, warm forgets ephemeris, cold everything", gnss_reset},
 };
 
 // The PIC's light sensor and BME280.

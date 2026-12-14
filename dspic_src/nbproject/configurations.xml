@@ -38,6 +38,7 @@
         <itemPath>gnss/ubx_parser.h</itemPath>
         <itemPath>gnss/ubx_proto.h</itemPath>
         <itemPath>gnss/gnss_setup.h</itemPath>
+        <itemPath>gnss/gnss_reset.h</itemPath>
       </logicalFolder>
       <logicalFolder name="menu" displayName="menu" projectFiles="true">
         <itemPath>menu/menu.h</itemPath>
@@ -142,6 +143,7 @@
         <itemPath>gnss/ubx_encode.c</itemPath>
         <itemPath>gnss/ubx_parser.c</itemPath>
         <itemPath>gnss/gnss_setup.c</itemPath>
+        <itemPath>gnss/gnss_reset.c</itemPath>
       </logicalFolder>
       <logicalFolder name="menu" displayName="menu" projectFiles="true">
         <itemPath>menu/menu.c</itemPath>
