@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
+# Version: 2026-12-14T20:13:00+00:00
 """Timezone information service for Smol Clock v2+.
 
 Public endpoint:
     GET /smol_clock/api/v1/tzinfo
-    GET /smol_clock/api/v1/tzinfo?lat=<latitude>&lon=<longitude>
-    GET /smol_clock/api/v1/special
-    GET /smol_clock/api/v1/special?id=<special_id>
-    GET /smol_clock/api/v1/special?lat=<latitude>&lon=<longitude>
+    GET /smol_clock/api/v1/tzinfo?lat=<latitude>&lon=<longitude>&prec=<0-6>
+    GET /smol_clock/api/v1/tzinfo?zone=<IANA zone>
+    GET /smol_clock/api/v1/health
+    GET /smol_clock/api/v1/ready
 
 The service converts either supplied coordinates or GeoIP-derived coordinates
 into an IANA timezone, then converts IANA/tzdata rules into the deliberately
@@ -22,6 +23,7 @@ recently became effective.  ``next`` contains future state transitions.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import math
@@ -30,11 +32,16 @@ import re
 import shutil
 import subprocess
 import time as monotonic_time
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from importlib.metadata import PackageNotFoundError, version
+from io import BytesIO
 from pathlib import Path
+from threading import Lock
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import TZPATH, ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 import maxminddb
 from flask import Flask, jsonify, request
@@ -43,12 +50,12 @@ from werkzeug.exceptions import HTTPException
 
 
 API_PATH = "/smol_clock/api/v1/tzinfo"
-SPECIAL_PATH = "/smol_clock/api/v1/special"
 HEALTH_PATH = "/smol_clock/api/v1/health"
 READY_PATH = "/smol_clock/api/v1/ready"
 
 PROTOCOL_VERSION = 1
 UNIX_EPOCH = 0
+UINT32_MAX = 4294967295
 DEFAULT_DB_PATH = "GeoLite2-City.mmdb"
 DEFAULT_TRANSITION_YEARS = 5
 DEFAULT_MAX_TRANSITIONS = 8
@@ -145,165 +152,168 @@ class Transition:
 
 
 @dataclass(frozen=True)
-class SpecialLocation:
+class GeoIPLocation:
     lat: float
     lon: float
-    radius_m: float
+    radius_m: int | None
+    zone: str | None
 
 
 @dataclass(frozen=True)
-class SpecialTimebase:
-    id: str
-    name: str
-    offset_s: int
-    offset_ns: int
-    locations: tuple[SpecialLocation, ...]
+class LeapSecondData:
+    """Immutable parsed file; active DTAI is selected at request time."""
 
-    def as_state_dict(self) -> dict[str, Any]:
+    issued: int | None
+    expires: int | None
+    entries: tuple[tuple[int, int], ...]
+    file_valid: bool
+    hash_valid: bool
+
+    def state(self, epoch: int) -> dict[str, Any]:
+        # Invalid ordering must not enter a binary search. The flags still
+        # describe the actual file, and a client must not use invalid data.
+        entries = sorted(self.entries) if not self.file_valid else self.entries
+        index = bisect_right(entries, (epoch, float("inf"))) - 1
+        current = entries[index] if index >= 0 else None
+        following = entries[index + 1] if index + 1 < len(entries) else None
         return {
-            "dst": False,
-            "dst_offset": 0,
-            "offset_s": self.offset_s,
-            "offset_ns": self.offset_ns,
-            "transition_utc": 0,
+            "dtai": current[1] if current else None,
+            "expires": self.expires,
+            "file_valid": self.file_valid,
+            "hash_valid": self.hash_valid,
+            "issued": self.issued,
+            "next": {"utc": following[0], "dtai": following[1]} if following else None,
+            "since": current[0] if current else None,
         }
 
 
-SPECIAL_TIMEBASES: dict[str, SpecialTimebase] = {
-    "gmt": SpecialTimebase(
-        id="gmt",
-        name="Greenwich Mean Time",
-        offset_s=0,
-        offset_ns=0,
-        locations=(SpecialLocation(51.477890, -0.001468, 300.0),),
-    ),
-    "dublin_mean": SpecialTimebase(
-        id="dublin_mean",
-        name="Dublin Mean Time",
-        offset_s=-1521,
-        offset_ns=0,
-        locations=(SpecialLocation(53.38708, -6.33756, 300.0),),
-    ),
-    "paris_meridian": SpecialTimebase(
-        id="paris_meridian",
-        name="Paris Meridian Time",
-        offset_s=561,
-        offset_ns=0,
-        locations=(
-            SpecialLocation(48.8364389, 2.3365056, 300.0),
-            SpecialLocation(48.861027, 2.335708, 500.0),
-        ),
-    ),
-    "mecca_time": SpecialTimebase(
-        id="mecca_time",
-        name="Mecca Time",
-        offset_s=9558,
-        offset_ns=300000000,
-        locations=(SpecialLocation(21.4224779, 39.8251832, 1000.0),),
-    ),
-}
-
-SPECIAL_ZONE_NAMES: dict[str, str] = {
-    "gmt": "Special/GMT",
-    "dublin_mean": "Special/DMT",
-    "paris_meridian": "Special/Paris_Meridian",
-    "mecca_time": "Special/Mecca",
-    "tai": "Special/TAI",
-}
-
-SPECIAL_NONE: dict[str, Any] = {
-    "dst": False,
-    "dst_offset": 0,
-    "offset_s": 0,
-    "offset_ns": 0,
-    "transition_utc": 0,
-}
-
-
 class LeapSecondTable:
-    """Read UTC/TAI data from the NTP leap-seconds.list distributed by tzdata.
+    """Parse and cache tzdata's NTP leap-seconds.list, including its SHA-1.
 
-    The file's DTAI column is TAI-UTC.  state() returns the opposite sign,
-    UTC-TAI (-37 at present); the /special TAI record carries TAI-UTC (+37)
-    as its offset, since special offsets are added to UTC.
+    A changed file replaces the cached snapshot even when invalid. An unreadable
+    file returns None, rather than presenting stale data as the installed file.
+    Expiry is separate from structural and checksum validity.
     """
 
     def __init__(self, path: str):
         self.path = Path(path)
+        self._signature: tuple[int, ...] | None = None
+        self._data: LeapSecondData | None = None
+        self._lock = Lock()
+        self._unavailable_logged = False
 
-    def _read(self) -> tuple[list[tuple[int, int]], int | None]:
-        try:
-            text = self.path.read_text(encoding="ascii")
-        except (FileNotFoundError, PermissionError, OSError) as exc:
-            raise ServiceError(
-                503,
-                "leap_seconds_unavailable",
-                f"Leap-second data is unavailable at {self.path}",
-            ) from exc
+    @staticmethod
+    def _file_signature(stat: os.stat_result) -> tuple[int, ...]:
+        return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
 
+    @staticmethod
+    def _parse(text: str) -> LeapSecondData:
+        issued = expires = None
+        issued_text = expires_text = None
+        expected_hash = None
         entries: list[tuple[int, int]] = []
-        expires_unix: int | None = None
+        hash_fields: list[str] = []
+        seen: set[str] = set()
+        malformed = False
+        hash_input_valid = True
+
         for raw in text.splitlines():
             line = raw.strip()
             if not line:
                 continue
-            if line.startswith("#@"):
-                parts = line[2:].strip().split()
-                if parts:
-                    try:
-                        expires_unix = int(parts[0]) - NTP_UNIX_EPOCH_DELTA
-                    except ValueError:
-                        pass
+            if re.match(r"^#[$@h](?:\s|$)", line):
+                marker = line[:2]
+                fields = line[2:].split("#", 1)[0].split()
+                if marker in seen:
+                    malformed = True
+                    hash_input_valid = False
+                seen.add(marker)
+                if marker == "#h":
+                    if len(fields) == 5 and all(re.fullmatch(r"[0-9a-fA-F]{1,8}", word) for word in fields):
+                        # The published file may omit leading zeros in each word.
+                        expected_hash = "".join(word.lower().zfill(8) for word in fields)
+                    else:
+                        malformed = True
+                    continue
+                if len(fields) != 1 or not re.fullmatch(r"[0-9]+", fields[0]):
+                    malformed = True
+                    hash_input_valid = False
+                    continue
+                if marker == "#$":
+                    issued_text = fields[0]
+                    issued = int(issued_text) - NTP_UNIX_EPOCH_DELTA
+                else:
+                    expires_text = fields[0]
+                    expires = int(expires_text) - NTP_UNIX_EPOCH_DELTA
                 continue
             if line.startswith("#"):
                 continue
-            match = re.match(r"^(\d+)\s+(\d+)(?:\s+#.*)?$", line)
-            if not match:
+            fields = line.split("#", 1)[0].split()
+            if (len(fields) != 2 or not re.fullmatch(r"[0-9]+", fields[0])
+                    or not re.fullmatch(r"[0-9]+", fields[1])):
+                malformed = True
+                hash_input_valid = False
                 continue
-            ntp_epoch = int(match.group(1))
-            dtai = int(match.group(2))
+            ntp_epoch, dtai = map(int, fields)
             entries.append((ntp_epoch - NTP_UNIX_EPOCH_DELTA, dtai))
+            hash_fields.extend((str(ntp_epoch), str(dtai)))
 
-        if not entries:
-            raise ServiceError(
-                503,
-                "leap_seconds_invalid",
-                f"No leap-second entries were found in {self.path}",
-            )
-        entries.sort()
-        return entries, expires_unix
+        file_valid = (
+            not malformed and issued is not None and expires is not None
+            and expected_hash is not None and bool(entries)
+            and all(epoch % 86400 == 0 for epoch, _ in entries)
+            and all(b[0] > a[0] and abs(b[1] - a[1]) == 1
+                    for a, b in zip(entries, entries[1:]))
+        )
+        hash_valid = False
+        if (hash_input_valid and issued_text is not None and expires_text is not None
+                and expected_hash is not None):
+            hash_string = issued_text + expires_text + "".join(hash_fields)
+            hash_valid = hashlib.sha1(hash_string.encode("ascii")).hexdigest() == expected_hash
+        return LeapSecondData(issued, expires, tuple(entries), file_valid, hash_valid)
 
-    def state(self, epoch: int) -> tuple[int, int | None, int | None]:
-        """Return (UTC-TAI, next DTAI change epoch, file expiration epoch)."""
-        entries, expires_unix = self._read()
-        current_dtai: int | None = None
-        next_change: int | None = None
-        for effective_utc, dtai in entries:
-            if effective_utc <= epoch:
-                current_dtai = dtai
-            else:
-                next_change = effective_utc
-                break
-        if current_dtai is None:
-            raise ServiceError(
-                422,
-                "tai_undefined",
-                "TAI offset is not defined by the leap-second table at the requested epoch",
-            )
-        if expires_unix is not None and epoch >= expires_unix:
-            raise ServiceError(
-                503,
-                "leap_seconds_expired",
-                "Installed leap-second data has expired",
-            )
-        return -current_dtai, next_change, expires_unix
+    def _reload_if_changed(self) -> LeapSecondData | None:
+        with self._lock:
+            try:
+                signature = self._file_signature(self.path.stat())
+                if signature == self._signature:
+                    return self._data
+                with self.path.open("rb") as stream:
+                    before = self._file_signature(os.fstat(stream.fileno()))
+                    raw = stream.read()
+                    after = self._file_signature(os.fstat(stream.fileno()))
+                if before != after or after != self._file_signature(self.path.stat()):
+                    raise OSError("leap-second file changed during read")
+            except OSError as exc:
+                if not self._unavailable_logged:
+                    logger.warning("Leap-second data unavailable at %s: %s", self.path, exc)
+                self._unavailable_logged = True
+                self._signature = None
+                self._data = None
+                return None
+
+            try:
+                data = self._parse(raw.decode("ascii"))
+            except (UnicodeError, ValueError, OverflowError):
+                # A readable but malformed file is different from a missing file.
+                data = LeapSecondData(None, None, (), False, False)
+            self._signature = after
+            self._data = data
+            self._unavailable_logged = False
+            logger.log(logging.INFO if data.file_valid and data.hash_valid else logging.WARNING,
+                       "Loaded leap-second data: %s file_valid=%s hash_valid=%s",
+                       self.path, data.file_valid, data.hash_valid)
+            return data
+
+    def state(self, epoch: int) -> dict[str, Any] | None:
+        data = self._reload_if_changed()
+        return data.state(epoch) if data is not None else None
 
     def ready(self, epoch: int) -> bool:
-        try:
-            self.state(epoch)
-        except ServiceError:
-            return False
-        return True
+        state = self.state(epoch)
+        return bool(state and state["file_valid"] and state["hash_valid"]
+                    and state["dtai"] is not None and state["expires"] is not None
+                    and epoch < state["expires"])
 
 
 class TzInfoService:
@@ -320,6 +330,10 @@ class TzInfoService:
         self.max_transitions = max_transitions
         self.mmdb_check_interval = max(0, mmdb_check_interval)
         self.timezone_finder = TimezoneFinder(in_memory=True)
+        try:
+            self.boundary_version = f"timezonefinder {version('timezonefinder')}"
+        except PackageNotFoundError:
+            self.boundary_version = "timezonefinder"
         self.leap_seconds = LeapSecondTable(leap_seconds_path)
 
         self.geoip_reader: maxminddb.Reader | None = None
@@ -402,7 +416,7 @@ class TzInfoService:
             )
         return zone
 
-    def coordinates_from_ip(self, ip_text: str) -> tuple[float, float]:
+    def location_from_ip(self, ip_text: str) -> GeoIPLocation:
         self._reload_geoip_if_changed()
         if self.geoip_reader is None:
             raise ServiceError(
@@ -423,7 +437,11 @@ class TzInfoService:
                 "Client IP address is not publicly geolocatable",
             )
 
-        data = self.geoip_reader.get(str(ip))
+        try:
+            data = self.geoip_reader.get(str(ip))
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning("Unable to query GeoIP database: %s", exc)
+            raise ServiceError(503, "geoip_unavailable", "GeoIP lookup is unavailable") from exc
         if not data or "location" not in data:
             raise ServiceError(404, "geoip_not_found", "No GeoIP location data was found for the client IP")
 
@@ -433,13 +451,27 @@ class TzInfoService:
         if lat is None or lon is None:
             raise ServiceError(404, "geoip_not_found", "GeoIP record does not contain coordinates")
 
-        return float(lat), float(lon)
+        accuracy_km = location.get("accuracy_radius")
+        radius_m = None if accuracy_km is None else int(accuracy_km * 1000)
+        return GeoIPLocation(float(lat), float(lon), radius_m, location.get("time_zone"))
+
+    def coordinates_from_ip(self, ip_text: str) -> tuple[float, float]:
+        location = self.location_from_ip(ip_text)
+        return location.lat, location.lon
+
+    def optional_geoip_location(self, ip_text: str) -> GeoIPLocation | None:
+        """GNSS remains authoritative even when the caller cannot be geolocated."""
+        try:
+            return self.location_from_ip(ip_text)
+        except ServiceError:
+            return None
 
     @staticmethod
-    def _zoneinfo_state(zone_name: str, epoch: int) -> tuple[int, int, bool]:
+    def _zoneinfo_state(zone_name: str, epoch: int, tz: ZoneInfo | None = None) -> tuple[int, int, bool]:
         """Return (effective_offset, active_dst_delta, dst_active)."""
         try:
-            tz = ZoneInfo(zone_name)
+            if tz is None:
+                tz = ZoneInfo.no_cache(zone_name)
         except ZoneInfoNotFoundError as exc:
             raise ServiceError(500, "timezone_database_error", f"IANA timezone is unavailable: {zone_name}") from exc
 
@@ -476,11 +508,12 @@ class TzInfoService:
     def _zdump_records(self, zone_name: str, start_epoch: int, end_epoch: int) -> list[dict[str, Any]]:
         try:
             result = subprocess.run(
-                ["zdump", "-V", "-t", f"{start_epoch},{end_epoch}", zone_name],
+                ["zdump", "-V", "-t", f"{start_epoch},{end_epoch}", str(self._tzif_path(zone_name))],
                 capture_output=True,
                 text=True,
                 check=True,
                 timeout=5,
+                env={**os.environ, "LC_ALL": "C"},
             )
         except subprocess.TimeoutExpired as exc:
             raise ServiceError(504, "zdump_timeout", "Timezone transition lookup timed out") from exc
@@ -518,34 +551,86 @@ class TzInfoService:
         zone_name: str,
         epoch: int,
         boundary_pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+        tz: ZoneInfo | None = None,
     ) -> tuple[int, int, bool]:
         """Return protocol (base offset, DST adjustment, DST active) at epoch."""
-        effective, active_delta, dst_active = self._zoneinfo_state(zone_name, epoch)
+        effective, active_delta, dst_active = self._zoneinfo_state(zone_name, epoch, tz)
         if dst_active:
             return effective - active_delta, active_delta, True
 
-        # When DST is inactive, zoneinfo.dst() is zero. Preserve the protocol's
-        # seasonal-adjustment field by recovering the nearest DST toggle rule.
-        candidates: list[tuple[int, int]] = []
+        # When DST is inactive, zoneinfo.dst() is zero. Report the amount DST
+        # will next apply: that of the next DST toggle after epoch. With none,
+        # DST has been abolished (Eucla, Apia, Fiji) and the amount is 0, not
+        # whatever the last toggle decades ago used.
         for before, after in boundary_pairs:
-            adjustment = self._dst_adjustment_from_pair(before, after)
-            if adjustment is None:
+            if after["transition_utc"] <= epoch:
                 continue
-            candidates.append((abs(after["transition_utc"] - epoch), adjustment))
+            adjustment = self._dst_adjustment_from_pair(before, after)
+            if adjustment is not None:
+                return effective, adjustment, False
+        return effective, 0, False
 
-        dst_adjustment = min(candidates, default=(0, 0), key=lambda item: item[0])[1]
-        return effective, dst_adjustment, False
+    @staticmethod
+    def _tzif_path(zone_name: str) -> Path:
+        """Find the system TZif used for both the schedule and the POSIX footer."""
+        if zone_name.startswith("/") or any(part in ("", ".", "..") for part in zone_name.split("/")):
+            raise ServiceError(500, "timezone_database_error", "Invalid IANA timezone identifier")
+        for root in TZPATH:
+            path = Path(root) / zone_name
+            if path.is_file():
+                return path
+        raise ServiceError(500, "timezone_database_error", f"IANA timezone is unavailable: {zone_name}")
 
-    def snapshot(self, zone_name: str, now_epoch: int) -> tuple[TimezoneState, list[Transition]]:
-        """Build current and future timezone states from one zdump invocation.
+    def same_zone(self, a: str, b: str) -> bool:
+        """True when two names are one zone: equal, or links to one TZif file."""
+        if a == b:
+            return True
+        try:
+            return self._tzif_path(a).samefile(self._tzif_path(b))
+        except (ServiceError, OSError):
+            return False
 
-        zdump history starts at the Unix epoch so current.transition_utc can be
-        the actual most recent representable transition.  If there has been no
-        transition since 1970, transition_utc is the defined sentinel 0.
+    @staticmethod
+    def _tzif_posix(raw: bytes) -> str:
+        """TZif v2+ ends with newline, POSIX TZ string, newline."""
+        if raw[:4] != b"TZif":
+            raise ServiceError(500, "timezone_database_error", "Invalid TZif file")
+        if raw[4:5] not in (b"2", b"3", b"4"):
+            return ""
+        try:
+            _, footer, trailing = raw.rsplit(b"\n", 2)
+            if trailing:
+                raise ValueError("Missing final newline")
+            return footer.decode("ascii")
+        except (ValueError, UnicodeError) as exc:
+            raise ServiceError(500, "timezone_database_error", "Invalid TZif POSIX footer") from exc
+
+    @staticmethod
+    def _tzdata_version() -> str | None:
+        for root in TZPATH:
+            try:
+                with (Path(root) / "tzdata.zi").open(encoding="ascii") as stream:
+                    first_line = stream.readline().strip()
+            except (OSError, UnicodeError):
+                continue
+            match = re.fullmatch(r"# version (\S+)(?:\s.*)?", first_line)
+            if match:
+                return match.group(1)
+        return None
+
+    def _snapshot(self, zone_name: str, now_epoch: int, tz: ZoneInfo | None = None
+                  ) -> tuple[TimezoneState, list[Transition], int]:
+        """Build schedule plus its exclusive end from one zdump invocation.
+
+        Search the full unsigned 32-bit epoch range to locate the first omitted
+        transition even if it lies beyond the configured response window.
+        The normal response is still limited by transition_years/max_transitions.
         """
         end_epoch = now_epoch + int(self.transition_years * 365.2425 * 86400)
-        records = self._zdump_records(zone_name, UNIX_EPOCH, end_epoch)
+        records = self._zdump_records(zone_name, UNIX_EPOCH, UINT32_MAX + 1)
         boundaries = self._boundary_pairs(records)
+        if tz is None:
+            tz = ZoneInfo.no_cache(zone_name)
 
         current_transition_utc = UNIX_EPOCH
         for _before, after in boundaries:
@@ -555,142 +640,98 @@ class TzInfoService:
                 break
 
         current_offset, current_dst_offset, current_dst = self._state_components(
-            zone_name, now_epoch, boundaries
+            zone_name, now_epoch, boundaries, tz
         )
-        current = TimezoneState(
-            transition_utc=current_transition_utc,
-            offset=current_offset,
-            dst_offset=current_dst_offset,
-            dst=current_dst,
-        )
-
+        current = TimezoneState(current_transition_utc, current_offset, current_dst_offset, current_dst)
         future: list[Transition] = []
+        horizon_end = UINT32_MAX
         for _before, after in boundaries:
             transition_utc = after["transition_utc"]
             if transition_utc <= now_epoch:
                 continue
-            offset, dst_offset, dst = self._state_components(
-                zone_name, transition_utc, boundaries
-            )
-            future.append(
-                Transition(
-                    transition_utc=transition_utc,
-                    offset=offset,
-                    dst_offset=dst_offset,
-                    dst=dst,
-                )
-            )
-            if len(future) >= self.max_transitions:
+            if len(future) >= self.max_transitions or transition_utc >= end_epoch:
+                horizon_end = transition_utc
                 break
+            offset, dst_offset, dst = self._state_components(zone_name, transition_utc, boundaries, tz)
+            future.append(Transition(transition_utc, offset, dst_offset, dst))
+        return current, future, horizon_end
 
+    def snapshot(self, zone_name: str, now_epoch: int) -> tuple[TimezoneState, list[Transition]]:
+        """Existing internal interface retained for timezone semantic tests."""
+        current, future, _ = self._snapshot(zone_name, now_epoch)
         return current, future
 
-    @staticmethod
-    def _distance_m(lat_a: float, lon_a: float, lat_b: float, lon_b: float) -> float:
-        """Great-circle distance between two WGS84 latitude/longitude points."""
-        phi1 = math.radians(lat_a)
-        phi2 = math.radians(lat_b)
-        d_phi = math.radians(lat_b - lat_a)
-        d_lambda = math.radians(lon_b - lon_a)
-        a = (
-            math.sin(d_phi / 2.0) ** 2
-            + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
-        )
-        return 2.0 * EARTH_RADIUS_M * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+    def rounding_cell(self, lat: float, lon: float, lat_prec: int, lon_prec: int,
+                      zone_name: str) -> tuple[int, bool]:
+        """Return rounded cell half-diagonal in metres and corner disagreement."""
+        lat_half = 0.5 * 10 ** -lat_prec
+        lon_half = 0.5 * 10 ** -lon_prec
+        # Local tangent-plane distances; round upwards to retain a nonzero
+        # uncertainty radius for high-precision rounded coordinates.
+        radius_m = math.ceil(EARTH_RADIUS_M * math.hypot(
+            math.radians(lat_half), math.radians(lon_half) * math.cos(math.radians(lat))))
+        ambiguous = False
+        for corner_lat in (max(-90.0, lat - lat_half), min(90.0, lat + lat_half)):
+            for corner_lon in (lon - lon_half, lon + lon_half):
+                corner_lon = (corner_lon + 180.0) % 360.0 - 180.0
+                corner_zone = self.timezone_finder.timezone_at(lat=corner_lat, lng=corner_lon)
+                if corner_zone is None or not self.same_zone(corner_zone, zone_name):
+                    ambiguous = True
+        return radius_m, ambiguous
 
-    def special_for_coordinates(self, lat: float, lon: float) -> SpecialTimebase | None:
-        """Return the first configured special timebase whose geofence contains the point."""
-        for special in SPECIAL_TIMEBASES.values():
-            for location in special.locations:
-                if self._distance_m(lat, lon, location.lat, location.lon) <= location.radius_m:
-                    return special
-        return None
+    def pinned_zone(self, raw: str) -> str:
+        """Match a requested zone name case-insensitively against the installed tzdata.
 
-    @staticmethod
-    def _state_as_special(state: TimezoneState | Transition) -> dict[str, Any]:
-        return {
-            "dst": state.dst,
-            "dst_offset": state.dst_offset,
-            "offset_s": state.offset,
-            "offset_ns": 0,
-            "transition_utc": state.transition_utc,
-        }
-
-    def build_special_response(
-        self,
-        now_epoch: int,
-        special_id: str | None = None,
-        lat: float | None = None,
-        lon: float | None = None,
-    ) -> dict[str, Any]:
-        """Build the special-timebase response.
-
-        Explicit id selection overrides geofencing. Coordinates are used only
-        to discover special geofences; ordinary IANA timezone resolution is
-        handled independently by /tzinfo. Without either, nothing can match.
-
-        When no special geofence matches, the response is Special/None with an
-        all-zero special state. TAI is returned as Special/TAI with a positive
-        offset because special offsets are added to UTC to obtain displayed
-        time: TAI = UTC + (TAI-UTC). Only TAI needs the leap-second table, so
-        only TAI fails without it, and only TAI's validity is bounded by its
-        next change or its expiry.
+        Aliases (links) are accepted and returned under the spelling tzdata uses.
         """
-        valid_until = now_epoch + DEFAULT_VALIDITY_SECONDS
-        selected: SpecialTimebase | None = None
+        names = self._zone_names()
+        zone = names.get(raw.strip().lower())
+        if zone is None:
+            raise ServiceError(404, "unknown_zone", "zone is not an IANA timezone in the installed tzdata")
+        return zone
 
-        if special_id == "tai":
-            utc_minus_tai, next_tai_change, leap_expiry = self.leap_seconds.state(now_epoch)
-            if next_tai_change is not None:
-                valid_until = min(valid_until, next_tai_change)
-            if leap_expiry is not None:
-                valid_until = min(valid_until, leap_expiry)
-            special_records: list[dict[str, Any]] = [{
-                "dst": False,
-                "dst_offset": 0,
-                "offset_s": -utc_minus_tai,
-                "offset_ns": 0,
-                "transition_utc": 0,
-            }]
-            zone = SPECIAL_ZONE_NAMES["tai"]
-        else:
-            if special_id is not None:
-                selected = SPECIAL_TIMEBASES.get(special_id)
-                if selected is None:
-                    raise ServiceError(
-                        400,
-                        "invalid_special",
-                        "Unknown special timebase; expected gmt, dublin_mean, paris_meridian, mecca_time, or tai",
-                    )
-            elif lat is not None and lon is not None:
-                selected = self.special_for_coordinates(lat, lon)
+    def _zone_names(self) -> dict[str, str]:
+        version = self._tzdata_version()
+        if getattr(self, "_zone_names_version", None) != version:
+            self._zone_names_cache = {name.lower(): name for name in available_timezones()}
+            self._zone_names_version = version
+        return self._zone_names_cache
 
-            if selected is not None:
-                special_records = [selected.as_state_dict()]
-                zone = SPECIAL_ZONE_NAMES[selected.id]
-            else:
-                special_records = [dict(SPECIAL_NONE)]
-                zone = "Special/None"
-
-        return {
-            "special": special_records,
-            "generated": now_epoch,
-            "next": [],
-            "valid_until": valid_until,
-            "version": PROTOCOL_VERSION,
-            "zone": zone,
-        }
-
-    def build_response(self, zone_name: str, source: str, now_epoch: int) -> dict[str, Any]:
-        current, next_transitions = self.snapshot(zone_name, now_epoch)
-        return {
-            "generated": now_epoch,
+    def build_response(self, zone_name: str, source: str, now_epoch: int, *,
+                       lat: float | None, lon: float | None, radius_m: int | None,
+                       ambiguous: bool = False, geoip_zone: str | None = None) -> dict[str, Any]:
+        path = self._tzif_path(zone_name)
+        try:
+            raw = path.read_bytes()
+            # Fresh TZif, not an old cached ZoneInfo after an OS tzdata update.
+            tz = ZoneInfo.from_file(BytesIO(raw), key=zone_name)
+        except (OSError, ValueError) as exc:
+            raise ServiceError(500, "timezone_database_error", f"Unable to read TZif: {zone_name}") from exc
+        current, next_transitions, horizon_end = self._snapshot(zone_name, now_epoch, tz)
+        mismatch = bool(geoip_zone) and not self.same_zone(geoip_zone, zone_name)
+        # Open sea, by position only: a zone pinned by name is what was asked for.
+        ocean = source != "pinned" and re.fullmatch(r"Etc/GMT(?:[+-]\d+)?", zone_name) is not None
+        tz_data = {
+            "ambiguous": ambiguous or ocean or (source == "geoip" and mismatch),
             "current": [current.as_dict()],
+            "geoip_mismatch": source == "gnss" and mismatch,
+            "horizon_end": horizon_end,
+            "horizon_start": current.transition_utc,
             "next": [item.as_dict() for item in next_transitions],
-            "source": source,
-            "valid_until": now_epoch + DEFAULT_VALIDITY_SECONDS,
-            "version": PROTOCOL_VERSION,
+            "posix": self._tzif_posix(raw),
             "zone": zone_name,
+        }
+        if tz_data["geoip_mismatch"]:
+            tz_data["geoip_zone"] = geoip_zone
+        return {
+            "data": {"boundary": self.boundary_version, "tzdata": self._tzdata_version()},
+            "generated": now_epoch,
+            "leap": self.leap_seconds.state(now_epoch),
+            "location": None if lat is None else {"lat": lat, "lon": lon, "radius_m": radius_m},
+            "refresh_after": now_epoch + DEFAULT_VALIDITY_SECONDS,
+            "source": source,
+            "tz": tz_data,
+            "version": PROTOCOL_VERSION,
         }
 
 
@@ -702,6 +743,27 @@ def parse_float_arg(name: str) -> float | None:
         return float(value)
     except ValueError as exc:
         raise ServiceError(400, f"invalid_{name}", f"{name} must be a decimal number") from exc
+
+
+def parse_precision() -> int | None:
+    raw = request.args.get("prec")
+    if raw is None:
+        return None
+    if not re.fullmatch(r"[0-6]", raw):
+        raise ServiceError(400, "invalid_prec", "prec must be an integer between 0 and 6")
+    return int(raw)
+
+
+def inferred_precision(raw: str) -> int:
+    """Preserve trailing decimal zeros; infer each axis when prec is absent.
+
+    Clamp to the supported maximum so older, higher-precision clients remain
+    accepted with a conservative rounding-cell estimate.
+    """
+    try:
+        return min(6, max(0, -Decimal(raw).as_tuple().exponent))
+    except (InvalidOperation, OverflowError, TypeError) as exc:
+        raise ServiceError(400, "invalid_prec", "Unable to infer coordinate precision") from exc
 
 
 def validate_coordinates(lat: float, lon: float) -> None:
@@ -774,7 +836,8 @@ def create_app() -> Flask:
     trust_proxy = _env_bool("TZINFO_TRUST_PROXY", False)
 
     app = Flask(__name__)
-    # Response keys are sorted (Flask's default), as the examples in API.md.
+    # Keep protocol keys alphabetical.
+    app.json.sort_keys = True
     app.extensions["tzinfo_service"] = service
 
     @app.errorhandler(ServiceError)
@@ -799,56 +862,44 @@ def create_app() -> Flask:
     def tzinfo_endpoint():
         lat = parse_float_arg("lat")
         lon = parse_float_arg("lon")
-
+        prec = parse_precision()
+        zone_arg = request.args.get("zone")
         if (lat is None) != (lon is None):
             raise ServiceError(400, "incomplete_coordinates", "lat and lon must be supplied together")
+        if zone_arg is not None and (lat is not None or prec is not None):
+            raise ServiceError(400, "conflicting_params", "zone cannot be combined with lat, lon or prec")
 
-        if lat is not None and lon is not None:
+        client_ip = get_client_ip(trust_proxy)
+        geoip = None
+        if zone_arg is not None:
+            # Pinned by name: no position, so nothing to be ambiguous about.
+            source = "pinned"
+            zone_name = service.pinned_zone(zone_arg)
+            radius_m, ambiguous = None, False
+        elif lat is not None and lon is not None:
             validate_coordinates(lat, lon)
             source = "gnss"
+            zone_name = service.timezone_from_coordinates(lat, lon)
+            lat_prec = prec if prec is not None else inferred_precision(request.args["lat"])
+            lon_prec = prec if prec is not None else inferred_precision(request.args["lon"])
+            radius_m, ambiguous = service.rounding_cell(lat, lon, lat_prec, lon_prec, zone_name)
+            geoip = service.optional_geoip_location(client_ip)
         else:
-            client_ip = get_client_ip(trust_proxy)
-            lat, lon = service.coordinates_from_ip(client_ip)
-            validate_coordinates(lat, lon)
             source = "geoip"
-
-        zone_name = service.timezone_from_coordinates(lat, lon)
-        now_epoch = int(datetime.now(timezone.utc).timestamp())
-        response = service.build_response(zone_name=zone_name, source=source, now_epoch=now_epoch)
-
-        logger.info("tzinfo source=%s zone=%s", source, zone_name)
-        logger.debug("tzinfo coordinates lat=%.6f lon=%.6f", lat, lon)
-        return jsonify(response)
-
-    @app.get(SPECIAL_PATH)
-    def special_endpoint():
-        special_id = request.args.get("id")
-        lat = parse_float_arg("lat")
-        lon = parse_float_arg("lon")
-
-        if (lat is None) != (lon is None):
-            raise ServiceError(400, "incomplete_coordinates", "lat and lon must be supplied together")
-
-        # No GeoIP here: city-level locations never fall inside geofences of
-        # a few hundred metres, so without coordinates or an id nothing can
-        # match and the answer is Special/None.
-        if lat is not None and lon is not None:
+            geoip = service.location_from_ip(client_ip)
+            lat, lon, radius_m = geoip.lat, geoip.lon, geoip.radius_m
             validate_coordinates(lat, lon)
+            zone_name = service.timezone_from_coordinates(lat, lon)
+            ambiguous = False
 
         now_epoch = int(datetime.now(timezone.utc).timestamp())
-        response = service.build_special_response(
-            now_epoch=now_epoch,
-            special_id=special_id,
-            lat=lat,
-            lon=lon,
+        response = service.build_response(
+            zone_name, source, now_epoch, lat=lat, lon=lon, radius_m=radius_m,
+            ambiguous=ambiguous, geoip_zone=geoip.zone if geoip else None,
         )
-        logger.info(
-            "special id=%s zone=%s",
-            special_id or "auto",
-            response["zone"],
-        )
-        if lat is not None and lon is not None:
-            logger.debug("special coordinates lat=%.6f lon=%.6f", lat, lon)
+        logger.info("tzinfo source=%s zone=%s", source, zone_name)
+        if lat is not None:
+            logger.debug("tzinfo coordinates lat=%.6f lon=%.6f", lat, lon)
         return jsonify(response)
 
     @app.get(HEALTH_PATH)
@@ -863,8 +914,7 @@ def create_app() -> Flask:
             "geoip": service.geoip_ready(),
             "leap_seconds": service.leap_seconds.ready(int(datetime.now(timezone.utc).timestamp())),
         }
-        # Leap-second data serves only /special?id=tai: reported, but stale
-        # tzdata does not make the clock-facing service unready.
+        # Missing, corrupt or expired leap data is reported but non-gating.
         ready = all(value for name, value in checks.items() if name != "leap_seconds")
         return jsonify({"status": "ready" if ready else "not_ready", **checks}), 200 if ready else 503
 

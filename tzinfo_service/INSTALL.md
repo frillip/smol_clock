@@ -41,12 +41,13 @@ dpkg-query -W tzdata
 test -r /usr/share/zoneinfo/leap-seconds.list
 ```
 
-The special-time endpoint derives UTC-TAI from the tzdata-provided
+The `leap` object in every `/tzinfo` response comes from the tzdata-provided
 `/usr/share/zoneinfo/leap-seconds.list`. The service does not download or
-hard-code leap-second state. Only `/special?id=tai` needs it. The file
+hard-code leap-second state, and checks the file's own SHA-1. The file
 expires about every six months, so keep the `tzdata` package updated, as
-the timezone rules need anyway. `/ready` reports an expired file but is not
-made unready by it.
+the timezone rules need anyway. A missing, invalid or expired file never
+fails a `/tzinfo` request, and `/ready` reports it but is not made unready
+by it.
 
 ## 2. Application directory
 
@@ -109,7 +110,6 @@ Expected routes include:
 /smol_clock/api/v1/tzinfo
 /smol_clock/api/v1/health
 /smol_clock/api/v1/ready
-/smol_clock/api/v1/special
 ```
 
 ## 4. MaxMind credentials and database directory
@@ -327,30 +327,18 @@ curl -fsS \
   'https://rubidium.darksky.io/smol_clock/api/v1/tzinfo?lat=51.5074&lon=-0.1278'
 ```
 
-Special-time geofence request:
+Pinned request:
 
 ```bash
 curl -fsS \
-  'https://rubidium.darksky.io/smol_clock/api/v1/special?lat=21.4224779&lon=39.8251832'
+  'https://rubidium.darksky.io/smol_clock/api/v1/tzinfo?zone=Europe/London'
 ```
 
-Explicit special request without coordinates:
-
-```bash
-curl -fsS \
-  'https://rubidium.darksky.io/smol_clock/api/v1/special?id=mecca_time'
-```
-
-TAI request without coordinates:
-
-```bash
-curl -fsS \
-  'https://rubidium.darksky.io/smol_clock/api/v1/special?id=tai'
-```
-
-The timezone response should contain `version`, `source`, `zone`, `generated`,
-`valid_until`, a one-entry `current` array, and `next`. Current and future state
-records use `transition_utc`, not `epoch`.
+Each response should contain `version` 1, `source`, `generated`,
+`refresh_after`, `data`, `location` (`null` when pinned), a `tz` object with
+the zone, a one-entry `current` array, `next`, `horizon_end` and `posix`, and a
+`leap` object with `file_valid` and `hash_valid` both true. [API.md](API.md)
+describes every field.
 
 ## 11. Updating an existing installation
 
