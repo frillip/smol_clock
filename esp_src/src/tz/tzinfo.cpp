@@ -654,6 +654,34 @@ bool tzinfo_set_zone(const char *name)
     return true;
 }
 
+void tzinfo_lookup_state(char *text, size_t size)
+{
+    text[0] = '\0';
+    if (!user_prefs.fields.rtzinfo.flags.enabled)
+    {
+        snprintf(text, size, "lookups off");
+    }
+    else if (tz.network_since_ms == 0)
+    {
+        snprintf(text, size, "offline: lookups wait for the network");
+    }
+    else if (tz.waiting_clock)
+    {
+        snprintf(text, size, "waiting for the time (certificates)");
+    }
+    else if (tz.pending || tz.force)
+    {
+        snprintf(text, size, "looking up");
+    }
+    else if (tz.lookups != 0 && !tz.last_ok)
+    {
+        int32_t due = (int32_t)(tz.next_lookup_ms - millis()) / 1000;
+
+        snprintf(text, size, "last lookup failed (%s), again in %ld s", tz.last_error,
+                 (long)(due < 0 ? 0 : due));
+    }
+}
+
 void tzinfo_init(Stream *output)
 {
     memset(&tz, 0, sizeof(tz));
@@ -900,6 +928,10 @@ void tzinfo_print(Stream *output, bool verbose)
     if (tz.waiting_clock)
     {
         output->printf(", waiting for the time (certificates)");
+    }
+    if (user_prefs.fields.rtzinfo.flags.enabled && tz.network_since_ms == 0)
+    {
+        output->printf(", OFFLINE: waiting for the network");
     }
     output->printf("\n");
     if (lookup_timing.have)

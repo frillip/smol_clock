@@ -53,6 +53,9 @@ void tzinfo_set_path(const char *path);
 // looks up at once. False, nothing changed, if the name is not valid
 // (user_prefs_tz_zone_valid()); whether the server knows it, the lookup says.
 bool tzinfo_set_zone(const char *name);
+// Why the zone held may not be current, or "": lookups off, offline (no
+// network), waiting for the time, a lookup under way, or the last failed.
+void tzinfo_lookup_state(char *text, size_t size);
 
 // The schedule held, valid or not.
 const TzSchedule *tzinfo_schedule(void);

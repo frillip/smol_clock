@@ -619,6 +619,10 @@ static void tz_precision(Stream *output, const Entry *entry, const Value *value)
 
 static void tz_zone(Stream *output, const Entry *entry, const Value *value)
 {
+    const TzSchedule *held = tzinfo_schedule();
+    char state[160];
+    bool pinned;
+
     (void)entry;
     if (value->given)
     {
@@ -629,15 +633,44 @@ static void tz_zone(Stream *output, const Entry *entry, const Value *value)
             output->printf("tz zone: \"%s\" is not a zone name (as Europe/London)\n", value->text);
             return;
         }
+        // The answer comes later, as "Time zone: <zone> (<source>)".
+        output->printf("tz zone: %s (%s), looking up\n", automatic ? "AUTO" : user_prefs_tz_zone,
+                       automatic ? "from the position, or GeoIP" : "pinned");
+        return;
     }
-    if (user_prefs_tz_zone[0] != '\0')
+    // ZONE (auto|pinned, from SOURCE [, cached]): the zone held now. Cached:
+    // kept from before the last start, no lookup answered since.
+    pinned = user_prefs_tz_zone[0] != '\0';
+    if (!held->valid)
     {
-        output->printf("tz zone: %s (pinned)\n", user_prefs_tz_zone);
+        output->printf("tz zone: %s (%s, none held yet)\n", pinned ? user_prefs_tz_zone : "AUTO",
+                       pinned ? "pinned" : "auto");
+        return;
     }
-    else
+    output->printf("tz zone: %s (%s", held->zone, pinned ? "pinned" : "auto");
+    if (held->source == SML_TZ_SOURCE_CACHE)
     {
-        output->printf("tz zone: AUTO (from the position, or GeoIP)\n");
+        output->printf(", cached");
     }
+    else if (!pinned && held->source != SML_TZ_SOURCE_PINNED)
+    {
+        output->printf(", from %s", pic_report_tz_source_name(held->source));
+    }
+    output->printf(")");
+    if (pinned && strcmp(held->zone, user_prefs_tz_zone) != 0)
+    {
+        output->printf(", %s pinned: no lookup has answered for it yet", user_prefs_tz_zone);
+    }
+    else if (!pinned && held->source == SML_TZ_SOURCE_PINNED)
+    {
+        output->printf(", from the pin: no lookup has answered since");
+    }
+    tzinfo_lookup_state(state, sizeof(state));
+    if (state[0] != '\0')
+    {
+        output->printf(", %s", state);
+    }
+    output->printf("\n");
 }
 
 static const Entry tz_entries[] = {

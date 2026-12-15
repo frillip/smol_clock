@@ -231,7 +231,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `tz server <host>`, `tz path <path>` | The tzinfo service |
 | `tz interval <time>` | Time between lookups, 15m–7d, default 1d |
 | `tz precision none\|0..6` | Decimal places of position sent, see [Location privacy](#location-privacy) |
-| `tz zone <zone>\|auto` | Pin the time zone by name (`Europe/London`, `Etc/GMT+12`) and look it up at once; no position is sent. `auto`: by position, or GeoIP |
+| `tz zone [<zone>\|auto]` | Pin the time zone by name (`Europe/London`, `Etc/GMT+12`) and look it up at once; no position is sent. `auto`: by position, or GeoIP. Alone: the zone held, auto or pinned, where it came from, or `cached` before the first lookup since start, and why it may not be current (offline, a lookup failing) (`tz zone: Europe/London (auto, from GNSS)`) |
 | `display [-v]` | The display mode, 12/24 hours, brightness, button and switch, and the alarm |
 | `display hhmm\|mmss\|ssmm\|yyyy\|mmdd\|delta\|uncertainty` | The display mode, the button steps through them for 20 seconds. `uncertainty` shows the time's ± bound (` 89n`, ` 1.5u`, `12.6m`) |
 | `display hours 12\|24` | 12- or 24-hour clock |

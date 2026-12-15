@@ -380,6 +380,23 @@ void tzinfo_set_path(const char *path)
 }
 char user_prefs_tz_zone[TZ_ZONE_SIZE];
 static int zone_lookups;
+static TzSchedule held_schedule;
+static const char *lookup_state = "";
+const TzSchedule *tzinfo_schedule(void)
+{
+    return &held_schedule;
+}
+void tzinfo_lookup_state(char *text, size_t size)
+{
+    snprintf(text, size, "%s", lookup_state);
+}
+static void hold(const char *zone, uint8_t source)
+{
+    memset(&held_schedule, 0, sizeof(held_schedule));
+    held_schedule.valid = true;
+    held_schedule.source = source;
+    strcpy(held_schedule.zone, zone);
+}
 bool tzinfo_set_zone(const char *name)
 {
     // As tzinfo.cpp, with the name check reduced to what the test needs.
@@ -1026,17 +1043,40 @@ static void test_esp(void)
     CHECK(user_prefs.fields.rtzinfo.gnss_accuracy == 3);
     out = run("tz precision 7");
     CHECK(user_prefs.fields.rtzinfo.gnss_accuracy == 3 && contains(out, "bad value"));
+    // Nothing held yet, then each source.
     out = run("tz zone");
-    CHECK(out == "tz zone: AUTO (from the position, or GeoIP)\n" && zone_lookups == 0);
+    CHECK(out == "tz zone: AUTO (auto, none held yet)\n" && zone_lookups == 0);
+    hold("Europe/London", SML_TZ_SOURCE_CACHE);
+    CHECK(run("tz zone") == "tz zone: Europe/London (auto, cached)\n");
+    hold("Europe/London", SML_TZ_SOURCE_GNSS);
+    CHECK(run("tz zone") == "tz zone: Europe/London (auto, from GNSS)\n");
+    hold("Europe/London", SML_TZ_SOURCE_GEOIP);
+    lookup_state = "looking up";
+    CHECK(run("tz zone") == "tz zone: Europe/London (auto, from GEOIP), looking up\n");
+    lookup_state = "offline: lookups wait for the network";
+    CHECK(run("tz zone") ==
+          "tz zone: Europe/London (auto, from GEOIP), offline: lookups wait for the network\n");
+    lookup_state = "";
+
+    // Pinning answers at once; the zone comes with the lookup.
     out = run("tz zone Etc/GMT+12");
-    CHECK(out == "tz zone: Etc/GMT+12 (pinned)\n" &&
+    CHECK(out == "tz zone: Etc/GMT+12 (pinned), looking up\n" &&
           strcmp(user_prefs_tz_zone, "Etc/GMT+12") == 0 && zone_lookups == 1);
+    CHECK(run("tz zone") ==
+          "tz zone: Europe/London (pinned), Etc/GMT+12 pinned: no lookup has answered for it yet\n");
+    hold("Etc/GMT+12", SML_TZ_SOURCE_PINNED);
+    CHECK(run("tz zone") == "tz zone: Etc/GMT+12 (pinned)\n");
+    hold("Etc/GMT+12", SML_TZ_SOURCE_CACHE);
+    CHECK(run("tz zone") == "tz zone: Etc/GMT+12 (pinned, cached)\n");
+    hold("Etc/GMT+12", SML_TZ_SOURCE_PINNED);
     out = run("tz zone a?b");
     CHECK(contains(out, "is not a zone name") && strcmp(user_prefs_tz_zone, "Etc/GMT+12") == 0 &&
           zone_lookups == 1);
     out = run("tz zone AUTO");
-    CHECK(out == "tz zone: AUTO (from the position, or GeoIP)\n" && user_prefs_tz_zone[0] == '\0' &&
-          zone_lookups == 2);
+    CHECK(out == "tz zone: AUTO (from the position, or GeoIP), looking up\n" &&
+          user_prefs_tz_zone[0] == '\0' && zone_lookups == 2);
+    CHECK(run("tz zone") == "tz zone: Etc/GMT+12 (auto), from the pin: no lookup has answered since\n");
+    memset(&held_schedule, 0, sizeof(held_schedule));
     run("tz interval 1d");
     CHECK(user_prefs.fields.rtzinfo.interval == 86400);
     run("tz lookup");
