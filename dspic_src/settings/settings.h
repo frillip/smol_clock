@@ -60,7 +60,7 @@
  * when the power goes counts as much as the time off (10 ppm of an hour is
  * 36 ms, of a day 864 ms). Hourly costs nothing: the flash lasts a century.
  *
- * All four are records in the store (settings/store.h). Writing to flash stops
+ * All five (with the receiver's position, below) are records in the store (settings/store.h). Writing to flash stops
  * the CPU (drivers/flash.h), so settings_service() writes only when told
  * the moment is quiet: once an epoch, late in the second, away from the
  * epoch's work, the GNSS burst and the ESP's per-second traffic, with the
@@ -73,12 +73,26 @@
 #include <stdint.h>
 
 #include "../../common/sml_proto.h"
+#include "../gnss/gnss_aid.h"
 
 // The store's record types.
 #define SETTINGS_RECORD_SETTINGS   1U
 #define SETTINGS_RECORD_TIMEZONE   2U
 #define SETTINGS_RECORD_OSCILLATOR 3U
 #define SETTINGS_RECORD_RTC        4U
+#define SETTINGS_RECORD_POSITION   5U // aiding: the receiver's position, on/off (gnss_aid.h)
+
+// The aiding record: version (u16), flags (u16, bit 0 a position held:
+// clear after "gnss position forget"; bit 1 aiding off), latitude and longitude (i32, 1e-7
+// degree), height above the ellipsoid (i32, mm), horizontal accuracy (u32,
+// mm), UTC when recorded (u32, 0 unknown). Written when gnss.c hands over a
+// change (a new position, normally once per site; forgotten; on or off), at
+// the next quiet moment. None stored: no position, aiding on.
+#define SETTINGS_POSITION_VERSION      1U
+#define SETTINGS_POSITION_BYTES        24U
+#define SETTINGS_POSITION_HELD         0x0001U
+#define SETTINGS_POSITION_AID_OFF      0x0002U
+#define SETTINGS_POSITION_RETRY_EPOCHS 60UL // after a failure
 
 // The settings record: version, STAT-SETTINGS as on the wire (its flags
 // zero), the debug mask, reserved.
@@ -159,11 +173,13 @@ typedef struct
     uint8_t oscillator_seeded;    // ... from which entry (SETTINGS_OSC_ENTRY_*)
     bool oscillator_reseeded;     // ... again, at the board temperature
     bool rtc_restored;        // ... and the RTC's measurement
+    bool position_restored;   // ... and the receiver's position
     uint32_t saves;           // settings records written
     uint32_t timezone_saves;
     uint32_t oscillator_saves;     // GNSS entries written
     uint32_t oscillator_ntp_saves; // NTP entries written
     uint32_t rtc_saves;
+    uint32_t position_saves;
     uint32_t save_failures;
 } SettingsStats;
 
@@ -195,6 +211,11 @@ void settings_save(void);
 bool settings_save_pending(void);
 // The outcome of the latest save: SML_ERROR_NONE, STORAGE or VERIFY.
 uint8_t settings_save_error(void);
+
+// The aiding record from the store; false if none (then no position, on).
+bool settings_aid_record(GnssAidRecord *record);
+// Stores it at the next quiet moment.
+void settings_aid_record_save(const GnssAidRecord *record);
 
 // Once an epoch. quiet: flash may be written now (see above).
 void settings_service(uint32_t epoch, bool quiet);

@@ -85,7 +85,7 @@ typedef struct
     uint8_t flags;                    // GNSS_ITEM_*
 } GnssSetupItem;
 
-#define GNSS_SETUP_ITEMS 26U
+#define GNSS_SETUP_ITEMS 27U
 
 // What was read of one item. The read bits say which layers answered for it.
 #define GNSS_READ_BEFORE 0x01U // RAM, before anything was set

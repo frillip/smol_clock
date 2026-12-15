@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.12 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 12) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.13 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 13) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -734,7 +734,7 @@ Commands run by the PIC:
 | 0x0030 | `RESYNC` | — | ✓ (2.4) Every source judged again and the choice made again, at the next epoch: each source's record starts afresh, holdover is dropped, and the clock free runs on its learnt frequency, counting the time of day on, until a source qualifies again (3 epochs). The best by bound is then taken up as at start-up, slewed onto if the loop was tracking and its edge is close, else stepped. TIME-PIC `last_sync_cause` RESYNC. ACK at once |
 | 0x0031 | `RESET` | — | ✓ ACK, flush, then software reset |
 | 0x0032 | `ENTER_BOOTLOADER` | — | ✓ ACK, then a reset into the SPL, which starts `HELD` ([Entering the SPL](#entering-the-spl)). NACK BUSY while a settings save is pending, NACK STATE without the IPL's mailbox or a usable SPL (intact and not rejected) |
-| 0x0040 | `GNSS` | `SML_GNSS_*` | ✓ (2.11) The receiver's configuration (below). ACCEPTED, then the report as STAT-DEBUG text, then ACK, or NACK `VERIFY` (the receiver refused, did not answer, or read back otherwise) or `STORAGE` (save: the flash layer refused, RAM and BBR set). Within about 4 s of the ACCEPTED. At once: NACK `BUSY` while one is under way, `STATE` with no receiver identified, `UNSUPPORTED` for a receiver whose keys are not known, `ARGUMENT` for another operation. The resets (2.12): no ACCEPTED, ACK once sent (with a STAT-DEBUG line saying so), or at once NACK `BUSY` (a configuration operation under way, or the UART full) or `STATE`; the fix's loss and return follow as STAT-DEBUG text, unasked but for this command |
+| 0x0040 | `GNSS` | `SML_GNSS_*` | ✓ (2.11) The receiver's configuration (below). ACCEPTED, then the report as STAT-DEBUG text, then ACK, or NACK `VERIFY` (the receiver refused, did not answer, or read back otherwise) or `STORAGE` (save: the flash layer refused, RAM and BBR set). Within about 4 s of the ACCEPTED. At once: NACK `BUSY` while one is under way, `STATE` with no receiver identified, `UNSUPPORTED` for a receiver whose keys are not known, `ARGUMENT` for another operation. The resets (2.12): no ACCEPTED, ACK once sent (with a STAT-DEBUG line saying so), or at once NACK `BUSY` (a configuration operation under way, or the UART full) or `STATE`; the fix's loss and return follow as STAT-DEBUG text, unasked but for this command. Aiding (2.13): ACK once done, or at once NACK `BUSY` (a configuration operation under way) or `STATE` (`SML_GNSS_AID` with no receiver identified); what is sent and the receiver's answers follow as STAT-DEBUG text |
 
 `SHOW` topics:
 
@@ -759,6 +759,10 @@ Commands run by the PIC:
 | 3 | `SML_GNSS_RESET_HOT` | (2.12) Restarts the receiver's GNSS (UBX-CFG-RST, navBbrMask 0x0000, resetMode 0x02: GNSS only, the RAM configuration kept), keeping all it knows. Then prints when the fix goes and comes back (the time to first fix), or that it was not lost within 10 s, or not back within 20 min |
 | 4 | `SML_GNSS_RESET_WARM` | (2.12) As hot, forgetting the ephemeris (navBbrMask 0x0001) |
 | 5 | `SML_GNSS_RESET_COLD` | (2.12) As hot, forgetting everything (navBbrMask 0xFFFF): almanac, position, time, UTC parameters and leap seconds |
+| 6 | `SML_GNSS_AID` | (2.13) At the next epoch, sends the receiver its recorded position (UBX-MGA-INI-POS_LLH) and the clock's time for the epoch edge just passed (MGA-INI-TIME_UTC on EXTINT0), whatever its fix; then prints the answers (MGA-ACK, with CFG-NAVSPG-ACKAIDING on) |
+| 7 | `SML_GNSS_AID_ON` | (2.13) Aiding by itself again: at start without a fix after 5 s, and 2 s after each reset. The default; on or off is kept in the PIC's flash with the recorded position |
+| 8 | `SML_GNSS_AID_OFF` | (2.13) No aiding but on command: to time a start without it |
+| 9 | `SML_GNSS_POSITION_FORGET` | (2.13) Drops the recorded position (a clock moved far); recorded again at the next good fix |
 
 Running settings, written by CMD-SETTINGS or from the menu, take effect at once and are kept over a reset only once saved (`SAVE`, or CMD-SETTINGS with `SML_WRITE_PERSIST`). STAT-SETTINGS shows `DIRTY` until then. The debug mask (`SET_DEBUG`) is saved with them, though it is not in the settings body and does not change the revision.
 

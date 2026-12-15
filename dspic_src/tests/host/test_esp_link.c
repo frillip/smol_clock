@@ -314,6 +314,20 @@ bool gnss_setup_done(GnssSetupResult *result)
 
 // "gnss reset": what the stand-in answers, and what it was asked.
 static GnssSetupResult reset_refuse = GNSS_SETUP_OK;
+static GnssSetupResult aid_refuse = GNSS_SETUP_OK;
+static int aid_commands;
+static GnssAidCommand aid_command;
+GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms)
+{
+    (void)now_ms;
+    if (aid_refuse != GNSS_SETUP_OK)
+    {
+        return aid_refuse;
+    }
+    aid_command = command;
+    aid_commands++;
+    return GNSS_SETUP_OK;
+}
 static int resets_sent;
 static GnssResetKind reset_kind;
 
@@ -741,8 +755,33 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
             {GNSS_SETUP_REFUSED, SML_RESULT_NACK, SML_ERROR_VERIFY},
         };
 
-        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_RESET_COLD + 1U, SML_RESULT_NACK,
+        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_POSITION_FORGET + 1U, SML_RESULT_NACK,
                              SML_ERROR_ARGUMENT));
+        // Aiding: answered at once, each as asked (2.13).
+        {
+            static const struct
+            {
+                uint32_t argument;
+                GnssAidCommand command;
+            } aids[] = {{SML_GNSS_AID, GNSS_AID_SEND},
+                        {SML_GNSS_AID_ON, GNSS_AID_ON},
+                        {SML_GNSS_AID_OFF, GNSS_AID_OFF},
+                        {SML_GNSS_POSITION_FORGET, GNSS_AID_FORGET}};
+
+            for (unsigned i = 0; i < sizeof aids / sizeof aids[0]; i++)
+            {
+                CHECK(command_result(SML_USER_GNSS, (uint16_t)(60 + i), aids[i].argument,
+                                     SML_RESULT_ACK, SML_ERROR_NONE) &&
+                      aid_commands == (int)i + 1 && aid_command == aids[i].command);
+            }
+            aid_refuse = GNSS_SETUP_NO_RECEIVER;
+            CHECK(command_result(SML_USER_GNSS, 64, SML_GNSS_AID, SML_RESULT_NACK,
+                                 SML_ERROR_STATE));
+            aid_refuse = GNSS_SETUP_BUSY;
+            CHECK(command_result(SML_USER_GNSS, 65, SML_GNSS_AID, SML_RESULT_NACK, SML_ERROR_BUSY));
+            aid_refuse = GNSS_SETUP_OK;
+            CHECK(aid_commands == 4);
+        }
         // Resets: answered at once (no ACCEPTED), each kind as asked.
         CHECK(command_result(SML_USER_GNSS, 70, SML_GNSS_RESET_HOT, SML_RESULT_ACK,
                              SML_ERROR_NONE) &&
@@ -780,6 +819,8 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
             CHECK(command_result(SML_USER_GNSS, 91, SML_GNSS_RESET_COLD, SML_RESULT_NACK,
                                  SML_ERROR_BUSY) &&
                   resets_sent == 3);
+            CHECK(command_result(SML_USER_GNSS, 92, SML_GNSS_AID, SML_RESULT_NACK, SML_ERROR_BUSY) &&
+                  aid_commands == 4);
             service();
             CHECK(sent_count == 0 && gnss_reports == reports); // still running
             gnss_outcome = endings[i].outcome;

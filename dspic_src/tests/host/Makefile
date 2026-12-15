@@ -11,7 +11,7 @@ C := ../../console
 G := ../../gnss
 S := ../../sync
 GNSS_SOURCES := $(C)/text.c host_console.c ../../platform/utc.c $(G)/ubx_parser.c $(G)/ubx_decode.c $(G)/ubx_encode.c $(G)/gnss_epoch.c \
-                $(G)/gnss_detect.c $(G)/gnss_setup.c $(G)/gnss_reset.c $(G)/gnss.c
+                $(G)/gnss_detect.c $(G)/gnss_setup.c $(G)/gnss_reset.c $(G)/gnss_aid.c $(G)/gnss.c
 
 all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler test_acquire test_sync test_sources test_monitor test_console test_gnss test_uart2 \
      test_display test_scheduler test_sml test_timezone test_esp_link test_esp_report test_i2c test_rtc \

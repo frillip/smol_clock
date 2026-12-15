@@ -57,5 +57,12 @@ void sim_set_reset_outage_ms(uint32_t outage_ms);
 uint32_t sim_resets(uint16_t *mask, uint8_t *mode);
 // As a provisioned receiver: set a CFG-MSGOUT rate directly.
 void sim_set_message_rate(uint32_t key, uint32_t rate);
+// MGA-INI received: which 0 POS_LLH, 1 TIME_UTC; the count, and the last
+// payload (24 bytes, POS_LLH's 20 then zeros) if payload is not NULL.
+uint32_t sim_mga_received(int which, uint8_t payload[24]);
+// What NAV-POSLLH reports from now on.
+void sim_set_position(int32_t lat_e7, int32_t lon_e7, uint32_t hacc_mm);
+// MGA-ACK answers "not accepted" (infoCode 2).
+void sim_set_mga_refuse(bool refuse);
 
 #endif

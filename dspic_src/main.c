@@ -264,7 +264,7 @@ static void service_controls(void)
 // begun: local time, as the display shows it.
 static void sound_epoch(void)
 {
-    const SyncTime *time = &sync_status()->time;
+    const SyncTime *sync_time = &sync_status()->time;
     TimezoneOffset zone;
     uint32_t local;
 
@@ -328,6 +328,28 @@ static void run_epoch(const TimingSnapshot *snapshot)
         bound_ns = SYNC_BOUND_NONE;
     }
     source_rtc_epoch(snapshot, &sync_status()->time, sync_is_synchronised(), bound_ns);
+    {
+        // Aiding the receiver, when due: this epoch's UTC and bound, 1 ms
+        // after its edge (gnss_aid.h). And a new position record to keep.
+        const SyncTime *sync_time = &sync_status()->time;
+        SML_TIME_LEAP_PAYLOAD link_leap;
+        GnssAidClock aid_clock;
+        GnssAidRecord record;
+
+        aid_clock.time_known = sync_time->known;
+        aid_clock.leap_second = sync_time->leap_second;
+        aid_clock.utc_seconds = sync_time->utc_seconds;
+        aid_clock.bound_valid = bound_ns != SYNC_BOUND_NONE;
+        aid_clock.bound_ns = bound_ns;
+        aid_clock.tai_known =
+            esp_link_leap(&link_leap) && (link_leap.flags & SML_LEAP_VALID) != 0U;
+        aid_clock.tai_minus_utc_s = aid_clock.tai_known ? link_leap.tai_utc_s : 0;
+        gnss_aid_epoch(&aid_clock, epoch_timer_ms());
+        if (gnss_take_aid_record(&record))
+        {
+            settings_aid_record_save(&record);
+        }
+    }
     prepare_display();
     menu_epoch();
     sync_tuning_epoch(snapshot, &update);
@@ -522,6 +544,13 @@ int main(void)
     flash_set_clock(pps_capture_timebase);
     flash_set_resume_hook(epoch_timer_resume);
     settings_init();
+    {
+        // The receiver's last good position, for aiding (gnss_aid.h).
+        GnssAidRecord record;
+
+        (void)settings_aid_record(&record); // none: no position, aiding on
+        gnss_set_aid_record(&record);
+    }
     // The SPL's pages, for the ESP's SPL update; the IPL's CRC-32 service
     // when the IPL is there (without it 0x000200 is not code).
     {

@@ -1131,6 +1131,395 @@ static void test_reset(void)
 }
 
 
+
+// ---- Aiding ------------------------------------------------------------------
+
+// UBX checksum, worked here as the spec gives it (Fletcher-8 over class to
+// the payload's end), not with the encoder's own.
+static void spec_checksum(const uint8_t *frame, uint16_t length, uint8_t *a, uint8_t *b)
+{
+    *a = 0U;
+    *b = 0U;
+    for (uint16_t i = 2; i < length - 2U; i++)
+    {
+        *a = (uint8_t)(*a + frame[i]);
+        *b = (uint8_t)(*b + *a);
+    }
+}
+
+static GnssAidClock aid_clock_at(uint32_t utc, uint32_t bound_ns)
+{
+    GnssAidClock clock;
+
+    memset(&clock, 0, sizeof(clock));
+    clock.time_known = true;
+    clock.utc_seconds = utc;
+    clock.bound_valid = true;
+    clock.bound_ns = bound_ns;
+    clock.tai_known = true;
+    clock.tai_minus_utc_s = 37;
+    return clock;
+}
+
+static GnssPosition position_of(int32_t lat_e7, int32_t lon_e7)
+{
+    GnssPosition p;
+
+    memset(&p, 0, sizeof(p));
+    p.valid = true;
+    p.latitude_e7 = lat_e7;
+    p.longitude_e7 = lon_e7;
+    p.height_mm = 70000;
+    p.horizontal_accuracy_mm = 2500;
+    return p;
+}
+
+static void test_aid_encode(void)
+{
+    GnssPosition p = position_of(516600000, -8400000);
+    uint8_t frame[GNSS_AID_TIME_FRAME_LENGTH];
+    uint8_t a;
+    uint8_t b;
+    // POS_LLH: type 1, lat 51.66, lon -0.84, alt 7000 cm, posAcc 250 + 10000 cm.
+    static const uint8_t pos[] = {0xB5, 0x62, 0x13, 0x40, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00,
+                                  0xC0, 0xB0, 0xCA, 0x1E, // 516600000
+                                  0x80, 0xD3, 0x7F, 0xFF, // -8400000
+                                  0x58, 0x1B, 0x00, 0x00, // 7000
+                                  0x0A, 0x28, 0x00, 0x00}; // 10250
+    // TIME_UTC: 2026-12-14T20:29:44Z, ref EXTINT0 | fall | last, GPS-UTC 18,
+    // tAcc 0 s + 1,001,000 ns.
+    static const uint8_t time[] = {0xB5, 0x62, 0x13, 0x40, 0x18, 0x00, 0x10, 0x00, 0x31, 0x12,
+                                   0xEA, 0x07, 0x0C, 0x0E, 0x14, 0x1D, 0x2C, 0x00,
+                                   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                   0x28, 0x46, 0x0F, 0x00}; // 1001000
+
+    printf("aiding: frames\n");
+    CHECK(gnss_aid_encode_position(&p, frame) == GNSS_AID_POS_FRAME_LENGTH);
+    CHECK(memcmp(frame, pos, sizeof(pos)) == 0);
+    spec_checksum(frame, GNSS_AID_POS_FRAME_LENGTH, &a, &b);
+    CHECK(frame[GNSS_AID_POS_FRAME_LENGTH - 2] == a && frame[GNSS_AID_POS_FRAME_LENGTH - 1] == b);
+    CHECK(gnss_aid_encode_time(1797280184UL, 1001000UL, 18, true, frame) ==
+          GNSS_AID_TIME_FRAME_LENGTH);
+    CHECK(memcmp(frame, time, sizeof(time)) == 0);
+    spec_checksum(frame, GNSS_AID_TIME_FRAME_LENGTH, &a, &b);
+    CHECK(frame[GNSS_AID_TIME_FRAME_LENGTH - 2] == a && frame[GNSS_AID_TIME_FRAME_LENGTH - 1] == b);
+    // V3's rising edge, unknown leap seconds, a bound over a second.
+    CHECK(gnss_aid_encode_time(1797280184UL, 2500000000UL, GNSS_AID_LEAP_UNKNOWN, false, frame) ==
+          GNSS_AID_TIME_FRAME_LENGTH);
+    CHECK(frame[8] == 0x21 && frame[9] == 0x80 && frame[22] == 0x02 && frame[23] == 0x00 &&
+          frame[26] == 0x00 && frame[27] == 0x65 && frame[28] == 0xCD && frame[29] == 0x1D);
+
+    printf("aiding: accuracy and leap seconds\n");
+    {
+        uint32_t acc = 0;
+        CHECK(!gnss_aid_time_accuracy(false, 100, &acc));
+        CHECK(!gnss_aid_time_accuracy(true, GNSS_AID_TIME_BOUND_MAX_NS + 1UL, &acc));
+        CHECK(gnss_aid_time_accuracy(true, 106, &acc) && acc == 106 + GNSS_AID_TIME_MARGIN_NS);
+    }
+    CHECK(gnss_aid_leap_seconds(true, 37, true, 17) == 18); // the ESP's first
+    CHECK(gnss_aid_leap_seconds(false, 0, true, 18) == 18);
+    CHECK(gnss_aid_leap_seconds(false, 0, false, 0) == GNSS_AID_LEAP_UNKNOWN);
+    CHECK(gnss_aid_leap_seconds(true, 5, false, 0) == GNSS_AID_LEAP_UNKNOWN); // nonsense
+
+    printf("aiding: distances\n");
+    {
+        GnssPosition q;
+        // 0.001 degree of latitude: 111.3 m; of longitude at 51.66 N: 69.0 m.
+        q = position_of(516610000, -8400000);
+        CHECK(gnss_aid_distance_m(&p, &q) == 111);
+        q = position_of(516600000, -8390000);
+        CHECK(gnss_aid_distance_m(&p, &q) >= 68 && gnss_aid_distance_m(&p, &q) <= 69);
+        q = position_of(516610000, -8390000); // 131.0 m
+        CHECK(gnss_aid_distance_m(&p, &q) >= 130 && gnss_aid_distance_m(&p, &q) <= 131);
+        q = position_of(526600000, -8400000);
+        CHECK(gnss_aid_distance_m(&p, &q) == INT32_MAX);
+        // Across the antimeridian: 0.002 degree at the equator, 222.6 m.
+        p = position_of(0, 1799990000);
+        q = position_of(0, -1799990000);
+        CHECK(gnss_aid_distance_m(&p, &q) == 222);
+        // At the pole, longitude means nothing.
+        p = position_of(900000000, 0);
+        q = position_of(900000000, 1000000);
+        CHECK(gnss_aid_distance_m(&p, &q) == 0);
+    }
+}
+
+static void test_aid_answers(void)
+{
+    GnssAid aid;
+    uint8_t ack[UBX_MGA_ACK_LENGTH] = {1, 0, 0, UBX_ID_MGA_INI, UBX_MGA_INI_TYPE_TIME_UTC, 0, 0, 0};
+
+    printf("aiding: answers\n");
+    gnss_aid_init(&aid);
+    CHECK(!gnss_aid_ack(&aid, ack, sizeof(ack))); // nothing sent
+    gnss_aid_request(&aid, GNSS_AID_WHY_COMMAND, 100);
+    gnss_aid_sent(&aid, true, true, 1797280184UL, 1106, 18, false, 100);
+    CHECK(gnss_aid_ack(&aid, ack, sizeof(ack)) && aid.time.answer == GNSS_AID_ANSWER_ACCEPTED);
+    CHECK(!gnss_aid_ack(&aid, ack, sizeof(ack))); // answered already
+    ack[0] = 0;
+    ack[2] = 2;
+    ack[4] = UBX_MGA_INI_TYPE_POS_LLH;
+    CHECK(gnss_aid_ack(&aid, ack, sizeof(ack)) && aid.position.answer == GNSS_AID_ANSWER_REFUSED &&
+          aid.position.info_code == 2);
+    CHECK(gnss_aid_service(&aid, true, false, 200)); // both in: its line, once
+    CHECK(!gnss_aid_service(&aid, true, false, 300));
+    ack[3] = 0x41; // another MGA message
+    CHECK(!gnss_aid_ack(&aid, ack, sizeof(ack)));
+    CHECK(!gnss_aid_ack(&aid, ack, 7));
+
+    // Unanswered: "no answer" after the wait.
+    gnss_aid_sent(&aid, true, false, 0, 0, GNSS_AID_LEAP_UNKNOWN, false, 1000);
+    CHECK(aid.time.answer == GNSS_AID_ANSWER_NONE);
+    CHECK(!gnss_aid_service(&aid, true, false, 1000 + GNSS_AID_ACK_WAIT_MS - 1));
+    CHECK(gnss_aid_service(&aid, true, false, 1000 + GNSS_AID_ACK_WAIT_MS));
+    CHECK(aid.position.answer == GNSS_AID_ANSWER_NO_ANSWER);
+    gnss_aid_print_answers(&aid);
+
+    // At start: once, only without a fix by then, only if automatic.
+    gnss_aid_init(&aid);
+    (void)gnss_aid_service(&aid, true, false, 5000);
+    (void)gnss_aid_service(&aid, true, false, 5000 + GNSS_AID_START_WAIT_MS - 1);
+    CHECK(!aid.requested);
+    (void)gnss_aid_service(&aid, true, false, 5000 + GNSS_AID_START_WAIT_MS);
+    CHECK(aid.requested && aid.why == GNSS_AID_WHY_START);
+    CHECK(!gnss_aid_due(&aid, true, 20000) && !aid.requested); // a fix meanwhile: withdrawn
+    (void)gnss_aid_service(&aid, true, false, 60000);
+    CHECK(!aid.requested); // once per start
+    gnss_aid_init(&aid);
+    (void)gnss_aid_service(&aid, true, true, 1000); // a fix in time
+    (void)gnss_aid_service(&aid, true, false, 1000 + GNSS_AID_START_WAIT_MS);
+    CHECK(!aid.requested);
+    gnss_aid_init(&aid);
+    gnss_aid_set_automatic(&aid, false);
+    (void)gnss_aid_service(&aid, true, false, 1000);
+    (void)gnss_aid_service(&aid, true, false, 1000 + GNSS_AID_START_WAIT_MS);
+    CHECK(!aid.requested);
+
+    // After a reset: not before its wait; on command: whatever the fix.
+    gnss_aid_init(&aid);
+    gnss_aid_request(&aid, GNSS_AID_WHY_RESET, 10000);
+    CHECK(!gnss_aid_due(&aid, true, 10000 + GNSS_AID_RESET_WAIT_MS - 1) && aid.requested);
+    CHECK(gnss_aid_due(&aid, false, 10000 + GNSS_AID_RESET_WAIT_MS));
+    gnss_aid_request(&aid, GNSS_AID_WHY_COMMAND, 20000);
+    CHECK(gnss_aid_due(&aid, true, 20000));
+}
+
+static bool take(GnssPosition *record)
+{
+    GnssAidRecord taken;
+
+    if (!gnss_take_aid_record(&taken))
+    {
+        return false;
+    }
+    *record = taken.position;
+    CHECK(taken.automatic == gnss_state()->aid.automatic);
+    return true;
+}
+
+static void set_stored(const GnssPosition *position, bool automatic)
+{
+    GnssAidRecord record;
+
+    record.position = *position;
+    record.automatic = automatic;
+    gnss_set_aid_record(&record);
+}
+
+static void test_aid_record(void)
+{
+    const GnssState *g = gnss_state();
+    GnssAidRecord taken;
+    GnssPosition record;
+    uint32_t records;
+
+    (void)taken;
+
+    printf("aiding: the position record\n");
+    boot_configured_receiver(true);
+    run_until(now + 3000);
+    CHECK(gnss_has_fix(now));
+    // None stored: the first good fix is recorded, then not again.
+    CHECK(take(&record) && record.valid &&
+          record.latitude_e7 == 516600000 && record.longitude_e7 == -8400000 &&
+          record.height_mm == 70000 && record.horizontal_accuracy_mm == 2500U &&
+          record.utc_seconds >= 1791900000UL);
+    run_until(now + 5000);
+    CHECK(!take(&record));
+    records = g->aid.position_records;
+    // 89 m: kept. 222 m: recorded again.
+    sim_set_position(516608000, -8400000, 2500);
+    run_until(now + 3000);
+    CHECK(!take(&record) && g->aid.position_records == records);
+    sim_set_position(516620000, -8400000, 2500);
+    run_until(now + 3000);
+    CHECK(take(&record) && record.latitude_e7 == 516620000);
+    // Not worth it: 30 m accuracy. Twice as good: recorded.
+    sim_set_position(516620000, -8400000, 30000);
+    run_until(now + 3000);
+    CHECK(!take(&record));
+    sim_set_position(516620000, -8400000, 1200);
+    run_until(now + 3000);
+    CHECK(take(&record) && record.horizontal_accuracy_mm == 1200U);
+    // Forgotten: handed over as none, then the next good fix recorded.
+    CHECK(gnss_aid_command(GNSS_AID_FORGET, now) == GNSS_SETUP_OK);
+    CHECK(take(&record) && !record.valid);
+    run_until(now + 2000);
+    CHECK(take(&record) && record.valid);
+    // A stored record at start is not recorded again.
+    boot_configured_receiver(true);
+    record = position_of(516600000, -8400000);
+    set_stored(&record, true);
+    run_until(now + 5000);
+    CHECK(!take(&record));
+}
+
+// Every epoch, as main.c: the clock's second just passed.
+static void run_epochs(uint32_t until, uint32_t *utc, uint32_t bound_ns)
+{
+    while (now < until)
+    {
+        GnssAidClock clock = aid_clock_at(*utc, bound_ns);
+
+        run_until(now + 1000U);
+        (*utc)++;
+        clock.utc_seconds = *utc;
+        gnss_aid_epoch(&clock, now);
+    }
+}
+
+static void test_aid_sending(void)
+{
+    const GnssState *g = gnss_state();
+    GnssPosition stored = position_of(516600000, -8400000);
+    uint8_t payload[24];
+    uint32_t utc = 1791900100UL;
+    uint32_t sent_utc;
+
+    printf("aiding: sending\n");
+    // A receiver without a fix at start, set up (ACKAIDING on): position and
+    // time once the wait is over, both accepted.
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    set_stored(&stored, true);
+    run_until(now + 2500);
+    CHECK(run_setup(GNSS_SETUP_SETUP, false) == GNSS_SETUP_OK);
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_NAVSPG_ACKAIDING, 1));
+    run_epochs(now + GNSS_AID_START_WAIT_MS + 1000U, &utc, 106);
+    // Not before the wait after identification, and within an epoch of it.
+    CHECK(g->aid.sent_any && g->aid.sent_why == GNSS_AID_WHY_START &&
+          g->aid.sent_ms - g->aid.identified_ms >= GNSS_AID_START_WAIT_MS &&
+          g->aid.sent_ms - g->aid.identified_ms <= GNSS_AID_START_WAIT_MS + 1000U);
+    CHECK(sim_mga_received(0, payload) == 1U && sim_mga_received(1, NULL) == 1U);
+    CHECK(payload[0] == UBX_MGA_INI_TYPE_POS_LLH && payload[4] == 0xC0 && payload[5] == 0xB0 &&
+          payload[7] == 0x1E);
+    sent_utc = g->aid.time_utc;
+    (void)sim_mga_received(1, payload);
+    {
+        UtcCivil civil;
+        utc_to_civil(sent_utc, false, &civil);
+        CHECK(payload[2] == 0x31 && payload[3] == 18 && payload[4] == (civil.year & 0xFF) &&
+              payload[8] == civil.hour && payload[9] == civil.minute && payload[10] == civil.second);
+        CHECK(payload[20] == (uint8_t)(1106U & 0xFF) && payload[21] == (uint8_t)(1106U >> 8));
+    }
+    run_until(now + 500);
+    CHECK(g->aid.sent_why == GNSS_AID_WHY_START && g->aid.position.answer == GNSS_AID_ANSWER_ACCEPTED &&
+          g->aid.time.answer == GNSS_AID_ANSWER_ACCEPTED && g->aid.reported);
+    run_epochs(now + 10000U, &utc, 106);
+    CHECK(sim_mga_received(0, NULL) == 1U); // once
+    gnss_print(now, true);
+
+    // On command, with a fix: sent all the same. Refused: said so.
+    sim_set_locked(true);
+    run_epochs(now + 3000U, &utc, 106);
+    CHECK(gnss_has_fix(now));
+    sim_set_mga_refuse(true);
+    CHECK(gnss_aid_command(GNSS_AID_SEND, now) == GNSS_SETUP_OK);
+    run_epochs(now + 2000U, &utc, 106);
+    CHECK(sim_mga_received(0, NULL) == 2U && g->aid.sent_with_fix &&
+          g->aid.time.answer == GNSS_AID_ANSWER_REFUSED && g->aid.time.info_code == 2);
+    sim_set_mga_refuse(false);
+
+    // After a reset with an outage: not before its wait; then sent.
+    sim_set_reset_outage_ms(30000);
+    CHECK(gnss_reset_command(GNSS_RESET_COLD, now) == GNSS_SETUP_OK);
+    run_epochs(now + GNSS_AID_RESET_WAIT_MS - 1000U, &utc, 106);
+    CHECK(sim_mga_received(0, NULL) == 2U);
+    run_epochs(now + 2000U, &utc, 106);
+    CHECK(sim_mga_received(0, NULL) == 3U && g->aid.sent_why == GNSS_AID_WHY_RESET);
+
+    // Off: no aiding after a reset (the command still works).
+    CHECK(gnss_aid_command(GNSS_AID_OFF, now) == GNSS_SETUP_OK && !g->aid.automatic);
+    {
+        // Kept: handed over for the store, the position with it; once.
+        GnssAidRecord kept;
+        CHECK(gnss_take_aid_record(&kept) && !kept.automatic && kept.position.valid &&
+              kept.position.latitude_e7 == 516600000);
+        CHECK(gnss_aid_command(GNSS_AID_OFF, now) == GNSS_SETUP_OK && !gnss_take_aid_record(&kept));
+    }
+    CHECK(gnss_reset_command(GNSS_RESET_COLD, now) == GNSS_SETUP_OK);
+    run_epochs(now + 5000U, &utc, 106);
+    CHECK(sim_mga_received(0, NULL) == 3U);
+    CHECK(gnss_aid_command(GNSS_AID_ON, now) == GNSS_SETUP_OK && g->aid.automatic);
+    {
+        GnssAidRecord kept;
+        CHECK(gnss_take_aid_record(&kept) && kept.automatic);
+    }
+
+    // Without a bound: the position alone. Leap second: no time that second.
+    CHECK(gnss_aid_command(GNSS_AID_SEND, now) == GNSS_SETUP_OK);
+    run_epochs(now + 2000U, &utc, GNSS_AID_TIME_BOUND_MAX_NS + 1U);
+    CHECK(sim_mga_received(0, NULL) == 4U && sim_mga_received(1, NULL) == 3U &&
+          g->aid.time.answer == GNSS_AID_ANSWER_NONE);
+    {
+        GnssAidClock clock = aid_clock_at(utc, 106);
+        clock.leap_second = true;
+        CHECK(gnss_aid_command(GNSS_AID_SEND, now) == GNSS_SETUP_OK);
+        gnss_aid_epoch(&clock, now);
+        run_until(now + 100);
+        CHECK(sim_mga_received(0, NULL) == 5U && sim_mga_received(1, NULL) == 3U);
+    }
+    // Nothing to send: no record, no time.
+    sim_set_locked(false);
+    run_until(now + 3000);
+    CHECK(gnss_aid_command(GNSS_AID_FORGET, now) == GNSS_SETUP_OK);
+    {
+        GnssAidClock clock;
+        uint32_t before = g->aid.nothing_to_send;
+
+        memset(&clock, 0, sizeof(clock));
+        CHECK(gnss_aid_command(GNSS_AID_SEND, now) == GNSS_SETUP_OK);
+        gnss_aid_epoch(&clock, now);
+        CHECK(g->aid.nothing_to_send == before + 1U && sim_mga_received(0, NULL) == 5U);
+    }
+
+    // Not set up: sent, but no answer. (Aiding at start off, to keep to one.)
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    set_stored(&stored, false);
+    run_until(now + 3000);
+    CHECK(gnss_aid_command(GNSS_AID_SEND, now) == GNSS_SETUP_OK);
+    run_epochs(now + 1000U + GNSS_AID_ACK_WAIT_MS + 1000U, &utc, 106);
+    CHECK(g->aid.position.answer == GNSS_AID_ANSWER_NO_ANSWER &&
+          g->aid.time.answer == GNSS_AID_ANSWER_NO_ANSWER);
+
+    // Off in the record at start: nothing sent by itself.
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    set_stored(&stored, false);
+    {
+        uint32_t before = sim_mga_received(0, NULL);
+        run_epochs(now + GNSS_AID_START_WAIT_MS + 5000U, &utc, 106);
+        CHECK(!g->aid.automatic && sim_mga_received(0, NULL) == before);
+    }
+
+    // No receiver identified: refused.
+    host_uart2_reset();
+    gnss_init(40000000UL, now);
+    CHECK(gnss_aid_command(GNSS_AID_SEND, now) == GNSS_SETUP_NO_RECEIVER);
+}
+
+
 int main(void)
 {
     test_parser();
@@ -1144,6 +1533,10 @@ int main(void)
     test_non_ubx_count();
     test_setup();
     test_reset();
+    test_aid_encode();
+    test_aid_answers();
+    test_aid_record();
+    test_aid_sending();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

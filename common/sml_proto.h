@@ -3,6 +3,10 @@
  * Draft for manual review. Payloads other than TIME-AUTH are provisional.
  * Specification: common/SML_PROTOCOL.md. This header is the single shared
  * copy for the dsPIC and the ESP32; do not fork it.
+ * 2026-12-15 (2.13): CMD-USER GNSS arguments SML_GNSS_AID (send the
+ * receiver its recorded position and the time now), SML_GNSS_AID_ON and
+ * _OFF (aiding at start and after a reset), SML_GNSS_POSITION_FORGET (drop
+ * the recorded position). Each ACK once done. No layout changes.
  * 2026-12-14 (2.12): CMD-USER GNSS arguments SML_GNSS_RESET_HOT, _WARM and
  * _COLD: the receiver's GNSS restarted (UBX-CFG-RST); ACK once sent, the
  * fix's loss and return printed as they happen. No layout changes.
@@ -86,7 +90,7 @@
 #define SML_TZ_TRANSITION_MAX 8U
 #define SML_SETTINGS_SCHEMA   1U
 #define SML_PROTOCOL_MAJOR    2U
-#define SML_PROTOCOL_MINOR    12U
+#define SML_PROTOCOL_MINOR    13U
 
 #define SML_CLASS_TIME 0x10U
 #define SML_CLASS_TZ   0x20U
@@ -1156,6 +1160,11 @@ typedef struct
 #define SML_GNSS_RESET_HOT  3U // keeps all it knows
 #define SML_GNSS_RESET_WARM 4U // forgets the ephemeris
 #define SML_GNSS_RESET_COLD 5U // forgets everything
+// Aiding (2.13): ACK once done; what is sent, and the answers, printed.
+#define SML_GNSS_AID             6U // position and time at the next epoch
+#define SML_GNSS_AID_ON          7U // aiding at start and after a reset (the default)
+#define SML_GNSS_AID_OFF         8U // ... not: for timing a start without it
+#define SML_GNSS_POSITION_FORGET 9U // drop the recorded position
 
 // SML_USER_SHOW topics: what the PIC prints.
 #define SML_SHOW_ALL     0U // every module (the ESP sends this at start)

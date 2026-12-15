@@ -6,6 +6,7 @@
  *   UART2 ring -> UBX parser -> message handler -+-> detection (MON-VER)
  *                                                +-> setup (CFG-VALGET, ACK)
  *                                                    reset (CFG-RST: sent only)
+ *                                                +-> aiding (MGA-ACK)
  *                                                +-> epoch assembler (NAV-*)
  *                                                +-> leap seconds (NAV-TIMELS)
  *                                                +-> time pulse (TIM-TP)
@@ -33,6 +34,7 @@
 #include "gnss_epoch.h"
 #include "gnss_setup.h"
 #include "gnss_reset.h"
+#include "gnss_aid.h"
 #include "ubx_decode.h"
 #include "ubx_parser.h"
 #include "../platform/utc.h"
@@ -122,6 +124,11 @@ typedef struct
     GnssSetup setup;
     GnssWatch watch;
     GnssReset reset; // "gnss reset": the fix watched after it
+    GnssAid aid;     // position and time aiding, and the position record
+    uint32_t aid_checked_tow_ms; // the latest epoch whose position was checked
+    bool aid_checked;
+    bool record_pending; // a record for the store (gnss_take_aid_record)
+    GnssAidRecord record;
 
     bool has_time_mark; // TIM-TM2: receiver's measurement of our pulse
     UbxTimTm2 time_mark;
@@ -186,6 +193,39 @@ void gnss_setup_report(void);
 // TX ring is full, GNSS_SETUP_NO_RECEIVER if none is identified. Done once
 // queued: the fix's loss and return are printed as they happen.
 GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms);
+
+/*
+ * Aiding (gnss_aid.h). The clock at our epoch just passed, 1 ms after it,
+ * for MGA-INI-TIME_UTC: called from the epoch's work every epoch; sends
+ * only when aiding is due.
+ */
+typedef struct
+{
+    bool time_known;
+    bool leap_second; // the epoch is 23:59:60: no time sent
+    uint32_t utc_seconds;
+    bool bound_valid;
+    uint32_t bound_ns;
+    bool tai_known; // TAI - UTC from the ESP's TIME-LEAP
+    int16_t tai_minus_utc_s;
+} GnssAidClock;
+void gnss_aid_epoch(const GnssAidClock *clock, uint32_t now_ms);
+// The aiding record from the store, at start (main.c).
+void gnss_set_aid_record(const GnssAidRecord *record);
+// A record for the store, once, after any change: a new position, none
+// (position.valid false) after "gnss position forget", aiding on or off.
+bool gnss_take_aid_record(GnssAidRecord *record);
+
+typedef enum
+{
+    GNSS_AID_SEND = 0, // "gnss aid"
+    GNSS_AID_ON,
+    GNSS_AID_OFF,
+    GNSS_AID_FORGET, // "gnss position forget"
+} GnssAidCommand;
+// Prints what it did. GNSS_SETUP_NO_RECEIVER for SEND without a receiver
+// identified, GNSS_SETUP_BUSY while a setup operation runs.
+GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms);
 
 // The receiver, its fix and time accuracy, its position and leap seconds.
 // verbose: the link, the time pulse and mark, and the message counts too.

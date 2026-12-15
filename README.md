@@ -247,6 +247,8 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `gnss setup [save]` | Sets what the clock needs on the receiver (its UBX messages, NMEA off, the jamming monitor on): `setup` reads it, sets what differs in the receiver's RAM only (a power cycle undoes it) and reads it back; `setup save` sets it all in RAM, BBR and flash. The receiver must already talk UBX at 115200 |
 | `gnss config` | The receiver's configuration, read only: the items `setup` sets, the time pulse, rate and model |
 | `gnss reset hot\|warm\|cold` | Restarts the receiver's GNSS (UBX-CFG-RST, GNSS only, so an unsaved `setup` survives): `hot` keeps all it knows, `warm` forgets the ephemeris, `cold` everything. The fix's loss and return are printed as they happen, with the time to first fix; `gnss -v` shows the last. The clock rides it out in holdover |
+| `gnss aid [on\|off]` | Sends the receiver its last good position and the clock's time now, and prints whether it accepted them. The clock does this by itself after a reset and at start without a fix; `off` stops that, to time a start without it, and is kept over restarts until `on` |
+| `gnss position forget` | Forgets the recorded position, for a clock moved a long way; the next good fix is recorded again. `gnss -v` shows the position recorded and the last aiding |
 | `sensors` | The light sensor and the BME280: lux, the board's temperature, pressure and humidity |
 | `sources [-v]` | The PIC's time sources, ranked |
 | `debug [names\|+name -name]` | The PIC's debug output: show it, set exactly these, or add and remove. Names are `timing`, `gnss`, `sync`, `sources`, `ntp`, `minute`, `tuning`, `rtc`, `events`, `all` and `none`, or a mask such as `0x1f` |

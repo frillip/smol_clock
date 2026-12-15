@@ -49,7 +49,7 @@
 #define STORE_HEADER_WORDS     4U
 #define STORE_RECORD_MARK      0xA500U
 #define STORE_RECORD_MAX_BYTES 128U
-#define STORE_TYPES            5U // types 1-4
+#define STORE_TYPES            6U // types 1-5
 
 typedef enum
 {

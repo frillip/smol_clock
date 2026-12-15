@@ -52,6 +52,8 @@ static const GnssSetupItem items[GNSS_SETUP_ITEMS] = {
     {"Jamming monitor", M9(UBX_CFG_ITFM_ENABLE), 1U, 1U, 1U, NOT_A_MESSAGE, 0U},
     // The jamming monitor told the antenna is active (2): every V2 and V3 clock has one.
     {"Antenna setting (ITFM)", M9(UBX_CFG_ITFM_ANTSETTING), 2U, 2U, 2U, NOT_A_MESSAGE, 0U},
+    // MGA-ACK for the aiding sent (gnss_aid.h): without it, "no answer".
+    {"Aiding answered (ACKAIDING)", M9(UBX_CFG_NAVSPG_ACKAIDING), 1U, 1U, 1U, NOT_A_MESSAGE, 0U},
 
     // "gnss config" only: read and printed, never set.
     {"UART1 baud", M9(UBX_CFG_UART1_BAUDRATE), 0U, 0U, 0U, NOT_A_MESSAGE, GNSS_ITEM_REPORT_ONLY},

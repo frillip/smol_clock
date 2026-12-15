@@ -256,6 +256,10 @@ static void handle_message(uint8_t class_id, uint8_t message_id, const uint8_t *
     {
         handle_rf(payload, length, now_ms);
     }
+    else if (class_id == UBX_CLASS_MGA && message_id == UBX_ID_MGA_ACK)
+    {
+        (void)gnss_aid_ack(&gnss.aid, payload, length);
+    }
 }
 
 
@@ -313,6 +317,7 @@ void gnss_init(uint32_t instruction_hz, uint32_t now_ms)
     gnss_setup_init(&gnss.setup);
     gnss_watch_init(&gnss.watch, now_ms);
     gnss_reset_init(&gnss.reset);
+    gnss_aid_init(&gnss.aid);
 
     IPC7bits.U2RXIP = GNSS_INTERRUPT_PRIORITY;
     IPC7bits.U2TXIP = GNSS_INTERRUPT_PRIORITY;
@@ -337,8 +342,149 @@ void gnss_service(uint32_t now_ms, GnssPpsReference pps)
         event = gnss_reset_service(&gnss.reset, epoch != NULL && epoch->fix_ok && epoch->time_valid,
                                    now_ms);
         gnss_reset_print_event(&gnss.reset, event, now_ms);
+        if (gnss_aid_service(&gnss.aid, gnss.detection.state == GNSS_DETECTION_CONFIRMED,
+                             gnss_has_fix(now_ms), now_ms))
+        {
+            gnss_aid_print_answers(&gnss.aid);
+        }
+        // Each epoch's position once, for the record.
+        if (epoch != NULL && (!gnss.aid_checked || epoch->time_of_week_ms != gnss.aid_checked_tow_ms))
+        {
+            GnssPosition record;
+
+            gnss.aid_checked = true;
+            gnss.aid_checked_tow_ms = epoch->time_of_week_ms;
+            if (gnss_aid_position_check(&gnss.aid, epoch, epoch->time_valid, epoch->utc_seconds,
+                                        &record))
+            {
+                gnss.record.position = record;
+                gnss.record.automatic = gnss.aid.automatic;
+                gnss.record_pending = true;
+            }
+        }
     }
     recover_silent_link(now_ms);
+}
+
+
+void gnss_set_aid_record(const GnssAidRecord *record)
+{
+    gnss_aid_set_stored(&gnss.aid, &record->position);
+    gnss_aid_set_automatic(&gnss.aid, record->automatic);
+}
+
+
+bool gnss_take_aid_record(GnssAidRecord *record)
+{
+    if (!gnss.record_pending)
+    {
+        return false;
+    }
+    gnss.record_pending = false;
+    *record = gnss.record;
+    return true;
+}
+
+
+// The record as it now stands, for the store.
+static void record_changed(void)
+{
+    gnss.record.position = gnss.aid.stored;
+    gnss.record.automatic = gnss.aid.automatic;
+    gnss.record_pending = true;
+}
+
+
+void gnss_aid_epoch(const GnssAidClock *clock, uint32_t now_ms)
+{
+    uint8_t position_frame[GNSS_AID_POS_FRAME_LENGTH];
+    uint8_t time_frame[GNSS_AID_TIME_FRAME_LENGTH];
+    bool fix = gnss_has_fix(now_ms);
+    bool send_position;
+    bool send_time;
+    uint32_t accuracy_ns = 0U;
+    int8_t gps_minus_utc = 0;
+    int8_t leap;
+
+    if (!gnss_aid_due(&gnss.aid, fix, now_ms) || gnss.setup.busy || !gnss_is_present(now_ms) ||
+        gnss.detection.state != GNSS_DETECTION_CONFIRMED)
+    {
+        return; // not now: kept for a later epoch
+    }
+    send_position = gnss.aid.stored.valid;
+    send_time = clock->time_known && !clock->leap_second &&
+                gnss_aid_time_accuracy(clock->bound_valid, clock->bound_ns, &accuracy_ns);
+    if (!send_position && !send_time)
+    {
+        gnss_aid_nothing(&gnss.aid);
+        printf("GNSS aiding %s: nothing to send (no position recorded, the time not known)\r\n",
+               gnss_aid_why_name(gnss.aid.why));
+        return;
+    }
+    leap = gnss_aid_leap_seconds(clock->tai_known, clock->tai_minus_utc_s,
+                                 gnss_leap_seconds(now_ms, &gps_minus_utc), gps_minus_utc);
+    // WIRE: the position first, then the time: both well within the second,
+    // the time naming the edge just passed (flag last).
+    send_position = send_position &&
+                    gnss_aid_encode_position(&gnss.aid.stored, position_frame) != 0U &&
+                    uart2_tx_write(position_frame, GNSS_AID_POS_FRAME_LENGTH);
+    send_time = send_time &&
+                gnss_aid_encode_time(clock->utc_seconds, accuracy_ns, leap,
+                                     GNSS_TIME_MARK_EPOCH_EDGE_FALLING != 0, time_frame) != 0U &&
+                uart2_tx_write(time_frame, GNSS_AID_TIME_FRAME_LENGTH);
+    if (!send_position && !send_time)
+    {
+        return; // the TX ring full: the next epoch
+    }
+    gnss_aid_sent(&gnss.aid, send_position, send_time, clock->utc_seconds, accuracy_ns, leap, fix,
+                  now_ms);
+    printf("GNSS aiding %s: sent %s%s%s\r\n", gnss_aid_why_name(gnss.aid.why),
+           send_position ? "the position" : "", send_position && send_time ? " and " : "",
+           send_time ? "the time" : "");
+}
+
+
+GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms)
+{
+    switch (command)
+    {
+        case GNSS_AID_SEND:
+            if (gnss.setup.busy)
+            {
+                return GNSS_SETUP_BUSY;
+            }
+            if (!gnss_is_present(now_ms) || gnss.detection.state != GNSS_DETECTION_CONFIRMED)
+            {
+                return GNSS_SETUP_NO_RECEIVER;
+            }
+            gnss_aid_request(&gnss.aid, GNSS_AID_WHY_COMMAND, now_ms);
+            printf("GNSS aiding: at the next epoch%s\r\n",
+                   gnss_has_fix(now_ms) ? " (the receiver has a fix: sent all the same)" : "");
+            break;
+        case GNSS_AID_ON:
+        case GNSS_AID_OFF:
+            if (gnss.aid.automatic != (command == GNSS_AID_ON))
+            {
+                gnss_aid_set_automatic(&gnss.aid, command == GNSS_AID_ON);
+                record_changed(); // FLASH: only on a change
+            }
+            printf("GNSS aiding at start and after a reset: %s\r\n",
+                   command == GNSS_AID_ON ? "ON" : "OFF");
+            break;
+        case GNSS_AID_FORGET:
+            if (gnss_aid_forget(&gnss.aid))
+            {
+                record_changed();
+                printf("GNSS position forgotten: recorded again at the next good fix\r\n");
+            }
+            else
+            {
+                printf("GNSS position: none recorded\r\n");
+            }
+            break;
+        default: return GNSS_SETUP_UNSUPPORTED;
+    }
+    return GNSS_SETUP_OK;
 }
 
 
@@ -379,6 +525,10 @@ GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms)
     gnss_reset_sent(&gnss.reset, kind, now_ms);
     printf("GNSS reset %s: sent (CFG-RST, GNSS only); the fix is watched\r\n",
            gnss_reset_kind_name(kind));
+    if (gnss.aid.automatic)
+    {
+        gnss_aid_request(&gnss.aid, GNSS_AID_WHY_RESET, now_ms);
+    }
     return GNSS_SETUP_OK;
 }
 
@@ -761,6 +911,7 @@ void gnss_print(uint32_t now_ms, bool verbose)
            (unsigned long)gnss.link_recoveries);
     gnss_watch_print(&gnss.watch, now_ms);
     gnss_reset_print(&gnss.reset, now_ms);
+    gnss_aid_print(&gnss.aid, now_ms);
     print_rf(now_ms);
     if (gnss.detection.state == GNSS_DETECTION_CONFIRMED)
     {

@@ -67,6 +67,10 @@ static bool rtc_saved;
 static uint32_t rtc_saved_epoch;
 static bool rtc_retry;
 static uint32_t rtc_retry_epoch;
+static bool position_pending;
+static GnssAidRecord position_new;
+static bool position_retry;
+static uint32_t position_retry_epoch;
 
 void settings_defaults(SML_SETTINGS_BODY *body)
 {
@@ -496,6 +500,78 @@ static void restore_rtc(void)
 }
 
 
+bool settings_aid_record(GnssAidRecord *aid)
+{
+    uint8_t record[SETTINGS_POSITION_BYTES];
+    uint16_t length;
+    uint16_t flags;
+    GnssPosition *position = &aid->position;
+
+    memset(aid, 0, sizeof(*aid));
+    aid->automatic = true;
+    if (!store_read(SETTINGS_RECORD_POSITION, record, sizeof(record), &length) ||
+        length != SETTINGS_POSITION_BYTES ||
+        sml_get_u16(&record[0]) != SETTINGS_POSITION_VERSION)
+    {
+        return false;
+    }
+    flags = sml_get_u16(&record[2]);
+    aid->automatic = (flags & SETTINGS_POSITION_AID_OFF) == 0U;
+    if ((flags & SETTINGS_POSITION_HELD) == 0U)
+    {
+        return true; // forgotten, or none yet
+    }
+    position->latitude_e7 = (int32_t)sml_get_u32(&record[4]);
+    position->longitude_e7 = (int32_t)sml_get_u32(&record[8]);
+    position->height_mm = (int32_t)sml_get_u32(&record[12]);
+    position->horizontal_accuracy_mm = sml_get_u32(&record[16]);
+    position->utc_seconds = sml_get_u32(&record[20]);
+    // TRUST: out of range is not a position.
+    position->valid = position->latitude_e7 >= -900000000L && position->latitude_e7 <= 900000000L &&
+                      position->longitude_e7 >= -1800000000L &&
+                      position->longitude_e7 <= 1800000000L;
+    return true;
+}
+
+
+void settings_aid_record_save(const GnssAidRecord *record)
+{
+    position_new = *record;
+    position_pending = true;
+    position_retry = false;
+}
+
+
+static void save_position(uint32_t epoch)
+{
+    uint8_t record[SETTINGS_POSITION_BYTES];
+
+    memset(record, 0, sizeof(record));
+    sml_put_u16(&record[0], SETTINGS_POSITION_VERSION);
+    sml_put_u16(&record[2], (uint16_t)((position_new.position.valid ? SETTINGS_POSITION_HELD : 0U) |
+                                       (position_new.automatic ? 0U : SETTINGS_POSITION_AID_OFF)));
+    if (position_new.position.valid)
+    {
+        sml_put_u32(&record[4], (uint32_t)position_new.position.latitude_e7);
+        sml_put_u32(&record[8], (uint32_t)position_new.position.longitude_e7);
+        sml_put_u32(&record[12], (uint32_t)position_new.position.height_mm);
+        sml_put_u32(&record[16], position_new.position.horizontal_accuracy_mm);
+        sml_put_u32(&record[20], position_new.position.utc_seconds);
+    }
+    if (store_write(SETTINGS_RECORD_POSITION, record, sizeof(record)) == STORE_OK)
+    {
+        position_pending = false;
+        stats.position_saves++;
+    }
+    else
+    {
+        position_retry = true;
+        position_retry_epoch = epoch;
+        stats.save_failures++;
+    }
+}
+
+
 void settings_init(void)
 {
     memset(&stats, 0, sizeof(stats));
@@ -517,6 +593,13 @@ void settings_init(void)
     restore_timezone();
     restore_oscillator();
     restore_rtc();
+    {
+        GnssAidRecord aid;
+
+        position_pending = false;
+        position_retry = false;
+        stats.position_restored = settings_aid_record(&aid) && aid.position.valid;
+    }
 }
 
 
@@ -886,6 +969,11 @@ void settings_service(uint32_t epoch, bool quiet)
     {
         save_rtc(epoch);
     }
+    else if (position_pending &&
+             (!position_retry || epoch - position_retry_epoch >= SETTINGS_POSITION_RETRY_EPOCHS))
+    {
+        save_position(epoch);
+    }
     else
     {
         bool asked = oscillator_requested;
@@ -1140,8 +1228,8 @@ static void print_stored_rtc(void)
 
 void settings_print_stored(bool verbose)
 {
-    static const char *const record_names[STORE_TYPES] = {NULL, "settings", "time zone",
-                                                          "oscillator", "RTC"};
+    static const char *const record_names[STORE_TYPES] = {NULL,         "settings", "time zone",
+                                                          "oscillator", "RTC",      "position"};
     Values values;
     uint32_t record_revision = 0;
     bool rejected;
@@ -1163,6 +1251,34 @@ void settings_print_stored(bool verbose)
     print_stored_timezone();
     print_stored_oscillator("Oscillator: ", "            ");
     print_stored_rtc();
+    {
+        GnssAidRecord aid;
+        const GnssPosition *position_p = &aid.position;
+
+        (void)settings_aid_record(&aid);
+        if (position_p->valid)
+        {
+            const GnssPosition position = *position_p;
+            int32_t value[2] = {position.latitude_e7, position.longitude_e7};
+
+            printf("Position:");
+            for (uint8_t i = 0; i < 2U; i++)
+            {
+                uint32_t magnitude =
+                    value[i] < 0 ? (uint32_t)(-(int64_t)value[i]) : (uint32_t)value[i];
+
+                printf("%s %s%lu.%07lu", i == 0U ? "" : ",", value[i] < 0 ? "-" : "",
+                       (unsigned long)(magnitude / 10000000UL),
+                       (unsigned long)(magnitude % 10000000UL));
+            }
+            printf(", hAcc %lu m", (unsigned long)((position.horizontal_accuracy_mm + 500UL) / 1000UL));
+        }
+        else
+        {
+            printf("Position: none");
+        }
+        printf("; aiding %s\r\n", aid.automatic ? "ON" : "OFF");
+    }
     store_print(record_names, verbose);
     if (verbose)
     {

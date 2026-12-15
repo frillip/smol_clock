@@ -46,6 +46,7 @@
 #define UBX_CLASS_CFG 0x06U
 #define UBX_CLASS_MON 0x0AU
 #define UBX_CLASS_TIM 0x0DU
+#define UBX_CLASS_MGA 0x13U
 
 #define UBX_ID_NAV_POSLLH  0x02U
 #define UBX_ID_NAV_STATUS  0x03U
@@ -61,11 +62,14 @@
 #define UBX_ID_MON_RF      0x38U
 #define UBX_ID_TIM_TP      0x01U
 #define UBX_ID_TIM_TM2     0x03U
+#define UBX_ID_MGA_INI     0x40U // MGA-INI-*: the type in the payload's first byte
+#define UBX_ID_MGA_ACK     0x60U // MGA-ACK-DATA0
 
 #define UBX_WEEK_MS 604800000UL // time of week wraps here
 
 // ---- Fixed payload lengths --------------------------------------------
 #define UBX_NAV_POSLLH_LENGTH  28U
+#define UBX_MGA_ACK_LENGTH     8U
 #define UBX_NAV_STATUS_LENGTH  16U
 #define UBX_NAV_TIMEUTC_LENGTH 20U
 #define UBX_NAV_CLOCK_LENGTH   20U
@@ -220,6 +224,7 @@
 #define UBX_CFG_RATE_NAV        0x30210002UL // U2, measurements per solution
 #define UBX_CFG_RATE_TIMEREF    0x20210003UL // E1, 0 UTC, 1 GPS, ...
 #define UBX_CFG_NAVSPG_DYNMODEL 0x20110021UL // E1, 0 portable, 2 stationary
+#define UBX_CFG_NAVSPG_ACKAIDING 0x10110025UL // L, MGA-ACK for each MGA message
 // Time pulse 1 (PPS).
 #define UBX_CFG_TP_ANT_CABLEDELAY   0x30050001UL // I2, ns
 #define UBX_CFG_TP_PERIOD_TP1       0x40050002UL // U4, us, while unlocked

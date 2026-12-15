@@ -1082,6 +1082,34 @@ static void gnss_reset(Stream *output, const Entry *entry, const Value *value)
     request_pic(output, SML_USER_GNSS, SML_GNSS_RESET_HOT + (uint32_t)value->choice, false);
 }
 
+// Aiding the receiver (the PIC's gnss_aid.h): its recorded position and the
+// time, now; on|off: at start and after a reset. Answered once done; what is
+// sent, and the receiver's answers, are the PIC's text.
+static void gnss_aid(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (value->given && value->choice < 0)
+    {
+        output->printf("gnss aid [on|off]\n");
+        return;
+    }
+    // WIRE: the choices in SML_GNSS_AID_ON, _OFF order.
+    request_pic(output, SML_USER_GNSS,
+                value->given ? SML_GNSS_AID_ON + (uint32_t)value->choice : SML_GNSS_AID, false);
+}
+
+static void gnss_position(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (!value->given || value->choice < 0)
+    {
+        // The position itself is in "gnss -v".
+        output->printf("gnss position forget\n");
+        return;
+    }
+    request_pic(output, SML_USER_GNSS, SML_GNSS_POSITION_FORGET, false);
+}
+
 static const Entry gnss_entries[] = {
     {"setup", VALUE_OPTION, "save", 0, 0, "[save]",
      "Set what the clock needs, in RAM; save: in RAM, BBR and flash", gnss_setup},
@@ -1089,6 +1117,10 @@ static const Entry gnss_entries[] = {
     // WIRE: the choices in SML_GNSS_RESET_* order.
     {"reset", VALUE_CHOICE, "hot warm cold", 0, 0, "hot|warm|cold",
      "Restart its GNSS: hot keeps all, warm forgets ephemeris, cold everything", gnss_reset},
+    {"aid", VALUE_CHOICE, "on off", 0, 0, "[on|off]",
+     "Send it the position and time now; on|off: at start and after a reset", gnss_aid},
+    {"position", VALUE_CHOICE, "forget", 0, 0, "forget",
+     "Forget the recorded position (a clock moved far)", gnss_position},
 };
 
 // The PIC's light sensor and BME280.

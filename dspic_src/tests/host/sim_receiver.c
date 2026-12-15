@@ -61,6 +61,13 @@ static uint32_t resets;
 static uint16_t last_reset_mask;
 static uint8_t last_reset_mode;
 static uint32_t reset_outage_ms;
+// MGA-INI: what arrived, and the position NAV-POSLLH reports.
+static uint32_t mga_count[2]; // [0] POS_LLH, [1] TIME_UTC
+static uint8_t mga_last[2][24];
+static int32_t position_lat_e7 = 516600000;
+static int32_t position_lon_e7 = -8400000;
+static uint32_t position_hacc_mm = 2500;
+static bool mga_refuse;
 static bool relock_pending;
 static uint32_t relock_at_ms;
 static uint32_t sim_now_ms;
@@ -291,6 +298,7 @@ static void handle_valget(const uint8_t *payload, uint16_t length)
 // a GNSS-only one (0x02) keeps it. Either way the fix goes for the outage
 // set by sim_set_reset_outage_ms().
 static void factory_defaults(void);
+static uint32_t value_of(uint32_t key);
 static void handle_reset(const uint8_t *payload)
 {
     resets++;
@@ -336,6 +344,24 @@ static void on_frame(uint8_t class_id, uint8_t message_id, const uint8_t *payloa
                 memcpy(mv + i + 4, cfg.module, strlen(cfg.module));
             }
         emit(UBX_CLASS_MON, UBX_ID_MON_VER, mv, n);
+    }
+    else if (class_id == UBX_CLASS_MGA && message_id == UBX_ID_MGA_INI &&
+             (length == 20U || length == 24U))
+    {
+        int which = payload[0] == 0x01U ? 0 : payload[0] == 0x10U ? 1 : -1;
+
+        if (which >= 0)
+        {
+            mga_count[which]++;
+            memcpy(mga_last[which], payload, length);
+            if (value_of(UBX_CFG_NAVSPG_ACKAIDING))
+            {
+                uint8_t answer[8] = {mga_refuse ? 0U : 1U, 0U, mga_refuse ? 2U : 0U,
+                                     UBX_ID_MGA_INI, payload[0], payload[1], payload[2],
+                                     payload[3]};
+                emit(UBX_CLASS_MGA, UBX_ID_MGA_ACK, answer, 8);
+            }
+        }
     }
     else if (class_id == UBX_CLASS_CFG && message_id == 0x04U && length == 4U) // CFG-RST
     {
@@ -438,6 +464,7 @@ static void factory_defaults(void)
     set_key(UBX_CFG_MSGOUT_MON_RF_UART1, 0);
     set_key(UBX_CFG_ITFM_ENABLE, 0);
     set_key(UBX_CFG_ITFM_ANTSETTING, 0);
+    set_key(UBX_CFG_NAVSPG_ACKAIDING, 0);
 }
 
 
@@ -465,6 +492,12 @@ void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
     last_reset_mask = 0;
     last_reset_mode = 0;
     reset_outage_ms = 0;
+    memset(mga_count, 0, sizeof(mga_count));
+    memset(mga_last, 0, sizeof(mga_last));
+    position_lat_e7 = 516600000;
+    position_lon_e7 = -8400000;
+    position_hacc_mm = 2500;
+    mga_refuse = false;
     relock_pending = false;
 }
 
@@ -530,8 +563,12 @@ static void emit_epoch(void)
     {
         memset(p, 0, 28);
         put_u32(p, tow);
-        put_u32(p + 4, (uint32_t)-8400000);
-        put_u32(p + 8, 516600000);
+        put_u32(p + 4, (uint32_t)position_lon_e7);
+        put_u32(p + 8, (uint32_t)position_lat_e7);
+        put_u32(p + 12, 70000);
+        put_u32(p + 16, 24000);
+        put_u32(p + 20, position_hacc_mm);
+        put_u32(p + 24, position_hacc_mm * 2U);
         emit(UBX_CLASS_NAV, UBX_ID_NAV_POSLLH, p, 28);
     }
     if (value_of(UBX_CFG_MSGOUT_NAV_STATUS_UART1))
@@ -796,6 +833,28 @@ void sim_set_epoch_mark_offset(int32_t offset_ns)
 void sim_set_message_rate(uint32_t key, uint32_t rate)
 {
     set_key(key, rate);
+}
+
+
+uint32_t sim_mga_received(int which, uint8_t payload[24])
+{
+    if (payload != NULL)
+        memcpy(payload, mga_last[which], 24);
+    return mga_count[which];
+}
+
+
+void sim_set_position(int32_t lat_e7, int32_t lon_e7, uint32_t hacc_mm)
+{
+    position_lat_e7 = lat_e7;
+    position_lon_e7 = lon_e7;
+    position_hacc_mm = hacc_mm;
+}
+
+
+void sim_set_mga_refuse(bool refuse)
+{
+    mga_refuse = refuse;
 }
 
 

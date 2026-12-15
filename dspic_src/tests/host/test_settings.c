@@ -500,6 +500,70 @@ int main(void)
     }
     CHECK(fake_flash_violations == 0);
 
+    // The aiding record (gnss_aid.h): none (aiding on), saved at a quiet
+    // moment, kept over a restart, forgotten, off kept, a failure retried.
+    {
+        GnssAidRecord record;
+        GnssAidRecord read;
+        uint32_t saves;
+
+        printf("aiding record\n");
+        fake_flash_wipe(0xFFFFU);
+        restart();
+        CHECK(!settings_aid_record(&read) && !read.position.valid && read.automatic &&
+              !settings_stats()->position_restored);
+        memset(&record, 0, sizeof(record));
+        record.automatic = true;
+        record.position.valid = true;
+        record.position.latitude_e7 = -337000000;
+        record.position.longitude_e7 = 1512000000;
+        record.position.height_mm = -12345;
+        record.position.horizontal_accuracy_mm = 1800;
+        record.position.utc_seconds = 1797280184UL;
+        settings_aid_record_save(&record);
+        settings_service(epoch++, false); // not quiet: nothing
+        CHECK(!settings_aid_record(&read));
+        settings_service(epoch++, true);
+        CHECK(settings_aid_record(&read) && read.automatic && read.position.valid &&
+              read.position.latitude_e7 == -337000000 && read.position.longitude_e7 == 1512000000 &&
+              read.position.height_mm == -12345 && read.position.horizontal_accuracy_mm == 1800U &&
+              read.position.utc_seconds == 1797280184UL);
+        saves = settings_stats()->position_saves;
+        settings_service(epoch++, true); // once
+        CHECK(settings_stats()->position_saves == saves);
+        restart();
+        CHECK(settings_stats()->position_restored && settings_aid_record(&read) &&
+              read.position.valid);
+        // Off, with the position kept.
+        record.automatic = false;
+        settings_aid_record_save(&record);
+        settings_service(epoch++, true);
+        restart();
+        CHECK(settings_aid_record(&read) && !read.automatic && read.position.valid);
+        // Forgotten, still off.
+        memset(&record.position, 0, sizeof(record.position));
+        settings_aid_record_save(&record);
+        settings_service(epoch++, true);
+        CHECK(settings_aid_record(&read) && !read.position.valid && !read.automatic);
+        restart();
+        CHECK(!settings_stats()->position_restored);
+        // A failed write: again after SETTINGS_POSITION_RETRY_EPOCHS, not before.
+        record.automatic = true;
+        record.position.valid = true;
+        record.position.latitude_e7 = 10;
+        settings_aid_record_save(&record);
+        fake_flash_fail = 1;
+        settings_service(epoch++, true);
+        fake_flash_fail = 0;
+        CHECK(settings_aid_record(&read) && !read.position.valid);
+        settings_service(epoch + SETTINGS_POSITION_RETRY_EPOCHS - 2U, true);
+        CHECK(settings_aid_record(&read) && !read.position.valid);
+        settings_service(epoch + SETTINGS_POSITION_RETRY_EPOCHS, true);
+        CHECK(settings_aid_record(&read) && read.position.valid && read.position.latitude_e7 == 10 &&
+              read.automatic);
+        settings_print_stored(false);
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
