@@ -443,7 +443,7 @@ void gnss_aid_print(const GnssAid *aid, uint32_t now_ms)
         print_degrees_e7(aid->stored.latitude_e7);
         printf(", ");
         print_degrees_e7(aid->stored.longitude_e7);
-        printf(", %ld m, hAcc %lu m", (long)(aid->stored.height_mm / 1000L),
+        printf(", %ld m ellipsoid, hAcc %lu m", (long)(aid->stored.height_mm / 1000L),
                (unsigned long)((aid->stored.horizontal_accuracy_mm + 500UL) / 1000UL));
         if (aid->stored.utc_seconds != 0U)
         {
