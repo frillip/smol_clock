@@ -9,6 +9,7 @@
 #include "../net/root_ca.h"
 #include "../pic/pic_link.h"
 #include "../pic/pic_report.h"
+#include "../settings/nvs_cache.h"
 #include "../settings/user_prefs.h"
 #include "../timing/esp_time.h"
 #include "../util/time_text.h"
@@ -24,9 +25,11 @@
 #define HELD_RESEND_MS    5000U
 #define REFRESH_MIN_S     900U
 #define HTTP_TIMEOUT_MS   8000U
-#define BODY_MAX_BYTES    8192U // a v1 answer is under 1 KB
-#define NVS_NAMESPACE     "TZINFO"
-#define NVS_KEY           "SCHED_V1"
+#define BODY_MAX_BYTES    8192U      // a v1 answer is under 1 KB
+#define NVS_NAMESPACE     "TZINFO"   // in the cache partition (nvs_cache.h)
+#define NVS_KEY_SCHEDULE  "SCHED_V2" // TzSchedule, as of the tz-object layout
+#define NVS_KEY_LEAP      "LEAP_V1"  // TzLeap
+#define NVS_KEY_OLD       "SCHED_V1" // the layout before, in the default partition
 
 typedef struct
 {
@@ -41,6 +44,7 @@ typedef struct
 typedef struct
 {
     TzSchedule schedule; // held: cached or looked up
+    TzLeap leap;         // the server's leap seconds, from the latest good lookup
     bool looked_up;      // since start
     bool last_ok;
     char last_error[96];
@@ -178,7 +182,8 @@ static String lookup_url(const Position *position)
 
         format_e7(lat, sizeof(lat), position->lat_e7, position->precision);
         format_e7(lon, sizeof(lon), position->lon_e7, position->precision);
-        url += String("?lat=") + lat + "&lon=" + lon;
+        // WIRE: prec, so the server knows the rounding cell exactly.
+        url += String("?lat=") + lat + "&lon=" + lon + "&prec=" + String(position->precision);
     }
     return url;
 }
@@ -231,7 +236,7 @@ static bool start_lookup(const Position *position, bool check, bool asked, const
 
 // A finished lookup's result, parsed. True with *result filled; else
 // tz.last_error says why.
-static bool parse_result(const NetResult *done, TzSchedule *result)
+static bool parse_result(const NetResult *done, TzSchedule *result, TzLeap *leap)
 {
     TzParseResult parsed;
     char message[64];
@@ -260,7 +265,8 @@ static bool parse_result(const NetResult *done, TzSchedule *result)
         snprintf(tz.last_error, sizeof(tz.last_error), "out of memory");
         return false;
     }
-    parsed = tz_schedule_parse_v1(done->body, done->body_length, result, message, sizeof(message));
+    parsed =
+        tz_schedule_parse_v1(done->body, done->body_length, result, leap, message, sizeof(message));
     if (done->get.status != 200 || parsed != TZ_PARSE_OK)
     {
         snprintf(tz.last_error, sizeof(tz.last_error), "HTTP %d, %s%s%s", done->get.status,
@@ -271,29 +277,70 @@ static bool parse_result(const NetResult *done, TzSchedule *result)
 }
 
 
-static void save(void)
+// FLASH: the schedule and the leap object are cached in the cache
+// partition: lost without harm, fetched again. Without it (an image on the
+// older partition table) nothing is cached.
+static void save(const char *key, const void *data, size_t size)
 {
     Preferences store;
 
-    store.begin(NVS_NAMESPACE, false);
-    store.putBytes(NVS_KEY, &tz.schedule, sizeof(tz.schedule));
+    if (!nvs_cache_ready() || !store.begin(NVS_NAMESPACE, false, NVS_CACHE_PARTITION))
+    {
+        return;
+    }
+    store.putBytes(key, data, size);
     store.end();
+}
+
+static bool load_one(Preferences *store, const char *key, void *data, size_t size)
+{
+    return store->getBytesLength(key) == size && store->getBytes(key, data, size) == size;
 }
 
 static void load(Stream *output)
 {
     Preferences store;
     TzSchedule cached;
+    TzLeap leap;
+    bool have_schedule;
+    bool have_leap;
 
-    store.begin(NVS_NAMESPACE, true);
-    bool found = store.getBytesLength(NVS_KEY) == sizeof(cached) &&
-                 store.getBytes(NVS_KEY, &cached, sizeof(cached)) == sizeof(cached);
-    store.end();
-    if (found && cached.valid && cached.count >= 1 && cached.count <= TZ_SCHEDULE_ENTRIES)
+    // The schedule before the tz-object layout lived in the default
+    // partition, in a form no longer read: removed once.
+    if (store.begin(NVS_NAMESPACE, true))
     {
+        bool old = store.isKey(NVS_KEY_OLD);
+
+        store.end();
+        if (old && store.begin(NVS_NAMESPACE, false))
+        {
+            store.remove(NVS_KEY_OLD);
+            store.end();
+        }
+    }
+    if (!nvs_cache_ready() || !store.begin(NVS_NAMESPACE, true, NVS_CACHE_PARTITION))
+    {
+        return;
+    }
+    have_schedule = load_one(&store, NVS_KEY_SCHEDULE, &cached, sizeof(cached));
+    have_leap = load_one(&store, NVS_KEY_LEAP, &leap, sizeof(leap));
+    store.end();
+    // TRUST: a cached record is checked as far as it can be; zone strings
+    // are terminated before use.
+    if (have_schedule && cached.valid && cached.count >= 1 && cached.count <= TZ_SCHEDULE_ENTRIES)
+    {
+        cached.zone[sizeof(cached.zone) - 1] = '\0';
+        cached.geoip_zone[sizeof(cached.geoip_zone) - 1] = '\0';
+        cached.posix[sizeof(cached.posix) - 1] = '\0';
+        cached.tzdata[sizeof(cached.tzdata) - 1] = '\0';
+        cached.boundary[sizeof(cached.boundary) - 1] = '\0';
         tz.schedule = cached;
         tz.schedule.source = SML_TZ_SOURCE_CACHE;
         output->printf("Time zone: %s (cached)\n", tz.schedule.zone);
+    }
+    if (have_leap)
+    {
+        tz.leap = leap; // used only if still valid and unexpired (tz_leap.h)
     }
 }
 
@@ -323,7 +370,8 @@ static void schedule_next(bool ok)
 }
 
 // Applies a lookup's result: keeps it, and saves and sends it if it differs.
-static void apply(const TzSchedule *result, Stream *output)
+// The leap object is kept whatever it says: leap.cpp judges it.
+static void apply(const TzSchedule *result, const TzLeap *leap, Stream *output)
 {
     uint32_t interval = user_prefs.fields.rtzinfo.interval;
     uint32_t validity = result->refresh_utc > result->generated_utc
@@ -342,12 +390,18 @@ static void apply(const TzSchedule *result, Stream *output)
     {
         output->printf("Time zone: %s (%s)\n", result->zone,
                        pic_report_tz_source_name(result->source));
-        save();
+        save(NVS_KEY_SCHEDULE, &tz.schedule, sizeof(tz.schedule));
         tz.send_now = true;
+    }
+    if (memcmp(leap, &tz.leap, sizeof(*leap)) != 0)
+    {
+        tz.leap = *leap;
+        save(NVS_KEY_LEAP, &tz.leap, sizeof(tz.leap));
     }
 }
 
 static void print_schedule(Stream *output, const TzSchedule *schedule);
+static void print_leap(Stream *output, const TzLeap *leap);
 
 
 // A lookup's result taken from the network task, applied (or, for a
@@ -356,6 +410,7 @@ static void finish_lookup(void)
 {
     NetResult done;
     TzSchedule result;
+    TzLeap leap;
     Stream *output = console_stream();
     bool ok;
 
@@ -374,7 +429,7 @@ static void finish_lookup(void)
         tz.next_lookup_ms = millis();
         return;
     }
-    ok = parse_result(&done, &result);
+    ok = parse_result(&done, &result, &leap);
     net_task_release(&done);
     if (tz.pending_check)
     {
@@ -384,6 +439,7 @@ static void finish_lookup(void)
             return;
         }
         print_schedule(output, &result);
+        print_leap(output, &leap);
         output->printf("(not applied: use \"tz lookup\")\n");
         return;
     }
@@ -396,7 +452,7 @@ static void finish_lookup(void)
         bool changed = !tz_schedule_same(&result, &tz.schedule);
 
         tz.last_error[0] = '\0';
-        apply(&result, output);
+        apply(&result, &leap, output);
         if (!changed && tz.pending_asked)
         {
             output->printf("Time zone: %s (%s), unchanged\n", result.zone,
@@ -468,6 +524,51 @@ static void print_schedule(Stream *output, const TzSchedule *schedule)
         time_print_utc(output, schedule->horizon_end_utc);
         output->printf("\n");
     }
+    output->printf("Rule:     %s\n", schedule->posix[0] != '\0' ? schedule->posix : "none");
+    if (schedule->have_location)
+    {
+        output->printf("For:      %.4f, %.4f, within %lu m\n", (double)schedule->lat,
+                       (double)schedule->lon, (unsigned long)schedule->radius_m);
+    }
+    if (schedule->geoip_mismatch)
+    {
+        output->printf("GeoIP:    %s (the network's address is placed elsewhere)\n",
+                       schedule->geoip_zone[0] != '\0' ? schedule->geoip_zone : "another zone");
+    }
+    if (schedule->tzdata[0] != '\0')
+    {
+        output->printf("Data:     tzdata %s, %s\n", schedule->tzdata,
+                       schedule->boundary[0] != '\0' ? schedule->boundary : "?");
+    }
+}
+
+// The server's leap object as received.
+static void print_leap(Stream *output, const TzLeap *leap)
+{
+    output->printf("Leap:     ");
+    if (!leap->present)
+    {
+        output->printf("none from the server\n");
+        return;
+    }
+    if (leap->have_dtai)
+    {
+        output->printf("TAI-UTC %d s since ", leap->dtai);
+        time_print_utc(output, leap->since_utc);
+    }
+    else
+    {
+        output->printf("no value");
+    }
+    if (leap->have_next)
+    {
+        output->printf(", %d s from ", leap->next_dtai);
+        time_print_utc(output, leap->next_utc);
+    }
+    output->printf(", file %s, hash %s, expires ", leap->file_valid ? "valid" : "INVALID",
+                   leap->hash_valid ? "valid" : "INVALID");
+    time_print_utc(output, leap->expires_utc);
+    output->printf("\n");
 }
 
 bool tzinfo_check(Stream *output)
@@ -624,6 +725,11 @@ const TzSchedule *tzinfo_schedule(void)
     return &tz.schedule;
 }
 
+const TzLeap *tzinfo_leap(void)
+{
+    return &tz.leap;
+}
+
 bool tzinfo_last_ok(void)
 {
     return tz.last_ok;
@@ -741,6 +847,7 @@ void tzinfo_print(Stream *output, bool verbose)
     {
         output->printf("No schedule held\n");
     }
+    print_leap(output, &tz.leap);
     output->printf("Lookups:  %lu, %lu failed", (unsigned long)tz.lookups,
                    (unsigned long)tz.failures);
     if (tz.looked_up)

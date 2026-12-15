@@ -10,7 +10,7 @@
  *     unless the PIC reports no receiver, or no schedule is cached (then
  *     GeoIP at once, and the GNSS position refines it once there is a fix).
  *   - When: at start, as soon as tzinfo is enabled, every tzinfo.interval
- *     seconds (sooner if the server's valid_until says so), when the rounded
+ *     seconds (sooner if the server's refresh_after says so), when the rounded
  *     position changes, and on request. A failure is retried after 5 min,
  *     doubling to 1 h; while no schedule is held at all, after 30 s,
  *     doubling to 5 min.
@@ -18,8 +18,12 @@
  *     due, taken on a later pass. With the task busy (the updater), a due
  *     lookup waits for it.
  *
- * The latest schedule is kept in NVS and sent at start as source CACHE until
- * a lookup replaces it.
+ * The request carries the rounded position with its precision (prec), or
+ * nothing (GeoIP). The answer's leap object is kept for leap.cpp.
+ *
+ * The latest schedule and leap object are kept in the cache partition
+ * (nvs_cache.h); the schedule is sent at start as source CACHE until a
+ * lookup replaces it.
  *
  * TZ-STATE is sent to a PIC in SML mode: when the schedule changes, when
  * STAT-UI shows the PIC holds none (it reset), and every 10 min. Nothing is
@@ -48,6 +52,9 @@ void tzinfo_set_path(const char *path);
 
 // The schedule held, valid or not.
 const TzSchedule *tzinfo_schedule(void);
+// The server's leap object from the latest good lookup, or the cache;
+// present false if none (tz_leap.h judges it).
+const TzLeap *tzinfo_leap(void);
 bool tzinfo_last_ok(void);
 uint32_t tzinfo_updated_utc(void); // last successful lookup, 0 if none
 uint32_t tzinfo_refresh_utc(void); // next lookup due, 0 if unknown

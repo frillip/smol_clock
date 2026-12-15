@@ -47,8 +47,91 @@ static TzParseResult read_entry(JsonVariantConst object, TzEntry *entry)
 }
 
 
+// A string field into a fixed buffer: false if missing, or too long when
+// too_long_is_error (else stored empty).
+static bool read_text(JsonVariantConst value, char *out, size_t size, bool too_long_is_error)
+{
+    const char *text = value.as<const char *>();
+
+    out[0] = '\0';
+    if (text == NULL)
+    {
+        return false;
+    }
+    if (strlen(text) >= size)
+    {
+        return !too_long_is_error;
+    }
+    strlcpy(out, text, size);
+    return true;
+}
+
+
+static bool read_i16(JsonVariantConst value, int16_t *out)
+{
+    if (!value.is<int64_t>())
+    {
+        return false;
+    }
+    int64_t number = value.as<int64_t>();
+    if (number < INT16_MIN || number > INT16_MAX)
+    {
+        return false;
+    }
+    *out = (int16_t)number;
+    return true;
+}
+
+
+// The leap object (tz_leap.h). null: present false, which is no error.
+static TzParseResult read_leap(JsonVariantConst object, TzLeap *leap)
+{
+    memset(leap, 0, sizeof(*leap));
+    if (object.isNull())
+    {
+        return TZ_PARSE_OK;
+    }
+    if (!object.is<JsonObjectConst>() || !object["file_valid"].is<bool>() ||
+        !object["hash_valid"].is<bool>())
+    {
+        return TZ_PARSE_LEAP;
+    }
+    leap->file_valid = object["file_valid"].as<bool>();
+    leap->hash_valid = object["hash_valid"].as<bool>();
+    // An invalid file may lack any of these: then it is unusable, no error.
+    leap->have_dtai =
+        read_i16(object["dtai"], &leap->dtai) && read_u32(object["since"], &leap->since_utc);
+    (void)read_u32(object["issued"], &leap->issued_utc);
+    if (!read_u32(object["expires"], &leap->expires_utc))
+    {
+        leap->file_valid = false; // nothing to judge it by
+    }
+    JsonVariantConst next = object["next"];
+    if (!next.isNull())
+    {
+        if (!next.is<JsonObjectConst>() || !read_u32(next["utc"], &leap->next_utc) ||
+            !read_i16(next["dtai"], &leap->next_dtai))
+        {
+            return TZ_PARSE_LEAP;
+        }
+        leap->have_next = true;
+    }
+    leap->present = true;
+    return TZ_PARSE_OK;
+}
+
+
+static uint8_t source_from(const char *source)
+{
+    return strcmp(source, "gnss") == 0     ? SML_TZ_SOURCE_GNSS
+           : strcmp(source, "geoip") == 0  ? SML_TZ_SOURCE_GEOIP
+           : strcmp(source, "pinned") == 0 ? SML_TZ_SOURCE_PINNED
+                                           : SML_TZ_SOURCE_NONE;
+}
+
+
 TzParseResult tz_schedule_parse_v1(const char *json, size_t length, TzSchedule *schedule,
-                                   char *error, size_t error_size)
+                                   TzLeap *leap, char *error, size_t error_size)
 {
     JsonDocument document;
     TzEntry entry;
@@ -56,8 +139,10 @@ TzParseResult tz_schedule_parse_v1(const char *json, size_t length, TzSchedule *
     size_t index;
     size_t future;
     uint32_t previous;
+    uint32_t server_horizon;
 
     memset(schedule, 0, sizeof(*schedule));
+    memset(leap, 0, sizeof(*leap));
     if (error_size != 0)
     {
         error[0] = '\0';
@@ -75,19 +160,23 @@ TzParseResult tz_schedule_parse_v1(const char *json, size_t length, TzSchedule *
         snprintf(error, error_size, "%s: %s", code, message);
         return TZ_PARSE_SERVER_ERROR;
     }
-    if (document["version"].as<int>() != 1)
+    // WIRE: v1 since December 2026 has the zone in a tz object; the layout
+    // before it (zone, current, next at the top) is refused as a version.
+    JsonObjectConst tz = document["tz"].as<JsonObjectConst>();
+    if (document["version"].as<int>() != 1 || tz.isNull())
     {
         return TZ_PARSE_VERSION;
     }
-    JsonArrayConst current = document["current"].as<JsonArrayConst>();
-    JsonArrayConst next = document["next"].as<JsonArrayConst>();
-    const char *zone = document["zone"].as<const char *>();
+    JsonArrayConst current = tz["current"].as<JsonArrayConst>();
+    JsonArrayConst next = tz["next"].as<JsonArrayConst>();
     const char *source = document["source"].as<const char *>();
 
-    if (current.isNull() || current.size() < 1 || next.isNull() || zone == NULL || source == NULL ||
+    if (current.isNull() || current.size() < 1 || next.isNull() || source == NULL ||
+        !read_text(tz["zone"], schedule->zone, sizeof(schedule->zone), true) ||
         !read_u32(document["generated"], &schedule->generated_utc) ||
-        !read_u32(document["valid_until"], &schedule->refresh_utc) ||
-        next.size() > SERVER_ENTRIES_MAX)
+        !read_u32(document["refresh_after"], &schedule->refresh_utc) ||
+        !read_u32(tz["horizon_end"], &server_horizon) || !tz["ambiguous"].is<bool>() ||
+        !tz["geoip_mismatch"].is<bool>() || next.size() > SERVER_ENTRIES_MAX)
     {
         return TZ_PARSE_FIELD;
     }
@@ -99,6 +188,7 @@ TzParseResult tz_schedule_parse_v1(const char *json, size_t length, TzSchedule *
     schedule->count = 1;
     future = next.size();
     previous = schedule->entries[0].utc_seconds;
+    schedule->horizon_end_utc = server_horizon;
     for (index = 0; index < future; index++)
     {
         result = read_entry(next[index], &entry);
@@ -120,18 +210,39 @@ TzParseResult tz_schedule_parse_v1(const char *json, size_t length, TzSchedule *
             schedule->horizon_end_utc = entry.utc_seconds; // the first one left out
         }
     }
-    if (future < SML_TZ_TRANSITION_MAX)
+    if (server_horizon <= previous)
     {
-        schedule->horizon_end_utc = 0xFFFFFFFFUL;
+        return TZ_PARSE_ORDER; // the horizon must follow every entry sent
     }
-    else if (future == SML_TZ_TRANSITION_MAX)
+    schedule->ambiguous = tz["ambiguous"].as<bool>();
+    schedule->geoip_mismatch = tz["geoip_mismatch"].as<bool>();
+    if (schedule->geoip_mismatch)
     {
-        schedule->horizon_end_utc = schedule->entries[schedule->count - 1].utc_seconds + 1;
+        (void)read_text(tz["geoip_zone"], schedule->geoip_zone, sizeof(schedule->geoip_zone),
+                        false);
     }
-    strlcpy(schedule->zone, zone, sizeof(schedule->zone));
-    schedule->source = strcmp(source, "gnss") == 0    ? SML_TZ_SOURCE_GNSS
-                       : strcmp(source, "geoip") == 0 ? SML_TZ_SOURCE_GEOIP
-                                                      : SML_TZ_SOURCE_NONE;
+    // A rule too long to keep is dropped: it is only a fallback.
+    if (!read_text(tz["posix"], schedule->posix, sizeof(schedule->posix), false))
+    {
+        return TZ_PARSE_FIELD;
+    }
+    JsonObjectConst location = document["location"].as<JsonObjectConst>();
+    if (!location.isNull() && location["lat"].is<float>() && location["lon"].is<float>())
+    {
+        schedule->have_location = true;
+        schedule->lat = location["lat"].as<float>();
+        schedule->lon = location["lon"].as<float>();
+        (void)read_u32(location["radius_m"], &schedule->radius_m);
+    }
+    (void)read_text(document["data"]["tzdata"], schedule->tzdata, sizeof(schedule->tzdata), false);
+    (void)read_text(document["data"]["boundary"], schedule->boundary, sizeof(schedule->boundary),
+                    false);
+    result = read_leap(document["leap"], leap);
+    if (result != TZ_PARSE_OK)
+    {
+        return result;
+    }
+    schedule->source = source_from(source);
     schedule->valid = schedule->source != SML_TZ_SOURCE_NONE;
     return schedule->valid ? TZ_PARSE_OK : TZ_PARSE_FIELD;
 }
@@ -145,7 +256,8 @@ const char *tz_parse_name(TzParseResult result)
                                                       "wrong version",
                                                       "missing field",
                                                       "offset out of range",
-                                                      "transitions out of order"};
+                                                      "transitions out of order",
+                                                      "leap object malformed"};
 
     return result < TZ_PARSE_COUNT ? names[result] : "?";
 }
@@ -213,7 +325,8 @@ bool tz_schedule_same(const TzSchedule *a, const TzSchedule *b)
 
     if (a->valid != b->valid || a->source != b->source || a->ambiguous != b->ambiguous ||
         a->count != b->count || a->horizon_end_utc != b->horizon_end_utc ||
-        a->subsecond_offset_ns != b->subsecond_offset_ns || strcmp(a->zone, b->zone) != 0)
+        a->subsecond_offset_ns != b->subsecond_offset_ns || strcmp(a->zone, b->zone) != 0 ||
+        strcmp(a->posix, b->posix) != 0)
     {
         return false;
     }

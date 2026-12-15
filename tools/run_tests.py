@@ -46,6 +46,7 @@ SUITES = [
     ("esp-ntp", "esp_src/tests/ntp", ["make", "test"]),
     ("esp-pic-update", "esp_src/tests/pic_update", ["make", "test"]),
     ("esp-settings", "esp_src/tests/settings", ["make", "test"]),
+    ("esp-tz", "esp_src/tests/tz", ["make", "test"]),
 ]
 
 # A suite and the suites that must finish before it starts: the release

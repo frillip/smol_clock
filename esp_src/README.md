@@ -39,6 +39,7 @@ The portable parts of the firmware have host tests, built with gcc and g++ and r
 | `tests/net` | Dual-stack connections (the order addresses are tried in, a failed family held back and given back, URLs, the timing line and a failed handshake's TLS error) and the HTTP response parser, fed its bytes cut up every way |
 | `tests/ntp` | NTP packets, each server's statistics, the choice between servers that agree or not and their combination, the clock model and its bound against a simulated crystal and server, the crystal's temperature compensation and its learning, the phase statistics, and the NTP service against fake servers that agree, lie, go quiet, change and turn out to be one host |
 | `tests/settings` | The settings in NVS: kept from older firmware, repaired, and the NTP servers' defaults |
+| `tests/tz` | The tzinfo response, the two real ones from rubidium and every malformed variant, the horizon, and the server's leap seconds: when they are used, their change rolling on, and the choice against GNSS (needs the ArduinoJson submodule) |
 | `tests/manifest` | The update manifest's parsing and selection (needs the ArduinoJson submodule) |
 | `tests/pic_update` | The `picfw` slots against a model of NOR flash, and the PIC's updates against the real SPL core from `dspic_spl`: frames lost and damaged, PIC resets and power cut at every step; the SPL's update end to end against the IPL's choice of what starts, the SPL core and the application's SPL writer, kept, rejected and put back |
 
@@ -211,32 +212,28 @@ The PIC's epoch output on GPIO27 is timestamped in an interrupt and paired with 
 With tzinfo enabled, the ESP asks the timezone service ([protocol v1](../tzinfo_service/API.md), served by [tzinfo_service](../tzinfo_service)) where it is and how local time works there:
 
 ```
-GET https://<tzinfo.server><tzinfo.path>[?lat=...&lon=...]
+GET https://<tzinfo.server><tzinfo.path>[?lat=...&lon=...&prec=...]
 ```
 
 The default is `rubidium.darksky.io/smol_clock/api/v1/tzinfo`.
 
 tzinfo is enabled by default. Clocks with saved settings keep whatever they had; `tz remote on` and `save` turn it on.
 
-The position comes from the PIC's GNSS fix, rounded to `tzinfo.gnss_accuracy` decimal places using integer arithmetic before it leaves the ESP. With the setting at `-1` (`tz precision none`), or with no fix after 60 seconds, no position is sent and the server falls back to GeoIP.
+The position comes from the PIC's GNSS fix, rounded to `tzinfo.gnss_accuracy` decimal places using integer arithmetic before it leaves the ESP, and sent with that precision as `prec`, so the server knows the cell the clock is somewhere in. With the setting at `-1` (`tz precision none`), or with no fix after 60 seconds, no position is sent and the server falls back to GeoIP.
 
-The ESP looks up the timezone at startup, as soon as tzinfo is enabled, at the configured interval (or sooner if the server says so), after moving more than a whole rounding step, and on request. The 60-second wait for a fix at startup is skipped when the PIC reports no GNSS receiver at all, and when nothing is cached: a clock with no schedule would otherwise show UTC for a minute for no good reason. In that case GeoIP goes first, and the GNSS position refines it once there is a fix. Failed lookups are retried after 5 minutes, doubling up to an hour, or after 30 seconds, doubling up to 5 minutes, while there is no schedule at all. The latest result is cached in NVS and used at startup until a fresh lookup replaces it. `tz lookup` and `tz lookup check` start the lookup and return; the result is printed on every console when it arrives (`Time zone: Europe/London (GEOIP), unchanged` for a lookup that changed nothing), and `ESP_TZ_LOOKUP` from the PIC is acknowledged when the lookup starts.
+The response layout is the one revised in December 2026 (the zone in a `tz` object, beside `leap` and `location`); the ESP refuses the older one as the wrong version. Besides the schedule it keeps the zone's POSIX rule, whether the server found the answer ambiguous or MaxMind placed the network elsewhere, the position and radius the answer was for, the server's tzdata release, and the leap-second object. `tz -v` shows them all.
+
+The ESP looks up the timezone at startup, as soon as tzinfo is enabled, at the configured interval (or sooner if the server says so), after moving more than a whole rounding step, and on request. The 60-second wait for a fix at startup is skipped when the PIC reports no GNSS receiver at all, and when nothing is cached: a clock with no schedule would otherwise show UTC for a minute for no good reason. In that case GeoIP goes first, and the GNSS position refines it once there is a fix. Failed lookups are retried after 5 minutes, doubling up to an hour, or after 30 seconds, doubling up to 5 minutes, while there is no schedule at all. The latest result, and its leap-second object, are cached in the `cache` partition and used at startup until a fresh lookup replaces them. An image on the older partition table, which has no `cache` partition, caches nothing. `tz lookup` and `tz lookup check` start the lookup and return; the result is printed on every console when it arrives (`Time zone: Europe/London (GEOIP), unchanged` for a lookup that changed nothing), and `ESP_TZ_LOOKUP` from the PIC is acknowledged when the lookup starts.
 
 ## Schedule horizon
 
-The v1 response gives the current state and up to eight future transitions, but no horizon. The ESP infers one:
-
-| Transitions received | Horizon |
-| --- | --- |
-| More than 8 | The ninth transition, exactly |
-| Exactly 8 | One second after the last, since the server may have stopped there |
-| Fewer than 8 | Open-ended, as the server's five-year window held no more |
+The response gives the current state, up to eight future transitions, and `horizon_end`, the first transition it did not send (`4294967295` when there are none left). The ESP keeps eight; if a server configured for more sent more, the ninth is the horizon instead. The POSIX rule is kept for a fallback beyond the horizon, but not yet used: with weekly lookups and a five-year window, the horizon is never reached in practice.
 
 ## Sending to the PIC
 
 The schedule goes to the PIC as SML-TZ-STATE when it changes, whenever the PIC reports that it holds no schedule (after a PIC reset), and every 10 minutes. Transitions already in force are folded into the current entry, so the PIC always receives as many future transitions as possible. Nothing is sent while tzinfo is disabled, and the PIC uses its manual offsets.
 
-SML-TIME-LEAP is built from the PIC's own GNSS leap-second data and sent back to it, so the information survives the receiver losing its fix. The v1 service has no leap-second data of its own.
+SML-TIME-LEAP is built from the PIC's own GNSS leap-second data and sent back to it, so the information survives the receiver losing its fix. Until the receiver has given any, it is built from the server's `leap` object instead (source SERVER), but only while the server says the file is valid and its hash right, and its expiry is still ahead by the clock. A change the file announces is passed on as pending until it takes effect. If both sources are there and differ, GNSS is used and the console says so once (`Leap: GNSS says TAI-UTC 37 s, the server 38 s: using GNSS`); `tz -v` counts the disagreements and says why the server's data is not in use when it is not.
 
 # PIC link
 
