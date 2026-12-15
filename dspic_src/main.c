@@ -264,7 +264,7 @@ static void service_controls(void)
 // begun: local time, as the display shows it.
 static void sound_epoch(void)
 {
-    const SyncTime *sync_time = &sync_status()->time;
+    const SyncTime *time = &sync_status()->time;
     TimezoneOffset zone;
     uint32_t local;
 
@@ -331,14 +331,14 @@ static void run_epoch(const TimingSnapshot *snapshot)
     {
         // Aiding the receiver, when due: this epoch's UTC and bound, 1 ms
         // after its edge (gnss_aid.h). And a new position record to keep.
-        const SyncTime *sync_time = &sync_status()->time;
+        const SyncTime *time = &sync_status()->time;
         SML_TIME_LEAP_PAYLOAD link_leap;
         GnssAidClock aid_clock;
         GnssAidRecord record;
 
-        aid_clock.time_known = sync_time->known;
-        aid_clock.leap_second = sync_time->leap_second;
-        aid_clock.utc_seconds = sync_time->utc_seconds;
+        aid_clock.time_known = time->known;
+        aid_clock.leap_second = time->leap_second;
+        aid_clock.utc_seconds = time->utc_seconds;
         aid_clock.bound_valid = bound_ns != SYNC_BOUND_NONE;
         aid_clock.bound_ns = bound_ns;
         aid_clock.tai_known =
