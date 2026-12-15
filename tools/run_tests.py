@@ -16,7 +16,10 @@ folder there), which needs python3, make, gcc and g++ installed in the
 distribution (apt install python3 make gcc g++); MSYS2's MinGW gcc will not
 do, as the ESP's suites use the address and undefined-behaviour sanitisers.
 Suites whose tools are missing are reported as SKIPPED, with what is
-missing, and count as not passed. Exits non-zero unless every suite passed.
+missing, and count as not passed. A suite that exits 77 itself (dspic-compile
+without the XC16 headers, as on GitHub's runners) is SKIPPED too, its reason
+in its output, but is not counted against the run: it needs what only some
+machines have, and release.py's machine has it. Exits non-zero unless every suite passed.
 Used by CI (.github/workflows/ci.yml) and by release.py.
 """
 import argparse
@@ -47,7 +50,15 @@ SUITES = [
     ("esp-pic-update", "esp_src/tests/pic_update", ["make", "test"]),
     ("esp-settings", "esp_src/tests/settings", ["make", "test"]),
     ("esp-tz", "esp_src/tests/tz", ["make", "test"]),
+    # Every dsPIC source through host gcc against the real XC16 headers; 77
+    # (SKIPPED) where they are not installed.
+    ("dspic-compile", ".", [PYTHON, "tools/dspic_compile_check.py"]),
 ]
+
+# A suite's own "skipped" exit code (automake's), for what it needs and
+# cannot find: reported as SKIPPED, with its reason in its output, and not
+# failing the run.
+SKIP_CODE = 77
 
 # A suite and the suites that must finish before it starts: the release
 # tools' tests run pic_boot.py against spl_sim, which dspic-spl builds.
@@ -154,10 +165,11 @@ def main(argv=None):
                for name, _, _ in SUITES if not args.only or name in args.only]
     print()
     for name, code, seconds in results:
-        state = "SKIPPED" if code is None else "ok" if code == 0 else "FAILED"
+        state = "SKIPPED" if code in (None, SKIP_CODE) else "ok" if code == 0 else "FAILED"
         print("%-16s %-7s %5.0f s" % (name, state, seconds))
-    failed = [name for name, code, _ in results if code is not None and code != 0]
+    failed = [name for name, code, _ in results if code not in (None, 0, SKIP_CODE)]
     skipped = [name for name, code, _ in results if code is None]
+    optional = [name for name, code, _ in results if code == SKIP_CODE]
     if failed:
         print("%d of %d suites failed: %s" % (len(failed), len(results), ", ".join(failed)))
     if skipped:
@@ -168,6 +180,11 @@ def main(argv=None):
                   "sudo apt install python3 make gcc g++")
     if failed or skipped:
         return 1
+    if optional:
+        print("%d suites passed, %d skipped (their output says why): %s, %.0f s"
+              % (len(results) - len(optional), len(optional), ", ".join(optional),
+                 time.time() - start))
+        return 0
     print("all %d suites passed, %.0f s" % (len(results), time.time() - start))
     return 0
 
