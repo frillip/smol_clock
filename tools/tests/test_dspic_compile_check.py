@@ -32,7 +32,8 @@ class Headers(unittest.TestCase):
                 header.write("void __builtin_clrwdt( \n        void);\nvoid _Static_assert( \n"
                              "        uint16_t,\n        const char *);\nuint16_t __builtin_ff1l(uint16_t);\n")
             check.prepared_builtins(xc16, out)
-            text = open(os.path.join(out, "builtins.h")).read()
+            with open(os.path.join(out, "builtins.h")) as prepared:
+                text = prepared.read()
             self.assertNotIn("_Static_assert", text)
             self.assertIn("__builtin_clrwdt", text)
             self.assertIn("__builtin_ff1l", text)

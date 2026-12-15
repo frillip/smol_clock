@@ -76,10 +76,17 @@ def header_folders(xc16, dfp, device):
     return (generic, devices), None
 
 
+def gcc_major():
+    done = subprocess.run(["gcc", "-dumpversion"], stdout=subprocess.PIPE)
+    match = re.match(r"(\d+)", done.stdout.decode())
+    return int(match.group(1)) if match else 0
+
+
 def prepared_builtins(generic, folder):
     """builtins.h without its function-like declaration of _Static_assert,
     in a folder searched before XC16's."""
-    text = open(os.path.join(generic, "builtins.h"), encoding="latin-1").read()
+    with open(os.path.join(generic, "builtins.h"), encoding="latin-1") as source:
+        text = source.read()
     text = re.sub(r"void\s+_Static_assert\s*\(\s*uint16_t\s*,\s*const\s+char\s*\*\s*\)\s*;", "",
                   text)
     with open(os.path.join(folder, "builtins.h"), "w", encoding="latin-1") as out:
@@ -107,7 +114,15 @@ def main():
     with tempfile.TemporaryDirectory() as fixed:
         prepared_builtins(generic, fixed)
         for name, files, macros, device in projects:
-            base = ["gcc", "-std=gnu99", "-fsyntax-only", "-w", "-include", SHIM,
+            # builtins.h for every file: XC16 knows its __builtin_* functions
+            # without a header. No -w: it would hide these too on an older
+            # gcc. Gcc 14's errors made errors on any gcc, so one at 13 (they
+            # are warnings there) fails as caesium's does. Other warnings are
+            # printed only for a file that fails.
+            base = ["gcc", "-std=gnu99", "-fsyntax-only", "-Werror=implicit-function-declaration",
+                    "-Werror=implicit-int", "-Werror=int-conversion", "-Werror=incompatible-pointer-types",
+                    "-Werror=return-mismatch" if gcc_major() >= 14 else "-Werror=return-type",
+                    "-include", SHIM, "-include", os.path.join(fixed, "builtins.h"),
                     "-D__%s__" % device, "-D__dsPIC33E__", "-D__XC16__", "-D__XC16_VERSION__=2100",
                     "-I", fixed, "-I", generic, "-I", devices] + ["-D" + m for m in macros]
             bad = 0
