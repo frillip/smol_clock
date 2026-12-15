@@ -158,7 +158,7 @@ The client is enabled by default, with a daily refresh interval. The hostname, p
 
 ## Location privacy
 
-A timezone lookup does not need to know which corner of the desk the clock is on. `tz precision` controls how many decimal places of latitude and longitude are sent, rounding the coordinates before the request leaves the ESP. The default is one decimal place. Increasing this may help near a timezone boundary, but also sends a more precise location.
+A timezone lookup does not need to know which corner of the desk the clock is on. `tz precision` controls how many decimal places of latitude and longitude are sent, rounding the coordinates before the request leaves the ESP. The default is one decimal place. Increasing this may help near a timezone boundary, but also sends a more precise location. A clock on a boundary, or one that should keep another zone's time, can have its zone pinned by name instead (`tz zone Europe/London`): then no position is sent at all.
 
 | Setting | Coordinate grid spacing in latitude | Effect |
 | --- | --- | --- |
@@ -231,6 +231,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `tz server <host>`, `tz path <path>` | The tzinfo service |
 | `tz interval <time>` | Time between lookups, 15m–7d, default 1d |
 | `tz precision none\|0..6` | Decimal places of position sent, see [Location privacy](#location-privacy) |
+| `tz zone <zone>\|auto` | Pin the time zone by name (`Europe/London`, `Etc/GMT+12`) and look it up at once; no position is sent. `auto`: by position, or GeoIP |
 | `display [-v]` | The display mode, 12/24 hours, brightness, button and switch, and the alarm |
 | `display hhmm\|mmss\|ssmm\|yyyy\|mmdd\|delta\|uncertainty` | The display mode, the button steps through them for 20 seconds. `uncertainty` shows the time's ± bound (` 89n`, ` 1.5u`, `12.6m`) |
 | `display hours 12\|24` | 12- or 24-hour clock |

@@ -129,13 +129,19 @@ static bool receiver_absent(void)
            (gnss.flags & SML_GNSS_DETECTED) == 0;
 }
 
+// A zone pinned by name: asked for by name, no position involved.
+static bool pinned(void)
+{
+    return user_prefs_tz_zone[0] != '\0';
+}
+
 static Position current_position(void)
 {
     Position position = {false, 0, 0, 0, 0, 0};
     SML_TIME_GNSS_PAYLOAD gnss;
     int32_t precision = user_prefs.fields.rtzinfo.gnss_accuracy;
 
-    if (precision < 0 ||
+    if (precision < 0 || pinned() ||
         !pic_link_get(SML_CLASS_TIME, SML_TIME_GNSS, &gnss, PIC_LINK_STATE_TIMEOUT_MS) ||
         (gnss.flags & (SML_GNSS_POSITION_VALID | SML_GNSS_FIX_OK)) !=
             (SML_GNSS_POSITION_VALID | SML_GNSS_FIX_OK))
@@ -175,7 +181,19 @@ static String lookup_url(const Position *position)
     String url = String("https://") + net_url_host(user_prefs.fields.rtzinfo.server) +
                  user_prefs.fields.rtzinfo.path;
 
-    if (position->have)
+    if (pinned())
+    {
+        // WIRE: zone names are A-Z a-z 0-9 / _ + - (user_prefs_tz_zone_valid());
+        // only '+' needs encoding (Etc/GMT+12).
+        url += "?zone=";
+        for (const char *c = user_prefs_tz_zone; *c != '\0'; c++)
+        {
+            char one[2] = {*c, '\0'};
+
+            url += *c == '+' ? "%2B" : one;
+        }
+    }
+    else if (position->have)
     {
         char lat[24];
         char lon[24];
@@ -618,6 +636,24 @@ void tzinfo_set_path(const char *path)
     user_prefs_set_string(user_prefs.fields.rtzinfo.path, value.c_str());
 }
 
+bool tzinfo_set_zone(const char *name)
+{
+    if (name != NULL && name[0] != '\0' && !user_prefs_tz_zone_valid(name))
+    {
+        return false;
+    }
+    memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone));
+    if (name != NULL)
+    {
+        strlcpy(user_prefs_tz_zone, name, sizeof(user_prefs_tz_zone));
+    }
+    // At once, by name or by position: the old answer is for the other.
+    tz.looked_up = false;
+    tz.force = true;
+    tz.used.have = false;
+    return true;
+}
+
 void tzinfo_init(Stream *output)
 {
     memset(&tz, 0, sizeof(tz));
@@ -646,7 +682,7 @@ static bool lookup_due(void)
         // Wait a little for a GNSS fix before falling back to GeoIP, unless
         // there is no receiver, no position is ever sent, or it is wanted now.
         return tz.force || position.have || user_prefs.fields.rtzinfo.gnss_accuracy < 0 ||
-               receiver_absent() || now - tz.network_since_ms > FIRST_FIX_WAIT_MS;
+               pinned() || receiver_absent() || now - tz.network_since_ms > FIRST_FIX_WAIT_MS;
     }
     if ((int32_t)(now - tz.next_lookup_ms) >= 0)
     {
@@ -830,14 +866,19 @@ void tzinfo_print(Stream *output, bool verbose)
     }
     output->printf("\n");
     output->printf("Location: ");
-    if (user_prefs.fields.rtzinfo.gnss_accuracy < 0)
+    if (pinned())
+    {
+        output->printf("none sent: zone %s pinned\n", user_prefs_tz_zone);
+    }
+    else if (user_prefs.fields.rtzinfo.gnss_accuracy < 0)
     {
         output->printf("never sent (GeoIP only)\n");
     }
     else
     {
-        output->printf("GNSS to %ld decimal places, else GeoIP\n",
-                       (long)user_prefs.fields.rtzinfo.gnss_accuracy);
+        output->printf("GNSS to %ld decimal place%s, else GeoIP\n",
+                       (long)user_prefs.fields.rtzinfo.gnss_accuracy,
+                       user_prefs.fields.rtzinfo.gnss_accuracy == 1 ? "" : "s");
     }
     if (tz.schedule.valid)
     {

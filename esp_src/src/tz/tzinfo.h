@@ -49,6 +49,10 @@ bool tzinfo_check(Stream *output);
 void tzinfo_set_enabled(bool enabled);
 void tzinfo_set_server(const char *server);
 void tzinfo_set_path(const char *path);
+// Pins the zone by name (NULL or "": unpinned, by position or GeoIP) and
+// looks up at once. False, nothing changed, if the name is not valid
+// (user_prefs_tz_zone_valid()); whether the server knows it, the lookup says.
+bool tzinfo_set_zone(const char *name);
 
 // The schedule held, valid or not.
 const TzSchedule *tzinfo_schedule(void);

@@ -378,6 +378,23 @@ void tzinfo_set_path(const char *path)
 {
     user_prefs_set_string(user_prefs.fields.rtzinfo.path, path);
 }
+char user_prefs_tz_zone[TZ_ZONE_SIZE];
+static int zone_lookups;
+bool tzinfo_set_zone(const char *name)
+{
+    // As tzinfo.cpp, with the name check reduced to what the test needs.
+    if (name != NULL && (strchr(name, ' ') != NULL || strchr(name, '?') != NULL))
+    {
+        return false;
+    }
+    memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone));
+    if (name != NULL)
+    {
+        strncpy(user_prefs_tz_zone, name, sizeof(user_prefs_tz_zone) - 1);
+    }
+    zone_lookups++;
+    return true;
+}
 void tzinfo_print(Stream *output, bool)
 {
     output->printf("(tzinfo)\n");
@@ -1009,6 +1026,17 @@ static void test_esp(void)
     CHECK(user_prefs.fields.rtzinfo.gnss_accuracy == 3);
     out = run("tz precision 7");
     CHECK(user_prefs.fields.rtzinfo.gnss_accuracy == 3 && contains(out, "bad value"));
+    out = run("tz zone");
+    CHECK(out == "tz zone: AUTO (from the position, or GeoIP)\n" && zone_lookups == 0);
+    out = run("tz zone Etc/GMT+12");
+    CHECK(out == "tz zone: Etc/GMT+12 (pinned)\n" &&
+          strcmp(user_prefs_tz_zone, "Etc/GMT+12") == 0 && zone_lookups == 1);
+    out = run("tz zone a?b");
+    CHECK(contains(out, "is not a zone name") && strcmp(user_prefs_tz_zone, "Etc/GMT+12") == 0 &&
+          zone_lookups == 1);
+    out = run("tz zone AUTO");
+    CHECK(out == "tz zone: AUTO (from the position, or GeoIP)\n" && user_prefs_tz_zone[0] == '\0' &&
+          zone_lookups == 2);
     run("tz interval 1d");
     CHECK(user_prefs.fields.rtzinfo.interval == 86400);
     run("tz lookup");

@@ -212,7 +212,7 @@ The PIC's epoch output on GPIO27 is timestamped in an interrupt and paired with 
 With tzinfo enabled, the ESP asks the timezone service ([protocol v1](../tzinfo_service/API.md), served by [tzinfo_service](../tzinfo_service)) where it is and how local time works there:
 
 ```
-GET https://<tzinfo.server><tzinfo.path>[?lat=...&lon=...&prec=...]
+GET https://<tzinfo.server><tzinfo.path>[?lat=...&lon=...&prec=...|?zone=...]
 ```
 
 The default is `rubidium.darksky.io/smol_clock/api/v1/tzinfo`.
@@ -220,6 +220,8 @@ The default is `rubidium.darksky.io/smol_clock/api/v1/tzinfo`.
 tzinfo is enabled by default. Clocks with saved settings keep whatever they had; `tz remote on` and `save` turn it on.
 
 The position comes from the PIC's GNSS fix, rounded to `tzinfo.gnss_accuracy` decimal places using integer arithmetic before it leaves the ESP, and sent with that precision as `prec`, so the server knows the cell the clock is somewhere in. With the setting at `-1` (`tz precision none`), or with no fix after 60 seconds, no position is sent and the server falls back to GeoIP.
+
+A zone pinned by name (`tz zone Europe/London`, setting key `TZ_ZONE`) replaces the position: the request is `?zone=` (`+` sent as `%2B`), the answer's source is PINNED, the clock neither waits for a fix nor looks up again when it moves, and a pin or `tz zone auto` looks up at once. A name is checked for its form before it is kept (letters, digits, `/ _ + -`, no empty or dot parts, at most 47 characters); a name the server does not know fails the lookup with `unknown_zone`, the schedule held stays, and the lookup is retried as any failed one.
 
 The response layout is the one revised in December 2026 (the zone in a `tz` object, beside `leap` and `location`); the ESP refuses the older one as the wrong version. Besides the schedule it keeps the zone's POSIX rule, whether the server found the answer ambiguous or MaxMind placed the network elsewhere, the position and radius the answer was for, the server's tzdata release, and the leap-second object. `tz -v` shows them all.
 

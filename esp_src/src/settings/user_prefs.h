@@ -161,6 +161,16 @@ typedef enum
 } NtpDhcpMode;
 #define NTP_DHCP_DEFAULT NTP_DHCP_ENABLED
 
+// tzinfo: a zone pinned by name (IANA, as "Europe/London"), looked up with
+// ?zone= in place of a position: for a clock on a boundary, or one wanted
+// on another zone. "" (the default): from the position or GeoIP. Stored
+// under its own key; repaired to "" if it is not a valid name.
+#define TZ_ZONE_SIZE 48 // with the NUL; as the schedule's zone
+extern char user_prefs_tz_zone[TZ_ZONE_SIZE];
+// A name the server could know: 1 to 47 of A-Z a-z 0-9 / _ + -, no part
+// empty or "." or "..". Says nothing of whether the zone exists.
+bool user_prefs_tz_zone_valid(const char *name);
+
 // NTP servers 2 to 4.
 typedef struct __attribute__((packed))
 {

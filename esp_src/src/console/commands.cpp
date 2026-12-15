@@ -617,6 +617,29 @@ static void tz_precision(Stream *output, const Entry *entry, const Value *value)
     }
 }
 
+static void tz_zone(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (value->given)
+    {
+        bool automatic = strcasecmp(value->text, "auto") == 0;
+
+        if (!tzinfo_set_zone(automatic ? NULL : value->text))
+        {
+            output->printf("tz zone: \"%s\" is not a zone name (as Europe/London)\n", value->text);
+            return;
+        }
+    }
+    if (user_prefs_tz_zone[0] != '\0')
+    {
+        output->printf("tz zone: %s (pinned)\n", user_prefs_tz_zone);
+    }
+    else
+    {
+        output->printf("tz zone: AUTO (from the position, or GeoIP)\n");
+    }
+}
+
 static const Entry tz_entries[] = {
     {"offset", VALUE_OFFSET, "auto", -OFFSET_LIMIT_S, OFFSET_LIMIT_S, "auto|+/-hh:mm",
      "Base offset: from the zone, or manual", tz_offset},
@@ -634,6 +657,8 @@ static const Entry tz_entries[] = {
      "Between lookups (s, or 15m, 1d)", tz_interval},
     {"precision", VALUE_NUMBER, "none", 0, TZINFO_GNSS_ACCURACY_MAX, "none|0..6",
      "Decimal places of position sent; none: GeoIP", tz_precision},
+    {"zone", VALUE_TEXT, NULL, 0, 0, "<zone>|auto",
+     "Pin the zone by name (as Europe/London); auto: by position", tz_zone},
 };
 
 // ---- The display ----------------------------------------------------------------

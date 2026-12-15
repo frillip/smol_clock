@@ -14,6 +14,7 @@
 #define IPV6_KEY  "WIFI_IPV6"
 #define OFFS_KEY  "NTP_OFFS"
 #define TCO_KEY   "ESP_TCOMP"
+#define ZONE_KEY  "TZ_ZONE"
 
 UserPrefs user_prefs;
 UserPrefsNtp user_prefs_ntp;
@@ -22,6 +23,7 @@ int32_t user_prefs_ntp_dhcp;
 int32_t user_prefs_wifi_ipv6;
 int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
 UserPrefsTcomp user_prefs_esp_tcomp;
+char user_prefs_tz_zone[TZ_ZONE_SIZE];
 
 static Preferences store;
 static UserPrefs saved; // as last loaded or saved, to tell what is unsaved
@@ -31,6 +33,7 @@ static int32_t saved_dhcp;
 static int32_t saved_ipv6;
 static int32_t saved_offset_us[NTP_SERVERS + 1];
 static UserPrefsTcomp saved_tcomp;
+static char saved_zone[TZ_ZONE_SIZE];
 
 
 // On, nothing set, nothing learnt.
@@ -53,6 +56,43 @@ void user_prefs_set_string(char *field, const char *value)
 static bool string_ok(const char *field)
 {
     return memchr(field, '\0', USER_PREFS_STORED_STRING_SIZE) != NULL;
+}
+
+
+bool user_prefs_tz_zone_valid(const char *name)
+{
+    size_t length = strnlen(name, TZ_ZONE_SIZE);
+    size_t part = 0;
+    size_t index;
+
+    if (length == 0 || length >= TZ_ZONE_SIZE)
+    {
+        return false;
+    }
+    // TRUST: it goes into a URL's query unencoded but for '+': nothing
+    // else that would need encoding, nothing that walks a path.
+    for (index = 0; index <= length; index++)
+    {
+        char c = name[index];
+
+        if (c == '/' || c == '\0')
+        {
+            if (part == 0 || (part == 1 && name[index - 1] == '.') ||
+                (part == 2 && name[index - 1] == '.' && name[index - 2] == '.'))
+            {
+                return false;
+            }
+            part = 0;
+            continue;
+        }
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '_' || c == '+' || c == '-' || c == '.'))
+        {
+            return false;
+        }
+        part++;
+    }
+    return true;
 }
 
 
@@ -85,6 +125,7 @@ void user_prefs_reset(void)
     user_prefs_ntp_dhcp = NTP_DHCP_DEFAULT;
     user_prefs_wifi_ipv6 = WIFI_IPV6_DEFAULT;
     memset(user_prefs_ntp_offset_us, 0, sizeof(user_prefs_ntp_offset_us));
+    memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone));
     // The defaults keep what was learnt: it is this clock's, not a setting.
     user_prefs_esp_tcomp.enabled = 1;
     user_prefs_esp_tcomp.set_ppb_per_c = TEMP_COMP_NOT_SET;
@@ -148,6 +189,8 @@ static unsigned repair(Stream *output)
     REPAIR(p->fields.rtzinfo.gnss_accuracy >= TZINFO_GNSS_ACCURACY_MIN &&
                p->fields.rtzinfo.gnss_accuracy <= TZINFO_GNSS_ACCURACY_MAX,
            "rtzinfo.gnss_accuracy", p->fields.rtzinfo.gnss_accuracy = TZINFO_GNSS_ACCURACY_DEFAULT);
+    REPAIR(user_prefs_tz_zone[0] == '\0' || user_prefs_tz_zone_valid(user_prefs_tz_zone), "tz.zone",
+           memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone)));
     REPAIR(string_ok(p->fields.updater.server) && p->fields.updater.server[0] != '\0',
            "updater.server",
            user_prefs_set_string(p->fields.updater.server, UPDATER_SERVER_DEFAULT));
@@ -205,6 +248,12 @@ void user_prefs_init(Stream *output)
     {
         store.getBytes(TCO_KEY, &user_prefs_esp_tcomp, sizeof(user_prefs_esp_tcomp));
     }
+    // Not stored (older firmware) or another size: none pinned.
+    memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone));
+    if (store.getBytesLength(ZONE_KEY) == sizeof(user_prefs_tz_zone))
+    {
+        store.getBytes(ZONE_KEY, user_prefs_tz_zone, sizeof(user_prefs_tz_zone));
+    }
     stored_ntp = store.getBytesLength(NTP_KEY);
     if (stored_ntp == sizeof(user_prefs_ntp))
     {
@@ -248,6 +297,7 @@ void user_prefs_init(Stream *output)
     saved_ipv6 = user_prefs_wifi_ipv6;
     memcpy(saved_offset_us, user_prefs_ntp_offset_us, sizeof(saved_offset_us));
     saved_tcomp = user_prefs_esp_tcomp;
+    memcpy(saved_zone, user_prefs_tz_zone, sizeof(saved_zone));
 }
 
 
@@ -258,7 +308,8 @@ bool user_prefs_unsaved(void)
            saved_asymmetry_us != user_prefs_ntp_asymmetry_us || saved_dhcp != user_prefs_ntp_dhcp ||
            saved_ipv6 != user_prefs_wifi_ipv6 ||
            memcmp(saved_offset_us, user_prefs_ntp_offset_us, sizeof(saved_offset_us)) != 0 ||
-           memcmp(&saved_tcomp, &user_prefs_esp_tcomp, sizeof(saved_tcomp)) != 0;
+           memcmp(&saved_tcomp, &user_prefs_esp_tcomp, sizeof(saved_tcomp)) != 0 ||
+           memcmp(saved_zone, user_prefs_tz_zone, sizeof(saved_zone)) != 0;
 }
 
 
@@ -272,7 +323,9 @@ void user_prefs_save(void)
     store.putInt(IPV6_KEY, user_prefs_wifi_ipv6);
     store.putBytes(OFFS_KEY, user_prefs_ntp_offset_us, sizeof(user_prefs_ntp_offset_us));
     store.putBytes(TCO_KEY, &user_prefs_esp_tcomp, sizeof(user_prefs_esp_tcomp));
+    store.putBytes(ZONE_KEY, user_prefs_tz_zone, sizeof(user_prefs_tz_zone));
     store.end();
+    memcpy(saved_zone, user_prefs_tz_zone, sizeof(saved_zone));
     saved = user_prefs;
     saved_ntp = user_prefs_ntp;
     saved_asymmetry_us = user_prefs_ntp_asymmetry_us;
@@ -332,7 +385,11 @@ void user_prefs_print(Stream *output)
                    p->fields.rtzinfo.flags.enabled ? "ON" : "OFF", p->fields.rtzinfo.server,
                    p->fields.rtzinfo.path);
     time_print_duration(output, p->fields.rtzinfo.interval);
-    if (p->fields.rtzinfo.gnss_accuracy < 0)
+    if (user_prefs_tz_zone[0] != '\0')
+    {
+        output->printf(", zone %s pinned\n", user_prefs_tz_zone);
+    }
+    else if (p->fields.rtzinfo.gnss_accuracy < 0)
     {
         output->printf(", position NONE\n");
     }

@@ -240,6 +240,76 @@ int main(void)
     CHECK(user_prefs_wifi_ipv6 == 1);
     user_prefs_save();
 
+    printf("Pinned zone: none if never stored, kept, repaired if not a name\n");
+    fake_nvs.erase("TZ_ZONE");
+    user_prefs_init(&out);
+    CHECK(user_prefs_tz_zone[0] == '\0' && !user_prefs_unsaved());
+    strcpy(user_prefs_tz_zone, "Etc/GMT+12");
+    CHECK(user_prefs_unsaved());
+    user_prefs_save();
+    memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone));
+    user_prefs_init(&out);
+    CHECK(strcmp(user_prefs_tz_zone, "Etc/GMT+12") == 0 && !user_prefs_unsaved());
+    out.out.clear();
+    user_prefs_print(&out);
+    CHECK(out.out.find(", zone Etc/GMT+12 pinned\n") != std::string::npos);
+    {
+        char bad[TZ_ZONE_SIZE];
+        memset(bad, 'x', sizeof(bad)); // no NUL
+        fake_nvs["TZ_ZONE"].assign((unsigned char *)bad, (unsigned char *)bad + sizeof(bad));
+    }
+    out.out.clear();
+    user_prefs_init(&out);
+    CHECK(user_prefs_tz_zone[0] == '\0' && out.out.find("tz.zone invalid") != std::string::npos);
+    fake_nvs["TZ_ZONE"].assign(3, 'x'); // another size: none, no repair
+    out.out.clear();
+    user_prefs_init(&out);
+    CHECK(user_prefs_tz_zone[0] == '\0' && out.out.find("tz.zone") == std::string::npos);
+    strcpy(user_prefs_tz_zone, "Europe/London");
+    user_prefs_reset();
+    CHECK(user_prefs_tz_zone[0] == '\0');
+    user_prefs_save();
+
+    printf("Zone names\n");
+    {
+        const char *good[] = {"Europe/London",
+                              "Etc/GMT+12",
+                              "Etc/GMT-14",
+                              "America/Port-au-Prince",
+                              "America/Argentina/Buenos_Aires",
+                              "UTC",
+                              "GB-Eire"};
+        const char *bad[] = {"",
+                             "/Europe/London",
+                             "Europe//London",
+                             "Europe/London/",
+                             "../etc/passwd",
+                             "Europe/..",
+                             "Europe/.",
+                             "Europe London",
+                             "Europe/London?x=1",
+                             "Europe/London&lat=1",
+                             "Europe/%2e%2e",
+                             "Europe/Lond\xC3\xB6n",
+                             "A123456789012345678901234567890123456789012345678"};
+        for (const char *name : good)
+        {
+            CHECK(user_prefs_tz_zone_valid(name));
+        }
+        for (const char *name : bad)
+        {
+            if (user_prefs_tz_zone_valid(name))
+            {
+                printf("  accepted: \"%s\"\n", name);
+            }
+            CHECK(!user_prefs_tz_zone_valid(name));
+        }
+        char longest[TZ_ZONE_SIZE];
+        memset(longest, 'a', TZ_ZONE_SIZE - 1);
+        longest[TZ_ZONE_SIZE - 1] = '\0';
+        CHECK(user_prefs_tz_zone_valid(longest)); // 47 characters
+    }
+
     printf("Anything else: the defaults\n");
     user_prefs.fields.header = 0x12345678;
     user_prefs_save();
