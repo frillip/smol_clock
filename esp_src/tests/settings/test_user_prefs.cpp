@@ -228,7 +228,7 @@ int main(void)
     CHECK(user_prefs_wifi_ipv6 == 0);
     out.out.clear();
     user_prefs_print(&out);
-    CHECK(out.out.find("  Wi-Fi: IPv6 OFF\n") != std::string::npos);
+    CHECK(out.out.find("  Wi-Fi: ON, IPv6 OFF\n") != std::string::npos);
     {
         int32_t bad = 2;
         fake_nvs["WIFI_IPV6"].assign((unsigned char *)&bad, (unsigned char *)&bad + 4);
@@ -238,6 +238,31 @@ int main(void)
     CHECK(user_prefs_wifi_ipv6 == 1 && out.out.find("wifi.ipv6 invalid") != std::string::npos);
     user_prefs_reset();
     CHECK(user_prefs_wifi_ipv6 == 1);
+    user_prefs_save();
+
+    printf("Wi-Fi on/off: on if never stored, kept apart from the rest, repaired\n");
+    fake_nvs.erase("WIFI_ON");
+    user_prefs_init(&out);
+    CHECK(user_prefs_wifi_enabled == 1 && !user_prefs_unsaved());
+    user_prefs_wifi_enabled = 0;
+    CHECK(user_prefs_unsaved());
+    user_prefs_save();
+    user_prefs_wifi_enabled = 1;
+    user_prefs_init(&out);
+    CHECK(user_prefs_wifi_enabled == 0 && user_prefs_wifi_ipv6 == 1);
+    out.out.clear();
+    user_prefs_print(&out);
+    CHECK(out.out.find("  Wi-Fi: OFF, IPv6 ON\n") != std::string::npos);
+    {
+        int32_t bad = 7;
+        fake_nvs["WIFI_ON"].assign((unsigned char *)&bad, (unsigned char *)&bad + 4);
+    }
+    out.out.clear();
+    user_prefs_init(&out);
+    CHECK(user_prefs_wifi_enabled == 1 && out.out.find("wifi.enabled invalid") != std::string::npos);
+    user_prefs_wifi_enabled = 0;
+    user_prefs_reset();
+    CHECK(user_prefs_wifi_enabled == 1);
     user_prefs_save();
 
     printf("Pinned zone: none if never stored, kept, repaired if not a name\n");

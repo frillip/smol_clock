@@ -44,6 +44,9 @@ static SML_TIME_LEAP_PAYLOAD leap;
 static bool have_net;
 static uint32_t net_received_ms;
 static SML_STAT_NET_PAYLOAD net;
+static SML_STAT_UPDATE_PAYLOAD update;
+static bool have_update;
+static uint32_t update_received_ms;
 static bool have_response;
 static SML_CMD_RESPONSE_PAYLOAD esp_response;
 static uint16_t next_token;
@@ -764,6 +767,13 @@ static void handle_frame(const SmlFrame *frame, uint32_t now_ms)
         net_received_ms = now_ms;
         stats.net_states++;
     }
+    else if (frame->class_id == SML_CLASS_STAT && frame->message_id == SML_STAT_UPDATE)
+    {
+        (void)sml_decode(message->layout, frame->payload, &update);
+        have_update = true;
+        update_received_ms = now_ms;
+        stats.update_states++;
+    }
     else if (frame->class_id == SML_CLASS_CMD && frame->message_id == SML_CMD_USER)
     {
         handle_command(frame, now_ms);
@@ -791,6 +801,7 @@ void esp_link_init(void)
     have_ntp = false;
     have_leap = false;
     have_net = false;
+    have_update = false;
     have_response = false;
     have_settings = false;
     save_answer_due = false;
@@ -906,6 +917,18 @@ bool esp_link_net(uint32_t now_ms, SML_STAT_NET_PAYLOAD *destination)
 }
 
 
+bool esp_link_update(uint32_t now_ms, SML_STAT_UPDATE_PAYLOAD *destination)
+{
+    if (!have_update ||
+        time_ms_has_elapsed(now_ms, update_received_ms, ESP_LINK_NET_TIMEOUT_MS))
+    {
+        return false;
+    }
+    *destination = update;
+    return true;
+}
+
+
 uint16_t esp_link_request(uint16_t command, uint32_t argument)
 {
     SML_CMD_USER_PAYLOAD request;
@@ -946,11 +969,12 @@ void esp_link_print(void)
            (unsigned long)stats.wrong_length, (unsigned long)parsed->noise_bytes,
            (unsigned long)parsed->crc_errors, (unsigned long)parsed->length_errors,
            (unsigned long)parsed->timeouts, (unsigned long)stats.rx_errors);
-    printf("  TZ-STATE %lu, TIME-LEAP %lu, TIME-NTP %lu, STAT-NET %lu, commands %lu "
-           "(%lu settings writes, %lu NACK), requests %lu (%lu answered); sent %lu frames "
-           "(%lu text), %lu waited\r\n",
+    printf("  TZ-STATE %lu, TIME-LEAP %lu, TIME-NTP %lu, STAT-NET %lu, STAT-UPDATE %lu, "
+           "commands %lu (%lu settings writes, %lu NACK), requests %lu (%lu answered); sent %lu "
+           "frames (%lu text), %lu waited\r\n",
            (unsigned long)stats.tz_states, (unsigned long)stats.leaps,
            (unsigned long)stats.ntp_times, (unsigned long)stats.net_states,
+           (unsigned long)stats.update_states,
            (unsigned long)stats.commands, (unsigned long)stats.settings_writes,
            (unsigned long)stats.nacks, (unsigned long)stats.requests,
            (unsigned long)stats.responses, (unsigned long)stats.sent,

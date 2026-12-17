@@ -12,6 +12,7 @@
 #include "../pic/pic_report.h"
 #include "../pic/pic_store.h"
 #include "../settings/user_prefs.h"
+#include "../timing/esp_time.h"
 #include "../version.h"
 #include "manifest.h"
 #include "net_connect.h"
@@ -119,6 +120,12 @@ static uint8_t resume_tries;
 static uint32_t resume_ms;
 static bool available;
 static bool pic_available;
+// The last check, for STAT-UPDATE (updater_status()).
+static uint8_t check_result = SML_UPDATE_RESULT_NONE;
+static uint32_t check_utc;
+static uint32_t esp_offered;
+static uint32_t pic_offered;
+static uint32_t spl_offered;
 static bool day_known;
 static uint32_t checked_day; // local day number of the last automatic check
 static char last_address[48]; // the server the latest request connected to
@@ -1031,6 +1038,30 @@ static void print_offers(Stream *output, const ManifestEntry *entry)
 }
 
 
+// The last check's result and time, for STAT-UPDATE.
+static void note_check(uint8_t result)
+{
+    uint32_t utc;
+
+    check_result = result;
+    // 0 if the time is not known: the PIC's menu sees a change all the same
+    // when the check before had a time; one more if it had none.
+    check_utc = esp_time_utc_now(&utc) ? utc : check_utc + 1U;
+}
+
+
+static uint32_t offered(const ManifestComponent *component)
+{
+    uint32_t version = 0;
+
+    if (!component->present || !pic_file_version(component->version, &version))
+    {
+        return 0;
+    }
+    return version;
+}
+
+
 // What is offered, said: "update check", and the first part of "update
 // install" and the daily check. (The PIC's files are staged by the
 // operation's STAGE step, after this.)
@@ -1041,6 +1072,10 @@ static void note_offers(const ManifestEntry *entry, Stream *output)
     available = esp_due(entry, false);
     pic_available = pic_due(entry, false, &running_version) == PIC_DUE ||
                     spl_due(entry, false, &running_version) == SPL_DUE;
+    esp_offered = offered(&entry->esp);
+    pic_offered = offered(&entry->pic);
+    spl_offered = offered(&entry->pic_spl);
+    note_check(available || pic_available ? SML_UPDATE_RESULT_AVAILABLE : SML_UPDATE_RESULT_CURRENT);
     print_offers(output, entry);
 }
 
@@ -1416,6 +1451,7 @@ static void op_fetched(const NetResult *done)
     if (result != RESULT_UPDATE_OK)
     {
         print_result(output, "Update server", result);
+        note_check(SML_UPDATE_RESULT_FAILED);
         op_fetch_failed();
         return;
     }
@@ -1633,6 +1669,22 @@ bool updater_check(Stream *output)
 }
 
 
+bool updater_check_auto(Stream *output)
+{
+    print_version(output);
+    if (!user_prefs.fields.updater.flags.auto_enabled)
+    {
+        return op_begin(OP_CHECK, false, output);
+    }
+    if (pic_boot_updating() || app_after_spl || resuming || esp_after_pic || pass.active)
+    {
+        output->printf("Update: the PIC's updates are under way\n");
+        return false;
+    }
+    return op_begin(OP_AUTO, false, output);
+}
+
+
 void updater_pull(Stream *output)
 {
     print_version(output);
@@ -1765,6 +1817,49 @@ bool updater_is_available(void)
 bool updater_pic_is_available(void)
 {
     return pic_available;
+}
+
+
+void updater_status(SML_STAT_UPDATE_PAYLOAD *status)
+{
+    memset(status, 0, sizeof(*status));
+    if (user_prefs.fields.updater.flags.auto_enabled)
+    {
+        status->flags |= SML_UPDATE_AUTO;
+    }
+    if (available)
+    {
+        status->flags |= SML_UPDATE_ESP_AVAILABLE;
+    }
+    if (pic_available)
+    {
+        status->flags |= SML_UPDATE_PIC_AVAILABLE;
+    }
+    status->percent = SML_UPDATE_PERCENT_NONE;
+    if (op.kind != OP_NONE)
+    {
+        status->state = op.step == STEP_FETCH   ? SML_UPDATE_CHECKING
+                        : op.step == STEP_STAGE ? SML_UPDATE_DOWNLOADING
+                                                : SML_UPDATE_INSTALLING_ESP;
+        if (op.step != STEP_FETCH && op.waiting && download_state.total != 0U)
+        {
+            uint32_t got = net_task_progress();
+
+            status->percent =
+                (uint8_t)(100ULL * (got > download_state.total ? download_state.total : got) /
+                          download_state.total);
+        }
+    }
+    else if (pic_boot_updating() || app_after_spl || resuming || esp_after_pic || pass.active)
+    {
+        status->state = SML_UPDATE_INSTALLING_PIC;
+    }
+    status->result = check_result;
+    status->auto_hour = (uint8_t)user_prefs.fields.updater.flags.auto_time;
+    status->checked_utc = check_utc;
+    status->esp_offered = esp_offered;
+    status->pic_offered = pic_offered;
+    status->spl_offered = spl_offered;
 }
 
 

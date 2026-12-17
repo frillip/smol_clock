@@ -29,6 +29,7 @@ static bool shown_up;
 static IPAddress shown_ipv4;
 static IPAddress shown_ipv6(IPv6);
 static bool was_up;
+static bool radio_on; // as last applied from user_prefs_wifi_enabled
 
 /*
  * No Wi-Fi power save, for timing. With modem sleep (arduino-esp32's
@@ -70,7 +71,6 @@ void wifi_link_init(Stream *output)
     output->printf("%s\n", hostname);
 
     power_save_off();
-    WiFi.mode(WIFI_STA);
     // SLAAC once connected, unless the setting says not (wifi ipv6 off).
     WiFi.enableIPv6(user_prefs_wifi_ipv6 != 0);
     net_set_ipv6_allowed(user_prefs_wifi_ipv6 != 0);
@@ -78,6 +78,14 @@ void wifi_link_init(Stream *output)
     manager.setConfigPortalBlocking(false);
     manager.setConfigPortalTimeout(PORTAL_TIMEOUT_S);
     manager.setConnectTimeout(5);
+    radio_on = user_prefs_wifi_enabled != 0;
+    if (!radio_on)
+    {
+        WiFi.mode(WIFI_OFF);
+        output->printf("Wi-Fi OFF (wifi on to use it)\n");
+        return;
+    }
+    WiFi.mode(WIFI_STA);
     if (manager.autoConnect(hostname))
     {
         output->printf("Wi-Fi connected: %s\n", WiFi.localIP().toString().c_str());
@@ -123,10 +131,51 @@ static void follow_addresses(void)
 }
 
 
+// The setting followed: off stops the radio (the setup access point too),
+// on starts the station and connects to the network saved, as at start-up.
+static void follow_setting(void)
+{
+    bool on = user_prefs_wifi_enabled != 0;
+
+    if (on == radio_on)
+    {
+        return;
+    }
+    radio_on = on;
+    if (!on)
+    {
+        if (manager.getConfigPortalActive())
+        {
+            manager.stopConfigPortal();
+        }
+        WiFi.disconnect();
+        WiFi.mode(WIFI_OFF);
+        console_printf("Wi-Fi OFF\n");
+        return;
+    }
+    power_save_off();
+    WiFi.mode(WIFI_STA);
+    WiFi.enableIPv6(user_prefs_wifi_ipv6 != 0);
+    if (manager.getWiFiIsSaved())
+    {
+        WiFi.begin(); // the network saved
+    }
+    last_attempt_ms = millis();
+    console_printf("Wi-Fi ON%s\n", manager.getWiFiIsSaved() ? ", connecting" : ", no network saved");
+}
+
+
 void wifi_link_service(void)
 {
     bool up;
 
+    follow_setting();
+    if (!radio_on)
+    {
+        follow_addresses();
+        was_up = false;
+        return;
+    }
     manager.process();
     follow_addresses();
     up = WiFi.status() == WL_CONNECTED;
@@ -156,7 +205,21 @@ void wifi_link_service(void)
 
 bool wifi_link_is_up(void)
 {
-    return WiFi.status() == WL_CONNECTED;
+    return radio_on && WiFi.status() == WL_CONNECTED;
+}
+
+
+bool wifi_link_enabled(void)
+{
+    return radio_on;
+}
+
+
+void wifi_link_set_enabled(Stream *output, bool on)
+{
+    user_prefs_wifi_enabled = on ? 1 : 0;
+    output->printf("wifi: %s%s\n", on ? "ON" : "OFF",
+                   on ? "" : " (the network and every setting kept)");
 }
 
 
@@ -283,6 +346,10 @@ static void print_dns(Stream *output)
 
 uint8_t wifi_link_state(void)
 {
+    if (!radio_on)
+    {
+        return SML_WIFI_OFF;
+    }
     if (manager.getConfigPortalActive())
     {
         return SML_WIFI_PROVISIONING;
@@ -323,6 +390,11 @@ void wifi_link_clear(Stream *output)
 
 void wifi_link_setup(Stream *output)
 {
+    if (!radio_on)
+    {
+        output->printf("Wi-Fi is OFF: wifi on first\n");
+        return;
+    }
     if (manager.getConfigPortalActive())
     {
         output->printf("Wi-Fi setup access point already running\n");
@@ -336,13 +408,19 @@ void wifi_link_setup(Stream *output)
 
 void wifi_link_reconnect(void)
 {
-    WiFi.reconnect();
+    if (radio_on)
+    {
+        WiFi.reconnect();
+    }
 }
 
 
 void wifi_link_disconnect(void)
 {
-    WiFi.disconnect();
+    if (radio_on)
+    {
+        WiFi.disconnect();
+    }
 }
 
 
@@ -368,6 +446,13 @@ void wifi_link_print(Stream *output, bool verbose)
 {
     bool up = wifi_link_is_up();
 
+    // Off: the radio's driver is stopped, so nothing about the network can be
+    // read from it (the saved network is kept, and used once it is on).
+    if (!radio_on)
+    {
+        output->printf("Wi-Fi:    OFF (wifi on to use it)\n");
+        return;
+    }
     if (!verbose)
     {
         output->printf("Wi-Fi:    %s", up ? "" : "disconnected, ");
@@ -428,6 +513,11 @@ void wifi_link_scan(Stream *output)
     int count;
     int index;
 
+    if (!radio_on)
+    {
+        output->printf("Wi-Fi is OFF: wifi on first\n");
+        return;
+    }
     output->printf("Scanning...\n");
     count = WiFi.scanNetworks();
     if (count <= 0)

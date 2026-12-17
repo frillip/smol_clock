@@ -193,10 +193,16 @@ void updater_set_config(const char *config)
 {
     user_prefs_set_string(user_prefs.fields.updater.config, config);
 }
+static bool updater_busy; // an operation under way: checks refused
 bool updater_check(Stream *)
 {
     called("update-check");
-    return true;
+    return !updater_busy;
+}
+bool updater_check_auto(Stream *)
+{
+    called("update-check-auto");
+    return !updater_busy;
 }
 void updater_pull(Stream *)
 {
@@ -240,7 +246,7 @@ void pic_boot_command(Stream *, uint8_t command)
 }
 bool updater_is_running(void)
 {
-    return false;
+    return updater_busy;
 }
 
 void wifi_link_forget(void)
@@ -264,6 +270,13 @@ void wifi_link_set_ipv6(Stream *output, bool on)
     user_prefs_wifi_ipv6 = on ? 1 : 0;
     called(on ? "ipv6-on" : "ipv6-off");
     output->printf("wifi ipv6: %s\n", on ? "ON" : "OFF");
+}
+int32_t user_prefs_wifi_enabled = 1;
+void wifi_link_set_enabled(Stream *output, bool on)
+{
+    user_prefs_wifi_enabled = on ? 1 : 0;
+    called(on ? "wifi-on" : "wifi-off");
+    output->printf("wifi: %s\n", on ? "ON" : "OFF");
 }
 void wifi_link_disconnect(void)
 {
@@ -1163,6 +1176,14 @@ static void test_esp(void)
     CHECK(calls.empty() && user_prefs_wifi_ipv6 == 0);
     run("wifi ipv6 on");
     CHECK(calls == "ipv6-on " && user_prefs_wifi_ipv6 == 1);
+    // wifi on|off: the radio, nothing else changed.
+    out = run("wifi off");
+    CHECK(calls == "wifi-off " && user_prefs_wifi_enabled == 0 && contains(out, "wifi: OFF") &&
+          user_prefs_wifi_ipv6 == 1);
+    out = run("wifi");
+    CHECK(calls.empty() && contains(out, "(wifi)"));
+    out = run("wifi on");
+    CHECK(calls == "wifi-on " && user_prefs_wifi_enabled == 1);
 
     // save, defaults, reset: both chips; esp ... the ESP only.
     prefs_saves = 0;
@@ -1265,6 +1286,41 @@ static void test_esp(void)
               restart);
         CHECK(commands_from_pic(SML_USER_SAVE, 0, &detail, &restart) == SML_RESULT_NACK &&
               detail == SML_ERROR_UNSUPPORTED);
+        // 2.14: Wi-Fi, automatic updates, the check as the automatic one, install.
+        calls.clear();
+        CHECK(commands_from_pic(SML_USER_ESP_WIFI_ENABLE, 0, &detail, &restart) == SML_RESULT_ACK &&
+              calls == "wifi-off " && user_prefs_wifi_enabled == 0 && prefs_saves == 1);
+        CHECK(commands_from_pic(SML_USER_ESP_WIFI_ENABLE, 2, &detail, &restart) == SML_RESULT_NACK &&
+              detail == SML_ERROR_ARGUMENT && user_prefs_wifi_enabled == 0);
+        CHECK(commands_from_pic(SML_USER_ESP_WIFI_ENABLE, 1, &detail, &restart) == SML_RESULT_ACK &&
+              user_prefs_wifi_enabled == 1);
+        user_prefs.fields.updater.flags.auto_time = 3;
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_AUTO, 0, &detail, &restart) == SML_RESULT_ACK &&
+              !user_prefs.fields.updater.flags.auto_enabled &&
+              user_prefs.fields.updater.flags.auto_time == 3);
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_AUTO, 1, &detail, &restart) == SML_RESULT_ACK &&
+              user_prefs.fields.updater.flags.auto_enabled &&
+              user_prefs.fields.updater.flags.auto_time == 3 && prefs_saves == 1);
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_AUTO, 2, &detail, &restart) == SML_RESULT_NACK &&
+              detail == SML_ERROR_ARGUMENT);
+        calls.clear();
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_CHECK, SML_UPDATE_CHECK_ONLY, &detail,
+                                &restart) == SML_RESULT_ACK);
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_CHECK, SML_UPDATE_CHECK_AUTO, &detail,
+                                &restart) == SML_RESULT_ACK);
+        CHECK(calls == "update-check update-check-auto ");
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_CHECK, 2, &detail, &restart) == SML_RESULT_NACK &&
+              detail == SML_ERROR_ARGUMENT);
+        calls.clear();
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_INSTALL, 0, &detail, &restart) == SML_RESULT_ACK &&
+              calls == "update-pull ");
+        updater_busy = true;
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_INSTALL, 0, &detail, &restart) == SML_RESULT_NACK &&
+              detail == SML_ERROR_BUSY);
+        CHECK(commands_from_pic(SML_USER_ESP_UPDATE_CHECK, SML_UPDATE_CHECK_AUTO, &detail,
+                                &restart) == SML_RESULT_NACK &&
+              detail == SML_ERROR_BUSY);
+        updater_busy = false;
     }
 }
 

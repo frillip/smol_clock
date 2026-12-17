@@ -20,9 +20,11 @@
 
 typedef enum
 {
-    ITEM_TITLE, // MENU: a long press closes
-    ITEM_OPEN,  // a section
-    ITEM_VALUE, // edited in place
+    ITEM_TITLE,  // MENU: a long press closes
+    ITEM_OPEN,   // a section
+    ITEM_VALUE,  // edited in place
+    ITEM_INFO,   // shown, not edited: a long press does nothing
+    ITEM_ACTION, // a long press does it (store), nothing edited
     ITEM_BACK,
     ITEM_EXIT,
 } ItemKind;
@@ -44,6 +46,7 @@ typedef struct
     // While editing: shows the value live (on), or puts things back (off).
     void (*preview)(const int16_t *values, bool on);
     bool live_mode; // the display mode: its name, then the mode itself
+    bool alternate; // moving through: the label, then the value (MENU_LABEL_MS)
 } MenuItem;
 
 typedef struct
@@ -66,6 +69,11 @@ static uint32_t now; // as of the last menu_service()
 static uint32_t last_activity_ms;
 static uint32_t flash_start_ms;
 static uint32_t changed_ms; // the value last changed (the mode's name)
+static uint8_t shown_section; // the item on the tubes, and since when
+static uint8_t shown_item;
+static uint32_t shown_since_ms;
+static bool check_started;   // ChEC asked for, since the menu opened
+static uint32_t check_from_utc; // ... the check finished before it
 
 // The button, as the menu times it.
 static bool waiting_release;
@@ -211,22 +219,31 @@ static void tz_offset_store(const int16_t *v)
 }
 
 
+// The ESP's STAT-NET and STAT-UPDATE, if held.
+static bool net_state(SML_STAT_NET_PAYLOAD *net)
+{
+    return esp != NULL && esp->net != NULL && esp->net(now, net);
+}
+
+
+static bool update_state(SML_STAT_UPDATE_PAYLOAD *update)
+{
+    return esp != NULL && esp->update != NULL && esp->update(now, update);
+}
+
+
 static bool remote_known(void)
 {
-    bool on;
-    return esp != NULL && esp->remote_tz != NULL && esp->remote_tz(now, &on);
+    SML_STAT_NET_PAYLOAD net;
+    return net_state(&net);
 }
 
 
 static void remote_load(int16_t *v)
 {
-    bool on = false;
+    SML_STAT_NET_PAYLOAD net;
 
-    if (esp != NULL && esp->remote_tz != NULL)
-    {
-        (void)esp->remote_tz(now, &on);
-    }
-    v[0] = on ? 1 : 0;
+    v[0] = net_state(&net) && (net.flags & SML_NET_TZINFO_ENABLED) != 0U ? 1 : 0;
 }
 
 
@@ -729,17 +746,280 @@ static void reset_all_store(const int16_t *v)
 }
 
 
+// The settings changed so far saved now, the PIC's and the ESP's: before
+// something that may reset either (an update).
+static void save_changes(void)
+{
+    if (settings_changed)
+    {
+        settings_save();
+        settings_changed = false;
+        stats.saves++;
+    }
+    if (esp_changed)
+    {
+        esp_command(SML_USER_ESP_SAVE);
+        esp_changed = false;
+    }
+}
+
+
+// ---- nEt ------------------------------------------------------------------
+
+static bool net_known(void)
+{
+    SML_STAT_NET_PAYLOAD net;
+    return net_state(&net);
+}
+
+
+static bool wifi_on(const SML_STAT_NET_PAYLOAD *net)
+{
+    return net->wifi_state != SML_WIFI_OFF;
+}
+
+
+#define IP_NONE 0 // no address yet
+#define IP_OFF  1 // Wi-Fi off
+#define IP_SHOW 2 // v[1]: the address's last byte
+
+static void ip_load(int16_t *v)
+{
+    SML_STAT_NET_PAYLOAD net;
+
+    v[0] = IP_NONE;
+    if (!net_state(&net))
+    {
+        return;
+    }
+    if (!wifi_on(&net))
+    {
+        v[0] = IP_OFF;
+    }
+    else if ((net.flags & SML_NET_IP_VALID) != 0U)
+    {
+        v[0] = IP_SHOW;
+        v[1] = (int16_t)(net.ipv4 & 0xFFU);
+    }
+}
+
+
+// " 107" with the start dot: the address's last byte, ".107".
+static void ip_render(const int16_t *v, int8_t f, bool hide, TubesFrame *frame)
+{
+    (void)f;
+    (void)hide;
+    if (v[0] == IP_OFF)
+    {
+        frame_text(frame, " OFF");
+    }
+    else if (v[0] == IP_SHOW)
+    {
+        frame_number_blanked(frame, 1, 3, (uint16_t)v[1]);
+        frame->separators = TUBES_START_DOT;
+    }
+    else
+    {
+        frame_text(frame, "----");
+    }
+}
+
+
+static bool signal_known(void)
+{
+    SML_STAT_NET_PAYLOAD net;
+    return net_state(&net) && (net.flags & SML_NET_RSSI_VALID) != 0U;
+}
+
+
+static void signal_load(int16_t *v)
+{
+    SML_STAT_NET_PAYLOAD net;
+
+    v[0] = net_state(&net) ? (int16_t)net.rssi_dbm : 0;
+}
+
+
+// dBm, e.g. " -61" or "-104".
+static void signal_render(const int16_t *v, int8_t f, bool hide, TubesFrame *frame)
+{
+    int16_t dbm = v[0];
+    uint16_t magnitude = (uint16_t)(dbm < 0 ? -dbm : dbm);
+    uint8_t width = magnitude >= 100U ? 3U : 2U;
+
+    (void)f;
+    (void)hide;
+    frame_number_blanked(frame, (uint8_t)(TUBES_COUNT - width), width, magnitude);
+    if (dbm < 0)
+    {
+        frame->segments[TUBES_COUNT - width - 1U] = frame_glyph('-');
+    }
+}
+
+
+static void wifi_load(int16_t *v)
+{
+    SML_STAT_NET_PAYLOAD net;
+
+    v[0] = net_state(&net) && wifi_on(&net) ? 1 : 0;
+}
+
+
+static void wifi_store(const int16_t *v)
+{
+    if (esp != NULL && esp->request != NULL &&
+        esp->request(SML_USER_ESP_WIFI_ENABLE, v[0] != 0 ? 1U : 0U) != 0U)
+    {
+        esp_changed = true;
+    }
+}
+
+
+static bool setup_offered(void)
+{
+    SML_STAT_NET_PAYLOAD net;
+    return net_state(&net) && wifi_on(&net);
+}
+
+
+static void setup_store(const int16_t *v)
+{
+    if (v[0] != 0)
+    {
+        esp_command(SML_USER_ESP_WIFI_SETUP);
+    }
+}
+
+
+// ---- UPd ------------------------------------------------------------------
+
+static bool update_known(void)
+{
+    SML_STAT_UPDATE_PAYLOAD update;
+    return update_state(&update);
+}
+
+
+static void update_auto_load(int16_t *v)
+{
+    SML_STAT_UPDATE_PAYLOAD update;
+
+    v[0] = update_state(&update) && (update.flags & SML_UPDATE_AUTO) != 0U ? 1 : 0;
+}
+
+
+static void update_auto_store(const int16_t *v)
+{
+    if (esp != NULL && esp->request != NULL &&
+        esp->request(SML_USER_ESP_UPDATE_AUTO, v[0] != 0 ? 1U : 0U) != 0U)
+    {
+        esp_changed = true;
+    }
+}
+
+
+#define CHECK_LABEL   0 // not asked for since the menu opened
+#define CHECK_WAITING 1 // asked for, not yet under way
+#define CHECK_BUSY    2 // checking, downloading
+#define CHECK_INSTALL 3 // installing
+#define CHECK_NONE    4 // nothing newer
+#define CHECK_NEW     5 // something newer: inSt, or installed (auto)
+#define CHECK_FAIL    6
+
+static void check_load(int16_t *v)
+{
+    SML_STAT_UPDATE_PAYLOAD update;
+
+    v[0] = CHECK_LABEL;
+    if (!check_started)
+    {
+        return;
+    }
+    v[0] = CHECK_WAITING;
+    if (!update_state(&update))
+    {
+        return;
+    }
+    if (update.state == SML_UPDATE_INSTALLING_PIC || update.state == SML_UPDATE_INSTALLING_ESP)
+    {
+        v[0] = CHECK_INSTALL;
+    }
+    else if (update.state != SML_UPDATE_IDLE)
+    {
+        v[0] = CHECK_BUSY;
+    }
+    else if (update.checked_utc != check_from_utc)
+    {
+        v[0] = update.result == SML_UPDATE_RESULT_CURRENT     ? CHECK_NONE
+               : update.result == SML_UPDATE_RESULT_AVAILABLE ? CHECK_NEW
+                                                              : CHECK_FAIL;
+    }
+}
+
+
+static void check_render(const int16_t *v, int8_t f, bool hide, TubesFrame *frame)
+{
+    static const char *const texts[] = {"ChEC", "----", "----", "inSt", "nonE", " nEW", "FAIL"};
+
+    (void)f;
+    (void)hide;
+    frame_text(frame, texts[v[0]]);
+}
+
+
+// As the automatic check: what is due installed too if auto is on. The
+// settings saved first: an update may reset the PIC or restart the ESP.
+static void check_store(const int16_t *v)
+{
+    SML_STAT_UPDATE_PAYLOAD update;
+
+    (void)v;
+    save_changes();
+    check_from_utc = update_state(&update) ? update.checked_utc : 0U;
+    if (esp != NULL && esp->request != NULL &&
+        esp->request(SML_USER_ESP_UPDATE_CHECK, SML_UPDATE_CHECK_AUTO) != 0U)
+    {
+        check_started = true;
+    }
+}
+
+
+// Offered while auto is off, something newer was found, and nothing runs.
+static bool install_offered(void)
+{
+    SML_STAT_UPDATE_PAYLOAD update;
+
+    return update_state(&update) && (update.flags & SML_UPDATE_AUTO) == 0U &&
+           (update.flags & (SML_UPDATE_ESP_AVAILABLE | SML_UPDATE_PIC_AVAILABLE)) != 0U &&
+           update.state == SML_UPDATE_IDLE;
+}
+
+
+static void close_menu(void);
+
+// Everything due installed; the menu closes, saved (the PIC goes to its SPL).
+static void install_store(const int16_t *v)
+{
+    (void)v;
+    save_changes();
+    esp_command(SML_USER_ESP_UPDATE_INSTALL);
+    stats.installs++;
+    close_menu();
+}
+
+
 // --------------------------------------------------------------------------
 // The menu
 // --------------------------------------------------------------------------
 
-#define TOGGLE(label_, visible_, load_, render_, store_)                                       \
-    {                                                                                          \
-        label_, ITEM_VALUE, 0, 1, visible_, load_, toggle_limits, render_, store_, NULL, false \
+#define TOGGLE(label_, visible_, load_, render_, store_)                                        \
+    {                                                                                           \
+        label_, ITEM_VALUE, 0, 1, visible_, load_, toggle_limits, render_, store_, NULL, false, \
+            false                                                                               \
     }
-#define BACK                                                               \
-    {                                                                      \
-        "bACK", ITEM_BACK, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, false \
+#define BACK                                                                      \
+    {                                                                             \
+        "bACK", ITEM_BACK, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false \
     }
 
 enum
@@ -750,6 +1030,8 @@ enum
     SECTION_ALARM,
     SECTION_BEEP,
     SECTION_DISPLAY,
+    SECTION_NET,
+    SECTION_UPDATE,
     SECTION_RESET,
     SECTION_COUNT
 };
@@ -761,22 +1043,25 @@ static bool time_visible(void)
 
 
 static const MenuItem top_items[] = {
-    {"MENU", ITEM_TITLE, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
-    {"  tZ", ITEM_OPEN, SECTION_TZ, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
-    {" dSt", ITEM_OPEN, SECTION_DST, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
-    {"ALrM", ITEM_OPEN, SECTION_ALARM, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
-    {"bEEP", ITEM_OPEN, SECTION_BEEP, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
-    {"dISP", ITEM_OPEN, SECTION_DISPLAY, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
-    {"tIME", ITEM_VALUE, 0, 6, time_visible, time_load, time_limits, time_render, time_store, NULL,
+    {"MENU", ITEM_TITLE, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
+    {"  tZ", ITEM_OPEN, SECTION_TZ, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
+    {" dSt", ITEM_OPEN, SECTION_DST, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
+    {"ALrM", ITEM_OPEN, SECTION_ALARM, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
+    {"bEEP", ITEM_OPEN, SECTION_BEEP, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
+    {"dISP", ITEM_OPEN, SECTION_DISPLAY, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
+    {" nEt", ITEM_OPEN, SECTION_NET, 0, net_known, NULL, NULL, NULL, NULL, NULL, false, false},
+    {" UPd", ITEM_OPEN, SECTION_UPDATE, 0, update_known, NULL, NULL, NULL, NULL, NULL, false,
      false},
-    {" rSt", ITEM_OPEN, SECTION_RESET, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
-    {"EXIt", ITEM_EXIT, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, false},
+    {"tIME", ITEM_VALUE, 0, 6, time_visible, time_load, time_limits, time_render, time_store, NULL,
+     false, false},
+    {" rSt", ITEM_OPEN, SECTION_RESET, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
+    {"EXIt", ITEM_EXIT, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
 };
 
 static const MenuItem tz_items[] = {
     TOGGLE(NULL, NULL, tz_auto_load, auto_render, tz_auto_store),
     {NULL, ITEM_VALUE, 0, 2, tz_manual, tz_offset_load, tz_offset_limits, tz_offset_render,
-     tz_offset_store, NULL, false},
+     tz_offset_store, NULL, false, false},
     TOGGLE(NULL, remote_known, remote_load, remote_render, remote_store),
     BACK,
 };
@@ -785,14 +1070,14 @@ static const MenuItem dst_items[] = {
     TOGGLE(NULL, NULL, dst_auto_load, auto_render, dst_auto_store),
     TOGGLE(NULL, dst_manual, dst_active_load, on_off_render, dst_active_store),
     {NULL, ITEM_VALUE, 0, 1, dst_manual, dst_offset_load, dst_offset_limits, dst_offset_render,
-     dst_offset_store, NULL, false},
+     dst_offset_store, NULL, false, false},
     BACK,
 };
 
 static const MenuItem alarm_items[] = {
     TOGGLE(NULL, NULL, alarm_on_load, on_off_render, alarm_on_store),
     {NULL, ITEM_VALUE, 0, 2, alarm_on, alarm_time_load, time_of_day_limits, alarm_time_render,
-     alarm_time_store, NULL, false},
+     alarm_time_store, NULL, false, false},
     BACK,
 };
 
@@ -803,9 +1088,30 @@ static const MenuItem beep_items[] = {
 
 static const MenuItem display_items[] = {
     TOGGLE(NULL, NULL, hours_load, hours_render, hours_store),
-    {NULL, ITEM_VALUE, 0, 1, NULL, mode_load, mode_limits, mode_render, mode_store, NULL, true},
+    {NULL, ITEM_VALUE, 0, 1, NULL, mode_load, mode_limits, mode_render, mode_store, NULL, true,
+     false},
     {NULL, ITEM_VALUE, 0, 1, NULL, brightness_load, brightness_limits, brightness_render,
-     brightness_store, brightness_preview, false},
+     brightness_store, brightness_preview, false, false},
+    BACK,
+};
+
+static const MenuItem net_items[] = {
+    {"  IP", ITEM_INFO, 0, 0, NULL, ip_load, NULL, ip_render, NULL, NULL, false, true},
+    {" SIG", ITEM_INFO, 0, 0, signal_known, signal_load, NULL, signal_render, NULL, NULL, false,
+     true},
+    {"WIFI", ITEM_VALUE, 0, 1, NULL, wifi_load, toggle_limits, on_off_render, wifi_store, NULL,
+     false, true},
+    TOGGLE("SEtP", setup_offered, no_load, yes_no_render, setup_store),
+    BACK,
+};
+
+static const MenuItem update_items[] = {
+    {"AUtO", ITEM_VALUE, 0, 1, NULL, update_auto_load, toggle_limits, on_off_render,
+     update_auto_store, NULL, false, true},
+    {NULL, ITEM_ACTION, 0, 0, NULL, check_load, NULL, check_render, check_store, NULL, false,
+     false},
+    {"inSt", ITEM_ACTION, 0, 0, install_offered, NULL, NULL, NULL, install_store, NULL, false,
+     false},
     BACK,
 };
 
@@ -822,6 +1128,7 @@ static const MenuSection sections[SECTION_COUNT] = {
     {SML_MENU_TOP, ITEMS(top_items)},     {SML_MENU_TZ, ITEMS(tz_items)},
     {SML_MENU_DST, ITEMS(dst_items)},     {SML_MENU_ALARM, ITEMS(alarm_items)},
     {SML_MENU_BEEP, ITEMS(beep_items)},   {SML_MENU_DISPLAY, ITEMS(display_items)},
+    {SML_MENU_NET, ITEMS(net_items)},     {SML_MENU_UPDATE, ITEMS(update_items)},
     {SML_MENU_RESET, ITEMS(reset_items)},
 };
 
@@ -889,17 +1196,7 @@ static void close_menu(void)
     open = false;
     display_set_overlay(NULL);
     display_preview(DISPLAY_MODE_COUNT);
-    if (settings_changed)
-    {
-        settings_save();
-        settings_changed = false;
-        stats.saves++;
-    }
-    if (esp_changed)
-    {
-        esp_command(SML_USER_ESP_SAVE);
-        esp_changed = false;
-    }
+    save_changes();
 }
 
 
@@ -1020,6 +1317,8 @@ static void move_long(uint32_t now_ms)
             section = SECTION_TOP;
             break;
         case ITEM_VALUE: start_editing(now_ms); break;
+        case ITEM_ACTION: entry->store(values); break;
+        case ITEM_INFO: break;
     }
 }
 
@@ -1037,6 +1336,12 @@ static void render(uint32_t now_ms, bool down)
                         (now_ms - flash_start_ms) % MENU_FLASH_PERIOD_MS >= MENU_FLASH_ON_MS);
 
     frame_clear(&frame);
+    if (section != shown_section || item != shown_item)
+    {
+        shown_section = section;
+        shown_item = item;
+        shown_since_ms = now_ms;
+    }
     if (editing && entry->live_mode && now_ms - changed_ms >= MENU_NAME_MS)
     {
         display_set_overlay(NULL);
@@ -1048,7 +1353,8 @@ static void render(uint32_t now_ms, bool down)
     {
         entry->render(values, (int8_t)field, hide, &frame);
     }
-    else if (entry->label != NULL)
+    else if (entry->label != NULL &&
+             (!entry->alternate || (now_ms - shown_since_ms) % MENU_ALTERNATE_MS < MENU_LABEL_MS))
     {
         frame_text(&frame, entry->label);
     }
@@ -1213,6 +1519,10 @@ void menu_open(uint32_t now_ms)
     settings_body(&work);
     settings_changed = false;
     esp_changed = false;
+    check_started = false;
+    shown_section = SECTION_TOP;
+    shown_item = 0;
+    shown_since_ms = now_ms;
     stats.opened++;
     render(now_ms, true);
 }
@@ -1280,8 +1590,13 @@ uint8_t menu_state(void)
     {
         return SML_MENU_NONE;
     }
-    return (uint8_t)(sections[section].sml | (item & SML_MENU_ITEM_MASK) |
-                     (editing ? SML_MENU_EDITING : 0U));
+    return (uint8_t)(sections[section].sml | (item & SML_MENU_ITEM_MASK));
+}
+
+
+bool menu_editing(void)
+{
+    return open && editing;
 }
 
 

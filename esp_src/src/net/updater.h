@@ -37,6 +37,11 @@
 #include <Arduino.h>
 #include <stdint.h>
 
+extern "C"
+{
+#include "../pic/sml/sml_proto.h"
+}
+
 // The firmware's own hardware name in the manifest.
 #define UPDATER_HARDWARE "v2"
 
@@ -60,6 +65,9 @@ void updater_poll(bool network_up);
 // version, from a staged file if the update server cannot be reached. spl:
 // the PIC's SPL likewise, through its application.
 bool updater_check(Stream *output);
+// The menu's ChEC: as the automatic check (everything due installed) while
+// automatic updates are on, else as "update check". True if started.
+bool updater_check_auto(Stream *output);
 void updater_pull(Stream *output);
 void updater_esp(Stream *output, bool force);
 void updater_pic(Stream *output, bool force);
@@ -68,5 +76,7 @@ void updater_spl(Stream *output, bool force);
 bool updater_is_available(void);     // the ESP's
 bool updater_pic_is_available(void); // the PIC's application or SPL
 bool updater_is_running(void);
+// STAT-UPDATE: auto, what the last check found, what runs now.
+void updater_status(SML_STAT_UPDATE_PAYLOAD *status);
 
 #endif // UPDATER_H

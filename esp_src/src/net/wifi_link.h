@@ -8,6 +8,12 @@
  * there is a global IPv6 address (Network.hostByName), the Telnet server
  * listens on both, and pings are answered on both. Each change of the
  * addresses is printed.
+ *
+ * Off (wifi off, the setting wifi.enabled): the radio stopped, nothing else
+ * changed. The network's credentials, and every setting of the services
+ * that use it (NTP, the time zone, updates, Telnet), are kept as they are and
+ * used again once it is on. Followed in wifi_link_service(), so the
+ * defaults, a command and the PIC's menu all take effect the same way.
  */
 #ifndef WIFI_LINK_H
 #define WIFI_LINK_H
@@ -19,6 +25,11 @@ void wifi_link_init(Stream *output);
 void wifi_link_service(void);
 
 bool wifi_link_is_up(void);
+// The radio on (the setting wifi.enabled, as it is now in force).
+bool wifi_link_enabled(void);
+// wifi on|off: the setting, followed at the next wifi_link_service(). Not
+// saved (save does).
+void wifi_link_set_enabled(Stream *output, bool on);
 // The global IPv6 address, if there is one (the first, as lwIP prefers it).
 bool wifi_link_ipv6(IPAddress *address);
 // Where the clock can be reached: 192.0.2.5 and 2001:db8::5, or with a

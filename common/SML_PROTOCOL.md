@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.13 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 13) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.14 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 14) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -134,6 +134,7 @@ The "V2+ PIC" column in the message catalogue and the command table records what
 | | 0x50 | STAT-SOURCES | PIC→ESP | 108 | ✓ Sent | On change, every 10 seconds, and on request |
 | | 0x60 | STAT-SYS | PIC→ESP | 16 | ✓ Sent | Every epoch in SML mode, and on request |
 | | 0x70 | STAT-OSC | PIC→ESP | 52 | ✓ Sent | Every 10 seconds, and on request (2.9) |
+| | 0x80 | STAT-UPDATE | ESP→PIC | 24 | ✓ Received and held | On change, and every 10 seconds (2.14) |
 | | 0xF0 | STAT-DEBUG | PIC→ESP | 1–240 | ✓ Sent in SML mode | As text is produced |
 | 0x80 CMD | 0x10 | CMD-USER | Both ways | 10 | ✓ Runs PIC codes, sends ESP codes | On demand |
 | | 0x20 | CMD-RESPONSE | Both ways | 12 | ✓ | One per command |
@@ -514,6 +515,7 @@ _What the clock shows. PIC→ESP, 32 bytes._
 | 4 | `POWER_ON` | 11 | `TZ_AMBIGUOUS` |
 | 5 | `SWITCH` | 12 | `TZ_HELD`: a TZ-STATE schedule is held |
 | 6 | `BUTTON` | 13 | `DELTA_LOCAL`: `delta_epoch_utc` is local wall-clock time (2.2) |
+| | | 14 | `MENU_EDITING`: a menu value is being edited (2.14) |
 
 On the V2+ PIC `current_display` is the mode shown (another for 20 seconds after a press of the button, `DASHES` while the time is unknown) and `selected_display` the setting. `ALARM_ENABLED` is the alarm setting, `ALARM_ACTIVE` set while it sounds, and `alarm_offset_s` its time; the switch (`SWITCH`) arms it. While the menu is open, `current_display` is `MENU` and `menu_state` says where in it the PIC is. `SWITCH` and `BUTTON` are the debounced levels. `button_state` is the latest press (`SML_BUTTON_SHORT` or `LONG`) if there has been one since the previous STAT-UI, otherwise `NONE`, so each press is reported once. `HOLD` is reserved.
 
@@ -622,6 +624,29 @@ STAT-NET carries the network and service status for the PIC's menu and status di
 The ESP's IPv6 addresses are not carried: `ipv4` and `IP_VALID` are the IPv4 address only, which is all the PIC uses so far.
 
 STAT-NET is sent on change and every 10 seconds. The PIC treats the network state as unknown after 30 seconds without one (`ESP_LINK_NET_TIMEOUT_MS`).
+
+`wifi_state` is `SML_WIFI_OFF` while the ESP's radio is switched off (`wifi off`, or the menu's nEt WIFI, 2.14). Every other setting is kept, the network's credentials included, and used again once it is on.
+
+## STAT-UPDATE (0x80)
+
+_The ESP's firmware updates. ESP→PIC, 24 bytes (2.14)._
+
+What the PIC's UPd menu shows: whether daily updates are on, what the last check found, and what runs now.
+
+| Offset | Field | Type | Meaning |
+| --- | --- | --- | --- |
+| 0 | flags | u16 | Bit 0 `SML_UPDATE_AUTO` (daily updates on), 1 `ESP_AVAILABLE` (a newer ESP image offered), 2 `PIC_AVAILABLE` (a newer PIC application or SPL offered) |
+| 2 | state | u8 | `SML_UPDATE_IDLE` 0, `CHECKING` 1 (the manifest asked for), `DOWNLOADING` 2 (the PIC's files staged), `INSTALLING_PIC` 3 (its SPL or application), `INSTALLING_ESP` 4 (the ESP's image, then a restart) |
+| 3 | result | u8 | The last check's: `SML_UPDATE_RESULT_NONE` 0 (none since the ESP started), `CURRENT` 1 (nothing newer), `AVAILABLE` 2, `FAILED` 3 (no manifest) |
+| 4 | percent | u8 | The download under way, 0–100, or `SML_UPDATE_PERCENT_NONE` 0xFF |
+| 5 | auto_hour | u8 | Local hour of the daily check, 0–23 |
+| 6 | reserved | u16 | 0 |
+| 8 | checked_utc | u32 | When the last check ended (changes with every check, so the PIC can tell a new result from an old one) |
+| 12 | esp_offered | u32 | The versions the last check saw offered, major << 16 \| minor << 8 \| patch, 0 for none |
+| 16 | pic_offered | u32 | |
+| 20 | spl_offered | u32 | |
+
+Sent on change (progress counts only in steps of 10%) and every 10 seconds. The PIC treats it as unknown after 30 seconds without one, as STAT-NET, and an ESP before 2.14 sends none: the menu then hides UPd.
 
 ## STAT-SOURCES (0x50)
 
@@ -780,7 +805,10 @@ Commands run by the ESP:
 | 0x8051 | `ESP_TZ_LOOKUP` | — | Look the time zone up now, and use it. NACK `STATE` if the lookup fails |
 | 0x8060 | `ESP_WIFI_FORGET` | — | Forget the WiFi credentials, and restart after the ACK (V2 menu: reset WiFi) |
 | 0x8061 | `ESP_WIFI_SETUP` | — | Start the setup access point |
-| 0x8070 | `ESP_UPDATE_CHECK` | — | Check for a firmware update |
+| 0x8062 | `ESP_WIFI_ENABLE` | 0/1 | The radio off or on, every other setting kept (running, until `ESP_SAVE`; 2.14) |
+| 0x8070 | `ESP_UPDATE_CHECK` | 0/1 | Check for a firmware update. `SML_UPDATE_CHECK_ONLY` 0: what is offered (as before 2.14). `SML_UPDATE_CHECK_AUTO` 1: as the daily check, installing what is due while daily updates are on. NACK `BUSY` while one runs |
+| 0x8071 | `ESP_UPDATE_AUTO` | 0/1 | Daily updates off or on, the hour kept (running, until `ESP_SAVE`; 2.14) |
+| 0x8072 | `ESP_UPDATE_INSTALL` | — | Everything due, as `update install`. NACK `BUSY` while one runs (2.14) |
 
 The V2+ PIC sends these with `esp_link_request()`, which numbers the tokens itself (never 0), and keeps the ESP's latest CMD-RESPONSE for `esp_link_response()`. Nothing is sent in TEXT mode, where the ESP would not understand it.
 
@@ -993,6 +1021,7 @@ A TIME-MEAS record plus the TIME-CTRL fields worth keeping comes to about 60 byt
 | CMD-RESPONSE | Both | One per CMD-USER or CMD-SETTINGS received, plus a final one for each ACCEPTED |
 | CMD-USER (ESP codes) | PIC | On demand, from the menu |
 | STAT-NET | ESP | On change, and every 10 seconds |
+| STAT-UPDATE | ESP | On change, and every 10 seconds (2.14) |
 | TIME-NTP | ESP | After each ESP PPS edge while it has time |
 | TIME-ESP | ESP | After each TIME-NTP, for the same edge (2.9) |
 | TIME-LEAP | ESP | On change, and every ~10 minutes |
@@ -1123,19 +1152,21 @@ Used in STAT-UI and the settings. Frozen 2026-10-19. The display values match th
 
 The V2+ PIC shows every selectable mode; TEMP is not ported.
 
-The button states are `SML_BUTTON_NONE` 0, `SHORT` 1, `LONG` 2 and `HOLD` 3. `menu_state` (2.3) is `SML_MENU_NONE` 0 outside the menu. Inside it, the high bit (`SML_MENU_EDITING` 0x80) is set while a value is being edited, bits 4–6 (`SML_MENU_SECTION_MASK` 0x70) give the section, and bits 0–3 (`SML_MENU_ITEM_MASK` 0x0F) the item's place in that section's list on the PIC, counting from 0 and including items hidden at the time:
+The button states are `SML_BUTTON_NONE` 0, `SHORT` 1, `LONG` 2 and `HOLD` 3. `menu_state` (2.3, 2.14) is `SML_MENU_NONE` 0 outside the menu. Inside it, bits 4–7 (`SML_MENU_SECTION_MASK` 0xF0) give the section, and bits 0–3 (`SML_MENU_ITEM_MASK` 0x0F) the item's place in that section's list on the PIC, counting from 0 and including items hidden at the time. While a value is being edited, STAT-UI's flag bit 14 `SML_UI_MENU_EDITING` is set (2.14; until then bit 7 of `menu_state`, which the sections now need):
 
 | Value | `SML_MENU_*` | Items |
 | --- | --- | --- |
-| 0x10 | TOP | MENU, tZ, dSt, ALrM, bEEP, dISP, tIME, rSt, EXIt |
+| 0x10 | TOP | MENU, tZ, dSt, ALrM, bEEP, dISP, nEt, UPd, tIME, rSt, EXIt |
 | 0x20 | TZ | AUtO/MAN, offset, remote, bACK |
 | 0x30 | DST | AUtO/MAN, ON/OFF, offset, bACK |
 | 0x40 | ALARM | ON/OFF, time, bACK |
 | 0x50 | BEEP | ON/OFF, bACK |
 | 0x60 | DISPLAY | 12/24, mode, brightness, bACK |
 | 0x70 | RESET | WIFI, SEt, ALL, bACK |
+| 0x80 | NET | IP, SIG, WIFI, SEtP, bACK (2.14) |
+| 0x90 | UPDATE | AUtO, ChEC, inSt, bACK (2.14) |
 
-So 0x16 is tIME on the top level, and 0xA1 the time zone's offset being edited.
+So 0x18 is tIME on the top level, and 0x21 with `MENU_EDITING` the time zone's offset being edited.
 
 ## WiFi state
 
@@ -1276,6 +1307,7 @@ The timezone architecture document should follow the model described under [TZ-S
 
 | Date | Change |
 | --- | --- |
+| 2026-12-17 (2.14) | STAT-UPDATE (0x80, ESP→PIC, 24 bytes): the ESP's updates for the PIC's UPd menu. CMD-USER `ESP_WIFI_ENABLE` (0x8062), `ESP_UPDATE_AUTO` (0x8071), `ESP_UPDATE_INSTALL` (0x8072), and `ESP_UPDATE_CHECK`'s argument (`SML_UPDATE_CHECK_ONLY` 0, `SML_UPDATE_CHECK_AUTO` 1). STAT-NET `wifi_state` `OFF` used. STAT-UI `menu_state`: the section in bits 4–7 (`NET` 0x80, `UPDATE` 0x90); editing moves to STAT-UI flag bit 14 `MENU_EDITING`, and `SML_MENU_EDITING` is gone. No other layout change |
 | 2026-12-10 (2.10) | `SML_CAUSE_DISAGREE` (10): the V2+ PIC checks holdover against NTP at each NTP update and, after 3 in a row further apart than the two bounds and a margin with the ESP's NTP confirmed by TIME-ESP (two or more usable servers, a majority), drops holdover and takes NTP up. An older ESP shows the cause as unknown. No layout change |
 | 2026-12-03 (2.9) | TIME-ESP (0x31, ESP→PIC, 32 bytes), after each TIME-NTP: the servers the ESP follows, combines and can use, its reference changes (count, latest cause and UTC: `SML_ESP_CHANGE_*`) and its crystal's frequency with the temperature compensation's part, coefficient, reference and source. The V2+ PIC leaves 10 minutes after a change out of its oscillator's measurement against NTP, and shows the rest in `osc`. STAT-OSC (0x70, PIC→ESP, 52 bytes), every 10 seconds and on request: the PIC's oscillator as the loop, the flash and NTP over hours have it, with temperatures, `SML_OSC_*` flags; the stored value and the NTP estimate at the PIC's reference temperature, which stored entry (GNSS or NTP), and whether the loop holds the NTP mean (NTP holdover). For statistics only, both ways: each chip works out its own. No existing layout changes |
 | 2026-11-17 (2.8) | `SML_SHOW_SENSORS` (7): the light sensor and the BME280, no longer under `SML_SHOW_DISPLAY`. The V2+ PIC fills STAT-ENV's BME280 fields. No layout change |

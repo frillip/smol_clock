@@ -1,7 +1,7 @@
 /*
  * The menu on the tubes, worked with the one button, as V2's:
  *
- *   MENU  tZ  dSt  ALrM  bEEP  dISP  [tIME]  rSt  EXIt
+ *   MENU  tZ  dSt  ALrM  bEEP  dISP  [nEt]  [UPd]  [tIME]  rSt  EXIt
  *
  * A long press on the clock opens it. Moving through it, a short press goes
  * to the next item and a long press (MENU_LONG_MS, acted on while held)
@@ -33,6 +33,20 @@
  * it once. YYYY, then MM-DD, then hh:mm, then OK: the long press on OK sets
  * the time to hh:mm:00 local at the moment the button went down.
  *
+ * nEt (while the ESP reports STAT-NET): IP, the address's last byte (".107",
+ * "----" without one, " OFF" with Wi-Fi off); SIG, the signal in dBm (while
+ * connected); WIFI ON/OFF (the radio; every other setting is kept); SEtP,
+ * the setup access point (NO unless changed to YES; while Wi-Fi is on).
+ * IP, SIG and WIFI show their name for MENU_LABEL_MS, then their value, in
+ * turn every MENU_ALTERNATE_MS.
+ *
+ * UPd (while the ESP reports STAT-UPDATE): AUtO ON/OFF (daily updates);
+ * ChEC, a long press checks as the daily check does (installing what is due
+ * if AUtO is on), then shows "----" while it runs and "nonE", " nEW",
+ * "inSt" or "FAIL" after; inSt (while AUtO is off, something newer is
+ * offered and nothing runs), a long press installs it and closes the menu.
+ * Both save the settings changed so far first: an update resets the PIC.
+ *
  * rSt: WIFI (the ESP forgets its network), SEt (the PIC's factory settings,
  * saved) and ALL (both, the ESP's saved too), each NO unless changed to YES.
  *
@@ -45,6 +59,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "../../common/sml_proto.h"
+
 #define MENU_LONG_MS          500U
 #define MENU_REPEAT_MS        1200U
 #define MENU_REPEAT_PERIOD_MS 200U // 5 Hz
@@ -55,13 +71,17 @@
 #define MENU_FLASH_ON_MS      600U  // ... this much of each period
 #define MENU_NAME_MS          2000U // a display mode's name, before its preview
 #define MENU_RTC_WRITE_MS     5000U // to write the RTC after tIME, while it is busy
+#define MENU_ALTERNATE_MS     3000U // nEt's and UPd's named values: the name, then
+#define MENU_LABEL_MS         1000U // ... the value, in turn
 
 // The ESP, for the menu: a command (esp_link_request: its token, 0 if not
-// sent), and its remote time zone setting (from STAT-NET), if known.
+// sent), and its latest STAT-NET and STAT-UPDATE (esp_link_net,
+// esp_link_update: false if none is held).
 typedef struct
 {
     uint16_t (*request)(uint16_t command, uint32_t argument);
-    bool (*remote_tz)(uint32_t now_ms, bool *enabled);
+    bool (*net)(uint32_t now_ms, SML_STAT_NET_PAYLOAD *net);
+    bool (*update)(uint32_t now_ms, SML_STAT_UPDATE_PAYLOAD *update);
     bool (*linked)(void); // the ESP speaks SML
 } MenuEsp;
 
@@ -71,6 +91,7 @@ typedef struct
     uint32_t timeouts;
     uint32_t saves;
     uint32_t time_sets;
+    uint32_t installs; // inSt
 } MenuStats;
 
 // Closed. esp is kept.
@@ -89,8 +110,10 @@ void menu_epoch(void);
 
 // tIME is offered.
 bool menu_time_settable(void);
-// STAT-UI menu_state: SML_MENU_NONE, or section | item (| SML_MENU_EDITING).
+// STAT-UI menu_state: SML_MENU_NONE, or section | item.
 uint8_t menu_state(void);
+// A value is being edited (STAT-UI SML_UI_MENU_EDITING).
+bool menu_editing(void);
 const MenuStats *menu_stats(void);
 
 #endif // MENU_H

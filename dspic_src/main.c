@@ -182,21 +182,9 @@ static void report_alarm(void)
 }
 
 
-// The ESP, for the menu: its commands, and its remote time zone setting.
-static bool menu_remote_tz(uint32_t now_ms, bool *enabled)
-{
-    SML_STAT_NET_PAYLOAD net;
-
-    if (!esp_link_net(now_ms, &net))
-    {
-        return false;
-    }
-    *enabled = (net.flags & SML_NET_TZINFO_ENABLED) != 0U;
-    return true;
-}
-
-
-static const MenuEsp menu_esp = {esp_link_request, menu_remote_tz, esp_link_is_sml};
+// The ESP, for the menu: its commands, STAT-NET and STAT-UPDATE.
+static const MenuEsp menu_esp = {esp_link_request, esp_link_net, esp_link_update,
+                                 esp_link_is_sml};
 
 /* The button and the switch, debounced. The switch arms the alarm, and a
  * press while it sounds stops it and does nothing else. In the menu, the

@@ -473,6 +473,10 @@ void esp_report_stat_ui(SML_STAT_UI_PAYLOAD *payload)
         menu_is_open() ? SML_DISPLAY_MENU : esp_report_display(display_mode(), time->known);
     payload->selected_display = esp_report_display(display_selected(), true);
     payload->menu_state = menu_state();
+    if (menu_editing())
+    {
+        payload->flags |= SML_UI_MENU_EDITING;
+    }
     payload->button_state = new_press();
     payload->brightness = tubes_brightness();
     payload->brightness_target = brightness_target();

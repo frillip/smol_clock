@@ -260,6 +260,8 @@ Commands it does not support yet are answered with a NACK, never ignored. The PI
 | `ALrM` | `ON`/`OFF`; the time, `hh:mm` (hidden while off) |
 | `bEEP` | `ON`/`OFF` |
 | `dISP` | `24`/`12` hours; the display mode, its name shown for two seconds and then the mode itself; brightness, `AUtO` or `b 10` to `b100` in tens of percent (400 to 4000 on the PWM), shown on the tubes as it is chosen |
+| `nEt` | While the ESP reports its network: `IP`, the address's last byte (` 107` with the start dot, `----` without an address, ` OFF` with Wi-Fi off); `SIG`, the signal in dBm (while connected); `WIFI` `ON`/`OFF`, the radio (everything else is kept, the network included); `SEtP`, the setup access point (`NO` until changed to `YES`, while Wi-Fi is on). `IP`, `SIG` and `WIFI` show their name for a second, then their value for two, in turn |
+| `UPd` | While the ESP reports its updates (SML 2.14): `AUtO` `ON`/`OFF`, daily updates; `ChEC`, a long press checks as the daily check does (installing what is due while `AUtO` is on), then shows `----` while it runs and `nonE`, ` nEW`, `inSt` or `FAIL`; `inSt` (while `AUtO` is off, something newer is offered and nothing runs), a long press installs it and closes the menu. Both save the settings changed so far first |
 | `tIME` | The time, while no source but the RTC has given it since start-up: `YYYY`, `MM-DD`, `hh:mm`, `OK` |
 | `rSt` | `WIFI` (the ESP forgets its network), `SEt` (the PIC's factory settings) and `ALL` (both, and the ESP's settings), each `NO` until changed to `YES` |
 | `EXIt` | Closes the menu |

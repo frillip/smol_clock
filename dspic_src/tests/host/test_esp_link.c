@@ -1343,6 +1343,29 @@ int main(void)
         CHECK(!esp_link_net(now + 30001U, &back));
     }
 
+    // STAT-UPDATE likewise (2.14): none held before the first.
+    {
+        SML_STAT_UPDATE_PAYLOAD update;
+        SML_STAT_UPDATE_PAYLOAD back;
+
+        memset(&update, 0, sizeof update);
+        CHECK(!esp_link_update(now, &back));
+        update.flags = SML_UPDATE_AUTO | SML_UPDATE_PIC_AVAILABLE;
+        update.state = SML_UPDATE_DOWNLOADING;
+        update.result = SML_UPDATE_RESULT_AVAILABLE;
+        update.percent = 42;
+        update.auto_hour = 4;
+        update.checked_utc = 1797500000UL;
+        update.esp_offered = 0x000510UL;
+        update.pic_offered = 0x000511UL;
+        update.spl_offered = 0x010000UL;
+        receive(frame, sml_frame_message(SML_CLASS_STAT, SML_STAT_UPDATE, &update, frame));
+        service();
+        CHECK(esp_link_update(now, &back) && memcmp(&back, &update, sizeof back) == 0);
+        CHECK(esp_link_stats()->update_states == 1U);
+        CHECK(!esp_link_update(now + 30001U, &back));
+    }
+
     // A command for the ESP, and its answer.
     {
         SML_CMD_USER_PAYLOAD request;

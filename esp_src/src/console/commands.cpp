@@ -1564,6 +1564,17 @@ static void wifi_action(Stream *output, const Entry *entry, const Value *value)
     }
 }
 
+static void wifi_value(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (!value->given)
+    {
+        output->printf("wifi: %s\n", user_prefs_wifi_enabled ? "ON" : "OFF");
+        return;
+    }
+    wifi_link_set_enabled(output, value->number != 0);
+}
+
 static void wifi_ipv6(Stream *output, const Entry *entry, const Value *value)
 {
     (void)entry;
@@ -1576,6 +1587,8 @@ static void wifi_ipv6(Stream *output, const Entry *entry, const Value *value)
 }
 
 static const Entry wifi_entries[] = {
+    {NULL, VALUE_BOOL, NULL, 0, 1, "on|off", "The radio (off keeps the network and every setting)",
+     wifi_value},
     {"ipv6", VALUE_BOOL, NULL, 0, 1, "on|off", "Use IPv6 (on by default)", wifi_ipv6},
     {"scan", VALUE_NONE, NULL, 0, 0, "", "Scan for networks", wifi_action},
     {"connect", VALUE_NONE, NULL, 0, 0, "", "Reconnect", wifi_action},
@@ -2534,7 +2547,44 @@ uint16_t commands_from_pic(uint16_t command, uint32_t argument, uint16_t *detail
             *restart = true; // after the answer
             return SML_RESULT_ACK;
         case SML_USER_ESP_WIFI_SETUP: wifi_link_setup(output); return SML_RESULT_ACK;
-        case SML_USER_ESP_UPDATE_CHECK: updater_check(output); return SML_RESULT_ACK;
+        case SML_USER_ESP_WIFI_ENABLE:
+            if (argument > 1)
+            {
+                *detail = SML_ERROR_ARGUMENT;
+                return SML_RESULT_NACK;
+            }
+            wifi_link_set_enabled(output, argument != 0);
+            return SML_RESULT_ACK;
+        case SML_USER_ESP_UPDATE_CHECK:
+            // ACK: started. NACK BUSY: one is under way.
+            if (argument > SML_UPDATE_CHECK_AUTO)
+            {
+                *detail = SML_ERROR_ARGUMENT;
+                return SML_RESULT_NACK;
+            }
+            if (argument == SML_UPDATE_CHECK_AUTO ? updater_check_auto(output)
+                                                  : updater_check(output))
+            {
+                return SML_RESULT_ACK;
+            }
+            *detail = SML_ERROR_BUSY;
+            return SML_RESULT_NACK;
+        case SML_USER_ESP_UPDATE_AUTO:
+            if (argument > 1)
+            {
+                *detail = SML_ERROR_ARGUMENT;
+                return SML_RESULT_NACK;
+            }
+            user_prefs.fields.updater.flags.auto_enabled = argument != 0 ? 1 : 0;
+            return SML_RESULT_ACK;
+        case SML_USER_ESP_UPDATE_INSTALL:
+            if (updater_is_running())
+            {
+                *detail = SML_ERROR_BUSY;
+                return SML_RESULT_NACK;
+            }
+            updater_pull(output);
+            return SML_RESULT_ACK;
         default: *detail = SML_ERROR_UNSUPPORTED; return SML_RESULT_NACK;
     }
 }

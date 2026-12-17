@@ -309,7 +309,13 @@ bool menu_is_open(void)
 
 uint8_t menu_state(void)
 {
-    return menu_shown ? (uint8_t)(SML_MENU_DISPLAY | 2U | SML_MENU_EDITING) : SML_MENU_NONE;
+    return menu_shown ? (uint8_t)(SML_MENU_DISPLAY | 2U) : SML_MENU_NONE;
+}
+
+
+bool menu_editing(void)
+{
+    return menu_shown;
 }
 
 
@@ -969,11 +975,11 @@ int main(void)
         CHECK(ui.flags & SML_UI_TZ_HELD);
     }
     CHECK(ui.current_display == SML_DISPLAY_HHMM && ui.brightness == 2000);
-    CHECK(ui.menu_state == SML_MENU_NONE);
+    CHECK(ui.menu_state == SML_MENU_NONE && (ui.flags & SML_UI_MENU_EDITING) == 0U);
     menu_shown = true; // the menu open: shown, and where in it
     esp_report_stat_ui(&ui);
-    CHECK(ui.current_display == SML_DISPLAY_MENU &&
-          ui.menu_state == (SML_MENU_DISPLAY | 2U | SML_MENU_EDITING));
+    CHECK(ui.current_display == SML_DISPLAY_MENU && ui.menu_state == (SML_MENU_DISPLAY | 2U) &&
+          (ui.flags & SML_UI_MENU_EDITING) != 0U);
     menu_shown = false;
     CHECK(ui.base_offset_s == -18000 && ui.dst_offset_s == 3600 &&
           ui.local_seconds == 1792326896UL - 14400UL);

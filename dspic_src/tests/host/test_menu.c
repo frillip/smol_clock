@@ -191,13 +191,34 @@ static uint16_t request(uint16_t command, uint32_t argument)
 }
 
 
+// STAT-NET: held while remote_known; the remote time zone setting, Wi-Fi
+// and the address as set here.
 static bool remote_known = true;
 static bool remote_on = true;
-static bool remote(uint32_t now_ms, bool *enabled)
+static uint8_t wifi_state = SML_WIFI_CONNECTED;
+static bool ip_valid = true;
+static int8_t rssi = -61;
+static bool net(uint32_t now_ms, SML_STAT_NET_PAYLOAD *payload)
 {
     (void)now_ms;
-    *enabled = remote_on;
+    memset(payload, 0, sizeof(*payload));
+    payload->wifi_state = wifi_state;
+    payload->flags = (uint16_t)((remote_on ? SML_NET_TZINFO_ENABLED : 0U) |
+                                (ip_valid ? SML_NET_IP_VALID | SML_NET_RSSI_VALID : 0U));
+    payload->ipv4 = 0xC0A8036BUL; // 192.168.3.107
+    payload->rssi_dbm = rssi;
     return remote_known;
+}
+
+
+// STAT-UPDATE: held while update_known.
+static bool update_known;
+static SML_STAT_UPDATE_PAYLOAD fake_update;
+static bool update(uint32_t now_ms, SML_STAT_UPDATE_PAYLOAD *payload)
+{
+    (void)now_ms;
+    *payload = fake_update;
+    return update_known;
 }
 
 
@@ -207,7 +228,7 @@ static bool linked(void)
 }
 
 
-static const MenuEsp esp = {request, remote, linked};
+static const MenuEsp esp = {request, net, update, linked};
 
 // ---- The button --------------------------------------------------------------
 
@@ -312,17 +333,17 @@ static void go_top(int n)
 static void test_moving(void)
 {
     static const char *const top[] = {"MENU", "  tZ", " dSt", "ALrM", "bEEP",
-                                      "dISP", "tIME", " rSt", "EXIt"};
+                                      "dISP", " nEt", "tIME", " rSt", "EXIt"};
     printf("moving through\n");
 
     open_menu();
     CHECK(menu_is_open() && shows("MENU", 0) && menu_state() == SML_MENU_TOP);
-    for (int i = 1; i <= 9; i++)
+    for (int i = 1; i <= 10; i++)
     {
         tap();
-        CHECK(shows(top[i % 9], 0));
+        CHECK(shows(top[i % 10], 0));
     }
-    CHECK(clicks >= 9);
+    CHECK(clicks >= 10);
     // A long press on MENU closes; nothing changed, nothing saved.
     press(600);
     CHECK(!menu_is_open() && !overlay_on && saves == 0);
@@ -339,7 +360,7 @@ static void test_moving(void)
     press(600); // back to tZ
     CHECK(shows("  tZ", 0) && menu_state() == (SML_MENU_TOP | 1U));
     // EXIt closes.
-    go_top(7);
+    go_top(8);
     CHECK(shows("EXIt", 0));
     press(600);
     CHECK(!menu_is_open());
@@ -355,7 +376,7 @@ static void test_editing(void)
     go_top(1);
     press(600); // tZ
     press(600); // edit AUtO
-    CHECK(shows("AUtO", 0) && (menu_state() & SML_MENU_EDITING) != 0U);
+    CHECK(shows("AUtO", 0) && menu_editing());
     // Flashing: lit for 600 ms of each second from the last change.
     run(600, false);
     CHECK(shows("", 0));
@@ -372,7 +393,7 @@ static void test_editing(void)
     CHECK(shows(" MAN", 0));
     run(20, false); // confirmed, applied, not saved
     CHECK((settings.flags & SML_SETTING_TZ_AUTO) == 0 && saves == 0 &&
-          (menu_state() & SML_MENU_EDITING) == 0);
+          !menu_editing());
     CHECK(shows(" MAN", 0));
 
     // The offset now shows: +5:30 by taps, hours then minutes.
@@ -395,7 +416,7 @@ static void test_editing(void)
     run(1850, true);
     CHECK(shows("0930", TUBES_MIDDLE_BOTH));
     run(20, false);
-    CHECK(shows("0830", TUBES_MIDDLE_BOTH) && (menu_state() & SML_MENU_EDITING) != 0U);
+    CHECK(shows("0830", TUBES_MIDDLE_BOTH) && menu_editing());
     // Let go well after a step: kept. 8 -> 9 at 1.2 s, held to 1.35 s.
     run(1350, true);
     run(20, false);
@@ -426,13 +447,13 @@ static void test_long_hold(void)
     press(3000); // opens it
     CHECK(shows(" OFF", 0) && menu_state() == SML_MENU_BEEP);
     press(3000); // starts editing: OFF, not stepped
-    CHECK(shows(" OFF", 0) && (menu_state() & SML_MENU_EDITING) != 0U);
+    CHECK(shows(" OFF", 0) && menu_editing());
     tap();
     CHECK(shows("  ON", 0));
     tap();
     CHECK(shows(" OFF", 0));
     hold(); // OFF, as it was
-    CHECK((menu_state() & SML_MENU_EDITING) == 0U);
+    CHECK(!menu_editing());
     tap();
     CHECK(shows("bACK", 0));
     press(3000); // back to bEEP, then out
@@ -542,7 +563,7 @@ static void test_time(void)
     status.time.utc_seconds = 1793221140UL; // 2026-10-28T20:59:00Z
     zone_offset = 3600;
     open_menu();
-    go_top(6);
+    go_top(7);
     CHECK(shows("tIME", 0));
     press(600);
     CHECK(shows("2026", 0));
@@ -575,7 +596,7 @@ static void test_time(void)
     // 2027-11-01T22:00:00+01:00 = 2027-11-01T21:00:00Z.
     CHECK(set_utc == 1825102800UL);
     run(20, false);
-    CHECK(shows("tIME", 0) && (menu_state() & SML_MENU_EDITING) == 0);
+    CHECK(shows("tIME", 0) && !menu_editing());
 
     // The RTC: once the new time is in force, retried while busy.
     rtc_busy = true;
@@ -611,7 +632,7 @@ static void test_resets(void)
     // rSt: WIFI NO by default; ALL YES: the PIC's defaults saved, the ESP's
     // defaults, saved, then its network forgotten.
     open_menu();
-    go_top(6); // tIME gone: rSt is sixth
+    go_top(7); // tIME gone: rSt is seventh
     CHECK(shows(" rSt", 0));
     press(600);
     CHECK(shows("WIFI", 0));
@@ -661,6 +682,146 @@ static void test_resets(void)
 }
 
 
+static void test_net_update(void)
+{
+    printf("nEt and UPd\n");
+
+    remote_known = true;
+    request_count = 0;
+    // nEt: IP, its name then its value in turn; a long press on it does nothing.
+    open_menu();
+    go_top(6);
+    CHECK(shows(" nEt", 0));
+    press(600);
+    CHECK(shows("  IP", 0) && menu_state() == SML_MENU_NET);
+    run(MENU_LABEL_MS, false);
+    CHECK(shows(" 107", TUBES_START_DOT));
+    run(MENU_ALTERNATE_MS - MENU_LABEL_MS, false);
+    CHECK(shows("  IP", 0));
+    press(600);
+    CHECK(!menu_editing() && request_count == 0 && menu_state() == SML_MENU_NET);
+    tap();
+    CHECK(shows(" SIG", 0) && menu_state() == (SML_MENU_NET | 1U));
+    run(MENU_LABEL_MS, false);
+    CHECK(shows(" -61", 0));
+    rssi = -104;
+    run(20, false);
+    CHECK(shows("-104", 0));
+    rssi = -61;
+    // WIFI off: sent at once, the ESP's settings saved on closing.
+    tap();
+    CHECK(shows("WIFI", 0));
+    run(MENU_LABEL_MS, false);
+    CHECK(shows("  ON", 0));
+    press(600);
+    CHECK(menu_editing() && shows("  ON", 0));
+    tap();
+    CHECK(shows(" OFF", 0));
+    hold();
+    CHECK(!menu_editing() && request_count == 1 && requests[0] == SML_USER_ESP_WIFI_ENABLE &&
+          request_arguments[0] == 0U);
+    // The ESP reports it off: SEtP and SIG hidden, IP " OFF".
+    wifi_state = SML_WIFI_OFF;
+    ip_valid = false;
+    tap();
+    CHECK(shows("bACK", 0));
+    tap();
+    CHECK(shows("  IP", 0));
+    run(MENU_LABEL_MS, false);
+    CHECK(shows(" OFF", 0));
+    // On again, no address yet: "----", and SEtP back.
+    wifi_state = SML_WIFI_CONNECTING;
+    run(20, false);
+    CHECK(shows("----", 0));
+    tap(); // SIG hidden: WIFI
+    CHECK(shows("WIFI", 0));
+    tap();
+    CHECK(shows("SEtP", 0));
+    press(600);
+    CHECK(shows("  NO", 0));
+    tap();
+    hold();
+    CHECK(request_count == 2 && requests[1] == SML_USER_ESP_WIFI_SETUP);
+    tap();
+    press(600); // bACK
+    CHECK(shows(" nEt", 0) && menu_state() == (SML_MENU_TOP | 6U));
+    // UPd hidden while the ESP reports no STAT-UPDATE.
+    tap();
+    CHECK(shows(" rSt", 0)); // tIME gone since test_time
+    run(MENU_TIMEOUT_MS + 100U, false);
+    CHECK(!menu_is_open() && request_count == 3 && requests[2] == SML_USER_ESP_SAVE);
+    wifi_state = SML_WIFI_CONNECTED;
+    ip_valid = true;
+
+    // UPd: AUtO on, then ChEC: the ESP's settings saved first, then the check
+    // as the daily one.
+    update_known = true;
+    memset(&fake_update, 0, sizeof fake_update);
+    fake_update.checked_utc = 500U;
+    fake_update.result = SML_UPDATE_RESULT_CURRENT;
+    request_count = 0;
+    open_menu();
+    go_top(7);
+    CHECK(shows(" UPd", 0));
+    press(600);
+    CHECK(shows("AUtO", 0) && menu_state() == SML_MENU_UPDATE);
+    run(MENU_LABEL_MS, false);
+    CHECK(shows(" OFF", 0));
+    press(600);
+    tap();
+    hold();
+    CHECK(request_count == 1 && requests[0] == SML_USER_ESP_UPDATE_AUTO &&
+          request_arguments[0] == 1U);
+    tap();
+    CHECK(shows("ChEC", 0)); // inSt hidden: nothing offered
+    press(600);
+    CHECK(request_count == 3 && requests[1] == SML_USER_ESP_SAVE &&
+          requests[2] == SML_USER_ESP_UPDATE_CHECK &&
+          request_arguments[2] == SML_UPDATE_CHECK_AUTO);
+    CHECK(shows("----", 0)); // the old result not shown
+    fake_update.state = SML_UPDATE_CHECKING;
+    run(20, false);
+    CHECK(shows("----", 0));
+    fake_update.state = SML_UPDATE_IDLE;
+    fake_update.checked_utc = 600U;
+    fake_update.result = SML_UPDATE_RESULT_AVAILABLE;
+    fake_update.flags = SML_UPDATE_PIC_AVAILABLE; // auto still off
+    run(20, false);
+    CHECK(shows(" nEW", 0));
+    // inSt now offered: installs, the menu closed.
+    tap();
+    CHECK(shows("inSt", 0));
+    press(600);
+    CHECK(!menu_is_open() && request_count == 4 &&
+          requests[3] == SML_USER_ESP_UPDATE_INSTALL && menu_stats()->installs == 1U);
+
+    // Under way and the outcomes.
+    open_menu();
+    go_top(7);
+    press(600);
+    tap();
+    CHECK(shows("ChEC", 0)); // not asked for since the menu opened
+    press(600);
+    fake_update.state = SML_UPDATE_INSTALLING_PIC;
+    run(20, false);
+    CHECK(shows("inSt", 0));
+    fake_update.state = SML_UPDATE_IDLE;
+    fake_update.checked_utc = 700U;
+    fake_update.result = SML_UPDATE_RESULT_FAILED;
+    run(20, false);
+    CHECK(shows("FAIL", 0));
+    fake_update.checked_utc = 800U;
+    fake_update.result = SML_UPDATE_RESULT_CURRENT;
+    fake_update.flags = SML_UPDATE_AUTO | SML_UPDATE_ESP_AVAILABLE;
+    run(20, false);
+    CHECK(shows("nonE", 0));
+    tap(); // inSt hidden while auto is on
+    CHECK(shows("bACK", 0));
+    run(MENU_TIMEOUT_MS + 100U, false);
+    update_known = false;
+}
+
+
 int main(void)
 {
     defaults(&settings);
@@ -674,6 +835,7 @@ int main(void)
     test_alarm();
     test_time();
     test_resets();
+    test_net_update();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

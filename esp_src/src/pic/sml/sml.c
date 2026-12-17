@@ -49,6 +49,7 @@ static const uint8_t layout_stat_ui[] = {2, 1, 1, 1, 1, 2, 2, 2, 4, 4, 4, 4, 4, 
 static const uint8_t layout_stat_env[] = {2, 2, 2, 2, 2, 2, 2, 0};
 static const uint8_t layout_stat_supply[] = {2, 2, 2, 2, 2, 2, 2, 0};
 static const uint8_t layout_stat_net[] = {2, 1, 1, 4, 4, 4, 4, 4, 0};
+static const uint8_t layout_stat_update[] = {2, 1, 1, 1, 1, 2, 4, 4, 4, 4, 0};
 static const uint8_t layout_stat_sys[] = {2, 2, 4, 4, 2, 2, 0};
 static const uint8_t layout_stat_sources[] = {2,
                                               1,
@@ -99,6 +100,8 @@ static const SmlMessage messages[] = {
     {SML_CLASS_STAT, SML_STAT_SETTINGS, SML_STAT_SETTINGS_BYTES, PIC, layout_stat_settings,
      "STAT-SETTINGS"},
     {SML_CLASS_STAT, SML_STAT_NET, SML_STAT_NET_BYTES, ESP, layout_stat_net, "STAT-NET"},
+    {SML_CLASS_STAT, SML_STAT_UPDATE, SML_STAT_UPDATE_BYTES, ESP, layout_stat_update,
+     "STAT-UPDATE"},
     {SML_CLASS_STAT, SML_STAT_SOURCES, SML_STAT_SOURCES_BYTES, PIC, layout_stat_sources,
      "STAT-SOURCES"},
     {SML_CLASS_STAT, SML_STAT_SYS, SML_STAT_SYS_BYTES, PIC, layout_stat_sys, "STAT-SYS"},

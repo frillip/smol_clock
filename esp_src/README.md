@@ -56,7 +56,7 @@ The sources follow the dsPIC's house style: clang-format with [.clang-format](.c
 | `src/pic/` | The PIC link: SML framing, the PIC's console text, its held state, commands in both directions, pairing TIME-AUTH with the epoch edge. Also the PIC state report, and the PIC's updates: its files (`pic_file`), their staging in `picfw` (`pic_store`), the bootloader exchange (`pic_update`), the SPL's update (`spl_update`) and their console glue (`pic_boot`). `sml/` holds copies of the shared SML codec and boot layout (`tools/sync_common.py`) |
 | `src/timing/` | NTP client and packet handling, each server's statistics (`ntp_stats`), their selection and combination (`ntp_select`), the clock model (`esp_clock`), the crystal's temperature compensation (`temp_comp`), NTP against GNSS (`ntp_gnss`, `phase_stats`), ESP PPS output, PIC epoch and GNSS PPS capture |
 | `src/tz/` | tzinfo lookups and cache, TZ-STATE assembly, TIME-LEAP |
-| `src/net/` | WiFi, NTP server from DHCP, dual-stack connections with fallback and our own HTTPS GET (`net_connect`, `http_response`), the network task that runs every HTTPS request (`net_task`), Telnet and its password, the update manifest and updates, STAT-NET |
+| `src/net/` | WiFi, NTP server from DHCP, dual-stack connections with fallback and our own HTTPS GET (`net_connect`, `http_response`), the network task that runs every HTTPS request (`net_task`), Telnet and its password, the update manifest and updates, STAT-NET and STAT-UPDATE |
 | `src/console/` | Console line input and output, the command table |
 | `src/settings/` | Preferences stored in NVS |
 | `src/util/` | Argument parsing, time formatting, SHA-256, the task watchdog (`watchdog`) and each service's time in `loop()` with the breadcrumb a watchdog restart leaves (`loop_timing`) |
@@ -91,7 +91,9 @@ TLS checks each certificate's dates against the ESP's clock, which NTP sets. A r
 
 Where the clock can be reached is printed with both addresses: `Wi-Fi: 192.168.1.20, 2001:db8:1::20` whenever they change (the IPv6 one usually a few seconds after connecting), in the status line, and Telnet's `192.168.1.20:23, [2001:db8:1::20]:23`. `wifi -v` lists every IPv6 address with its kind (GLOBAL, UNIQUE_LOCAL, LINK_LOCAL) and the DNS servers. What is connected or resolved is printed as used: the NTP server's address (`pool.example (2001:db8::123)`), the tzinfo server's (`tz -v`), the update server's (after `Update server: …`), a Telnet client's.
 
-STAT-NET still carries the IPv4 address only; the PIC does not use it (to be brought in line later).
+STAT-NET still carries the IPv4 address only: the PIC shows its last byte in the menu (`nEt` `IP`), and has no use for the IPv6 address.
+
+`wifi off` stops the radio and nothing else (NVS key `WIFI_ON`, saved with `save`; the menu's `nEt` `WIFI` the same, saved when the menu closes). The network's credentials and every setting of NTP, the time zone, updates and Telnet stay as they are, and take effect again with `wifi on`. While it is off, NTP, time zone lookups and the daily update check wait as they do for a lost network, the PIC carries on from GNSS, holdover or its RTC and keeps the time zone schedule it holds, STAT-NET reports `SML_WIFI_OFF`, and `wifi setup`, `wifi scan` and `wifi connect` say it is off. The setting is followed in `wifi_link_service()`, so `defaults` (on) takes effect the same way.
 
 # Time
 

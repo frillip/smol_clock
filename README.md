@@ -148,7 +148,7 @@ The PIC's application goes in through its bootloader: the ESP stages the file in
 
 The PIC's bootloader (its SPL) is updated through the running application, which has to have run for a minute first. The new SPL is written, started, made to erase, write and commit a test page, and confirmed once the application has run 10 s after it. A new SPL that does not come up or fails its test is rejected, the PIC carries on without it, and the ESP puts the previous one back by itself. The automatic update and `update install` do the SPL first, then the application. The ESP also asks the PIC about its SPL after each restart and hourly: one missing, rejected, or left unconfirmed by a cut-short update is installed again from the staged files by itself.
 
-Automatic updates are enabled by default. The ESP checks once a day at the start of a chosen local hour, defaulting to 04:00, and installs whatever is due as `update install` does: the PIC's SPL, then its application, then the ESP's own image, restarting. An ESP that starts within that hour skips that day's check, in case it has just installed the update. `update auto 4` turns it on for that hour, save changes with `save`. They can be disabled with `update auto off`.
+Automatic updates are enabled by default. The ESP checks once a day at the start of a chosen local hour, defaulting to 04:00, and installs whatever is due as `update install` does: the PIC's SPL, then its application, then the ESP's own image, restarting. An ESP that starts within that hour skips that day's check, in case it has just installed the update. `update auto 4` turns it on for that hour, save changes with `save`. They can be disabled with `update auto off`. On the tubes, the menu's `UPd` section turns them on or off (`AUtO`), checks now (`ChEC`, which installs what is due while they are on) and, while they are off, installs what a check found (`inSt`).
 
 ## Remote timezone information
 
@@ -274,6 +274,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `ntp sync` | Poll now |
 | `ntp gnss [reset] [-v]` | On a clock with GNSS: the ESP's NTP time against it, last hour and since start (`-v` also minute by minute, for the last 24 hours); `reset` starts again |
 | `wifi [-v]` | Connection status, SSID, IPv4 and IPv6 addresses and signal, `-v` adds every IPv6 address, gateway, DNS servers, which address family is preferred, channel, power save (always off, for timing) and MAC |
+| `wifi on\|off` | The radio. Off keeps the network and every setting (NTP, the time zone, updates, Telnet), used again once it is on; the clock carries on from GNSS, holdover or its RTC. Also the menu's `nEt` `WIFI` |
 | `wifi scan` | Scan nearby networks |
 | `wifi connect`, `wifi disconnect` | Reconnect, or disconnect (the reconnect task may reconnect later) |
 | `wifi ipv6 on\|off` | Use IPv6, on by default. Off: IPv4 only from now, and no IPv6 addresses from the next connection (`wifi connect` reconnects now) |

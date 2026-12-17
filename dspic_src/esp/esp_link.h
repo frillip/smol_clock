@@ -25,6 +25,7 @@
  *   TIME-LEAP    -> sync_set_leap(): used when the selected source has none
  *   TIME-NTP     -> source_ntp_received(), for the NTP source
  *   STAT-NET     -> held for the menu and status (esp_link_net)
+ *   STAT-UPDATE  -> held for the menu (esp_link_update)
  *   CMD-RESPONSE -> the answer to a command sent with esp_link_request()
  *   CMD-USER     -> the commands below, answered with CMD-RESPONSE
  *   CMD-SETTINGS -> settings_write(): every setting at once, if
@@ -91,6 +92,7 @@ typedef struct
     uint32_t leaps;
     uint32_t ntp_times;
     uint32_t net_states;
+    uint32_t update_states; // STAT-UPDATE
     uint32_t requests;  // commands sent to the ESP
     uint32_t responses; // ... answers received
     uint32_t commands;
@@ -119,6 +121,8 @@ bool esp_link_ntp(SML_TIME_NTP_PAYLOAD *ntp);
 bool esp_link_leap(SML_TIME_LEAP_PAYLOAD *leap);
 // The latest STAT-NET, if one arrived within ESP_LINK_NET_TIMEOUT_MS.
 bool esp_link_net(uint32_t now_ms, SML_STAT_NET_PAYLOAD *net);
+// The latest STAT-UPDATE, likewise (an ESP before SML 2.14 sends none).
+bool esp_link_update(uint32_t now_ms, SML_STAT_UPDATE_PAYLOAD *update);
 
 // Sends a command for the ESP (SML_USER_ESP_*). Returns its token, or 0 if
 // the link is not in SML mode (an older ESP would not understand it).

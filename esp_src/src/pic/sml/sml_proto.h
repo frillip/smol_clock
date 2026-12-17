@@ -3,6 +3,18 @@
  * Draft for manual review. Payloads other than TIME-AUTH are provisional.
  * Specification: common/SML_PROTOCOL.md. This header is the single shared
  * copy for the dsPIC and the ESP32; do not fork it.
+ * 2026-12-17 (2.14): SML-STAT-UPDATE (ESP->PIC, on change and every 10 s):
+ * the ESP's updates as its menu shows them (state, the last check's result
+ * and time, the versions offered, progress, auto and its hour). CMD-USER
+ * SML_USER_ESP_WIFI_ENABLE (arg 0/1: the radio on or off, every other
+ * setting kept), SML_USER_ESP_UPDATE_AUTO (arg 0/1),
+ * SML_USER_ESP_UPDATE_INSTALL, and SML_USER_ESP_UPDATE_CHECK's argument
+ * (SML_UPDATE_CHECK_ONLY 0, as before; SML_UPDATE_CHECK_AUTO 1, as the
+ * automatic check: installs what is due when auto is on). STAT-NET
+ * wifi_state SML_WIFI_OFF used. STAT-UI menu_state: the section takes
+ * bits 4-7 (SML_MENU_NET 0x80, SML_MENU_UPDATE 0x90), and editing moves to
+ * the STAT-UI flag SML_UI_MENU_EDITING (bit 14); SML_MENU_EDITING removed.
+ * No other layout changes.
  * 2026-12-15 (2.13): CMD-USER GNSS arguments SML_GNSS_AID (send the
  * receiver its recorded position and the time now), SML_GNSS_AID_ON and
  * _OFF (aiding at start and after a reset), SML_GNSS_POSITION_FORGET (drop
@@ -90,7 +102,7 @@
 #define SML_TZ_TRANSITION_MAX 8U
 #define SML_SETTINGS_SCHEMA   1U
 #define SML_PROTOCOL_MAJOR    2U
-#define SML_PROTOCOL_MINOR    13U
+#define SML_PROTOCOL_MINOR    14U
 
 #define SML_CLASS_TIME 0x10U
 #define SML_CLASS_TZ   0x20U
@@ -118,6 +130,7 @@
 #define SML_STAT_SOURCES  0x50U // SML-STAT-SOURCES: the PIC's time sources, ranked
 #define SML_STAT_SYS      0x60U // SML-STAT-SYS: the PIC's firmware, uptime, reset cause
 #define SML_STAT_OSC      0x70U // SML-STAT-OSC: the PIC's oscillator, each way measured (2.9)
+#define SML_STAT_UPDATE   0x80U // SML-STAT-UPDATE: the ESP's updates (2.14, ESP -> PIC)
 #define SML_STAT_DEBUG    0xF0U // SML-STAT-DEBUG
 #define SML_CMD_USER      0x10U // SML-CMD-USER
 #define SML_CMD_RESPONSE  0x20U // SML-CMD-RESPONSE
@@ -211,21 +224,22 @@
 #define SML_BUTTON_SHORT 1U
 #define SML_BUTTON_LONG  2U
 #define SML_BUTTON_HOLD  3U
-// STAT-UI menu_state (2.3): 0 outside the menu; else the section (bits 4-6),
-// the item within it (bits 0-3, from 0, as the PIC's menu lists them, hidden
-// ones included) and SML_MENU_EDITING while a value is edited. While the
-// menu is open, current_display is SML_DISPLAY_MENU.
+// STAT-UI menu_state (2.3, 2.14): 0 outside the menu; else the section
+// (bits 4-7) and the item within it (bits 0-3, from 0, as the PIC's menu
+// lists them, hidden ones included). While a value is edited, STAT-UI's
+// SML_UI_MENU_EDITING is set (2.14; was bit 7 of menu_state).
 #define SML_MENU_NONE         0U
-#define SML_MENU_TOP          0x10U // MENU tZ dSt ALrM bEEP dISP tIME rSt EXIt
+#define SML_MENU_TOP          0x10U // MENU tZ dSt ALrM bEEP dISP nEt UPd tIME rSt EXIt
 #define SML_MENU_TZ           0x20U // AUtO/MAN, offset, remote, bACK
 #define SML_MENU_DST          0x30U // AUtO/MAN, ON/OFF, offset, bACK
 #define SML_MENU_ALARM        0x40U // ON/OFF, time, bACK
 #define SML_MENU_BEEP         0x50U // ON/OFF, bACK
 #define SML_MENU_DISPLAY      0x60U // 12/24, mode, brightness, bACK
 #define SML_MENU_RESET        0x70U // WIFI, SEt, ALL, bACK
-#define SML_MENU_SECTION_MASK 0x70U
+#define SML_MENU_NET          0x80U // IP, SIG, wIFi, SEtP, bACK (2.14)
+#define SML_MENU_UPDATE       0x90U // AUtO, ChEC, inSt, bACK (2.14)
+#define SML_MENU_SECTION_MASK 0xF0U
 #define SML_MENU_ITEM_MASK    0x0FU
-#define SML_MENU_EDITING      0x80U
 // STAT-SOURCES verdict: the PIC's judgement of a source's latest report, GOOD
 // or the first reason it is not.
 /* STAT-SYS reset causes. The positions are the dsPIC33's RCON bits, so the
@@ -349,6 +363,7 @@
 #define SML_UI_TZ_AMBIGUOUS          0x0800U
 #define SML_UI_TZ_HELD               0x1000U // a TZ-STATE schedule is held
 #define SML_UI_DELTA_LOCAL           0x2000U // delta_epoch_utc is a local wall-clock time
+#define SML_UI_MENU_EDITING          0x4000U // a menu value is being edited (2.14)
 #define SML_RTC_PRESENT              0x0001U
 #define SML_RTC_UTC_VALID            0x0002U
 #define SML_RTC_SYNCED               0x0004U
@@ -431,6 +446,7 @@
 #define SML_SETTINGS_BODY_BYTES 28U
 #define SML_STAT_SETTINGS_BYTES 36U
 #define SML_STAT_NET_BYTES      24U
+#define SML_STAT_UPDATE_BYTES   24U
 #define SML_SOURCE_ENTRY_BYTES  24U
 #define SML_SOURCES_ENTRIES     4U
 #define SML_STAT_SOURCES_BYTES  108U
@@ -845,6 +861,7 @@ typedef struct
      * bit 11: SML_UI_TZ_AMBIGUOUS
      * bit 12: SML_UI_TZ_HELD
      * bit 13: SML_UI_DELTA_LOCAL
+     * bit 14: SML_UI_MENU_EDITING
      * All other bits reserved; transmit zero. */
     uint16_t flags;
     uint8_t current_display;
@@ -945,6 +962,44 @@ typedef struct
     uint32_t tzinfo_refresh_utc; // next lookup due (TZINFO_ENABLED)
     uint32_t esp_version;
 } SML_STAT_NET_PAYLOAD;
+
+/* SML-STAT-UPDATE, ESP -> PIC (2.14). The ESP's firmware updates, for the
+ * PIC's UPd menu. Sent on change (anything but progress's last digit) and
+ * every 10 s. Versions are major << 16 | minor << 8 | patch, 0 when none is
+ * offered (or nothing was checked). percent: the download under way, 0-100,
+ * SML_UPDATE_PERCENT_NONE without one. checked_utc: the last check's end
+ * (0: none since the ESP started). */
+#define SML_UPDATE_AUTO          0x0001U // daily updates on
+#define SML_UPDATE_ESP_AVAILABLE 0x0002U // a newer ESP image is offered
+#define SML_UPDATE_PIC_AVAILABLE 0x0004U // a newer PIC application or SPL is offered
+#define SML_UPDATE_IDLE          0U
+#define SML_UPDATE_CHECKING      1U // the manifest asked for
+#define SML_UPDATE_DOWNLOADING   2U // the PIC's files staged, or the ESP's image
+#define SML_UPDATE_INSTALLING_PIC 3U // the PIC's SPL or application
+#define SML_UPDATE_INSTALLING_ESP 4U // the ESP's image written, about to restart
+#define SML_UPDATE_RESULT_NONE   0U // no check since the ESP started
+#define SML_UPDATE_RESULT_CURRENT 1U // nothing newer offered
+#define SML_UPDATE_RESULT_AVAILABLE 2U // something newer offered
+#define SML_UPDATE_RESULT_FAILED 3U // the manifest could not be had
+#define SML_UPDATE_PERCENT_NONE  0xFFU
+typedef struct
+{
+    /* flags:
+     * bit 0: SML_UPDATE_AUTO
+     * bit 1: SML_UPDATE_ESP_AVAILABLE
+     * bit 2: SML_UPDATE_PIC_AVAILABLE
+     * All other bits reserved; transmit zero. */
+    uint16_t flags;
+    uint8_t state;  // SML_UPDATE_IDLE .. SML_UPDATE_INSTALLING_ESP
+    uint8_t result; // SML_UPDATE_RESULT_*: the last check's
+    uint8_t percent;
+    uint8_t auto_hour; // local hour of the daily check, 0-23
+    uint16_t reserved;
+    uint32_t checked_utc;
+    uint32_t esp_offered;
+    uint32_t pic_offered;
+    uint32_t spl_offered;
+} SML_STAT_UPDATE_PAYLOAD;
 
 /* SML-STAT-SOURCES, PIC -> ESP. The PIC's time sources as its synchroniser
  * sees them: one entry per candidate, holdover included, and which is in
@@ -1150,7 +1205,12 @@ typedef struct
 #define SML_USER_ESP_TZ_LOOKUP     0x8051U // look the time zone up now, and use it
 #define SML_USER_ESP_WIFI_FORGET   0x8060U // forget the credentials, then restart
 #define SML_USER_ESP_WIFI_SETUP    0x8061U // start the setup access point
-#define SML_USER_ESP_UPDATE_CHECK  0x8070U // check for a firmware update
+#define SML_USER_ESP_WIFI_ENABLE   0x8062U // arg: 0/1, the radio (2.14); not saved
+#define SML_USER_ESP_UPDATE_CHECK  0x8070U // arg: SML_UPDATE_CHECK_* (2.14; was none: 0)
+#define SML_USER_ESP_UPDATE_AUTO   0x8071U // arg: 0/1, daily updates (2.14); not saved
+#define SML_USER_ESP_UPDATE_INSTALL 0x8072U // everything due, as "update install" (2.14)
+#define SML_UPDATE_CHECK_ONLY      0U // what is offered, nothing installed
+#define SML_UPDATE_CHECK_AUTO      1U // as the automatic check: installs if auto is on
 
 // SML_USER_GNSS operations on the receiver.
 #define SML_GNSS_SETUP  0U // read, set what differs in its RAM, read back
@@ -1378,6 +1438,7 @@ SML_SIZE_CHECK(SML_STAT_SUPPLY_PAYLOAD, SML_STAT_SUPPLY_BYTES);
 SML_SIZE_CHECK(SML_SETTINGS_BODY, SML_SETTINGS_BODY_BYTES);
 SML_SIZE_CHECK(SML_STAT_SETTINGS_PAYLOAD, SML_STAT_SETTINGS_BYTES);
 SML_SIZE_CHECK(SML_STAT_NET_PAYLOAD, SML_STAT_NET_BYTES);
+SML_SIZE_CHECK(SML_STAT_UPDATE_PAYLOAD, SML_STAT_UPDATE_BYTES);
 SML_SIZE_CHECK(SML_SOURCE_ENTRY, SML_SOURCE_ENTRY_BYTES);
 SML_SIZE_CHECK(SML_STAT_SOURCES_PAYLOAD, SML_STAT_SOURCES_BYTES);
 SML_SIZE_CHECK(SML_STAT_SYS_PAYLOAD, SML_STAT_SYS_BYTES);

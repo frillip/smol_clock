@@ -18,6 +18,9 @@
 static SML_STAT_NET_PAYLOAD last;
 static uint32_t last_sent_ms;
 static bool sent_once;
+static SML_STAT_UPDATE_PAYLOAD last_update;
+static uint32_t update_sent_ms;
+static bool update_sent_once;
 
 static void build(SML_STAT_NET_PAYLOAD *net)
 {
@@ -81,9 +84,46 @@ static bool differs(const SML_STAT_NET_PAYLOAD *a, const SML_STAT_NET_PAYLOAD *b
 }
 
 
+// A change but for progress's last digit (sent every 10 %).
+static bool update_differs(const SML_STAT_UPDATE_PAYLOAD *a, const SML_STAT_UPDATE_PAYLOAD *b)
+{
+    SML_STAT_UPDATE_PAYLOAD x = *a;
+    SML_STAT_UPDATE_PAYLOAD y = *b;
+
+    if (x.percent != SML_UPDATE_PERCENT_NONE)
+    {
+        x.percent = (uint8_t)(x.percent / 10U);
+    }
+    if (y.percent != SML_UPDATE_PERCENT_NONE)
+    {
+        y.percent = (uint8_t)(y.percent / 10U);
+    }
+    return memcmp(&x, &y, sizeof(x)) != 0;
+}
+
+
+static void update_status_service(void)
+{
+    SML_STAT_UPDATE_PAYLOAD update;
+
+    updater_status(&update);
+    if (update_sent_once && !update_differs(&update, &last_update) &&
+        millis() - update_sent_ms < PERIOD_MS)
+    {
+        return;
+    }
+    pic_link_send(SML_CLASS_STAT, SML_STAT_UPDATE, &update);
+    last_update = update;
+    update_sent_ms = millis();
+    update_sent_once = true;
+}
+
+
 void net_status_service(void)
 {
     SML_STAT_NET_PAYLOAD net;
+
+    update_status_service();
 
     build(&net);
     if (sent_once && !differs(&net, &last) && millis() - last_sent_ms < PERIOD_MS)
