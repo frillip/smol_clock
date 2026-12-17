@@ -354,11 +354,15 @@ static void print_candidates(const SyncView *taken)
             if (status->holdover.ready)
             {
                 unit = bound_unit(status->holdover.base_ns, &scaled);
-                printf(", from %s %lus ago at +/-%lu%s, %luns/s%s",
+                printf(", from %s %lus ago at +/-%lu%s, %luns/s",
                        sync_source_name(status->holdover.source),
                        (unsigned long)status->holdover.age, (unsigned long)scaled, unit,
-                       (unsigned long)status->holdover.frequency_ns,
-                       status->holdover.temperature ? ", temperature followed" : "");
+                       (unsigned long)status->holdover.frequency_ns);
+                if (status->holdover.wander_ns != 0U)
+                {
+                    printf(" %luns/rts", (unsigned long)status->holdover.wander_ns);
+                }
+                printf("%s", status->holdover.temperature ? ", temperature followed" : "");
             }
             if (status->disagree_run != 0U)
             {

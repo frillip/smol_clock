@@ -17,9 +17,11 @@
  *                  ESP's bound plus an allowance for the jitter of its PPS.
  *                  A candidate once GOOD for SYNC_QUALIFY_EPOCHS.
  *   HOLDOVER       our own oscillator since the loop last steered:
- *                  u0 + f.t + A.t^2/2 + e.sum|dT|, where u0 is the bound
- *                  when it last steered, f the frequency error left by that
- *                  source (SYNC_HOLDOVER_FREQUENCY_*), A the oscillator's
+ *                  u0 + f.t + w.sqrt(t) + A.t^2/2 + e.sum|dT|, where u0 is
+ *                  the bound when it last steered, f the frequency error
+ *                  left by that source (SYNC_HOLDOVER_FREQUENCY_*), w the
+ *                  oscillator's wander from a held 6 h mean
+ *                  (SYNC_HOLDOVER_WANDER_GNSS_MEAN), A the oscillator's
  *                  ageing (SYNC_HOLDOVER_AGEING_PPB_PER_DAY) and the last
  *                  term a share (SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) of the
  *                  temperature correction made each second since. Without
@@ -195,7 +197,7 @@ typedef enum
 #endif
 
 /*
- * The holdover model, u0 + f.t + A.t^2/2 + e.sum|dT| (above). f is the
+ * The holdover model, u0 + f.t + w.sqrt(t) + A.t^2/2 + e.sum|dT| (above). f is the
  * frequency error left by the source last steered by, in ns/s (= ppb).
  *
  * GNSS values from the V2 bench (2026-10-20/21, 41 two-hour virtual
@@ -228,29 +230,35 @@ typedef enum
 #define SYNC_HOLDOVER_FREQUENCY_NTP_MEAN 100UL // ns/s
 #endif
 /* After GNSS, holding the loop's 6 h mean at the board temperature now
- * (EPOCH_MEAN_*, epoch_control.h). Live, with the frequency at the loss and
- * the temperature correction (2026-12-09/10, .146, 29.0 h): 1.107 ms, 10.6
- * ppb mean, of it ~9 ppb the frequency at the loss, taken while the board
- * warmed 1.2 C in 5 min; the mean of the 50 min before would have left ~1.5
- * ppb. Simulated over the GNSS clock's 38 h, phase worst 43 us at 1 h, 107 at
- * 3, 198 at 6, 329 at 12 (7.6 ppb). 20 ns/s: the 12 h worst three times.
+ * (EPOCH_MEAN_*, epoch_control.h). The error grows as the oscillator wanders
+ * from the mean, roughly with sqrt(t), not t: virtual holdovers on .146's
+ * GNSS-locked logs (2026-12-03 to 12-09, 107 h, a start every 30 min, k
+ * -20), RMS / worst 46 / 175 us at 1 h, 131 / 489 at 3, 217 / 593 at 6,
+ * 306 / 860 at 12, 412 / 1065 at 24; worst / sqrt(t) 3.3-3.6 us/sqrt(s)
+ * from 3 h. The live runs: 368 us at 27.3 h (2026-12-12/13), ~225 us at
+ * 24.0 h (12-16/17). w 6 us/sqrt(s), with the two terms below: 2.1x the
+ * worst trial at 1 h, 1.3x at 3 h (a knock, 55 ppb), 1.7x at 6-12, 2.0x at
+ * 24 h (2.25 ms, ~5x the RMS). No f term.
  */
 #ifndef SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN
-#define SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN 20UL // ns/s
+#define SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN 0UL // ns/s
 #endif
-/* Ageing, while the temperature is followed: the 8 ppb a day (3 ppm a year)
- * the oscillator record allows. The Kalman estimate on the GNSS clock moved
- * under 1 ppb in 29 h at the same temperature (2026-12-09/10). */
+#ifndef SYNC_HOLDOVER_WANDER_GNSS_MEAN
+#define SYNC_HOLDOVER_WANDER_GNSS_MEAN 6000UL // ns/sqrt(s)
+#endif
+/* Ageing, while the temperature is followed. The Kalman estimate on the
+ * GNSS clock moved under 1 ppb in 29 h at the same temperature
+ * (2026-12-09/10); 2 ppb a day is 86 us at 24 h. */
 #ifndef SYNC_HOLDOVER_AGEING_PPB_PER_DAY
-#define SYNC_HOLDOVER_AGEING_PPB_PER_DAY 8UL
+#define SYNC_HOLDOVER_AGEING_PPB_PER_DAY 2UL
 #endif
-/* The temperature correction's own error, as a share of it: the
- * coefficient (OSC_TCOMP_PPB_PER_C, -20 ppb/C) has fitted -18 to -25 ppb/C
- * on either clock's data (2026-12-04 to 12-09); 35 % is 7 ppb/C. With the two terms above, the bound after GNSS on the live run
- * would have been ~3.5 ms at 29 h against 1.107 ms measured (31.4 ms with
- * the drift term), after NTP ~10 ms at 26 h against 0.96 ms (32.6 ms). */
+/* The temperature correction's own error, as a share of it: on the virtual
+ * holdovers above, k -17.5 to -22.5 ppb/C do about as well as -20 (24 h
+ * RMS 395-529 us) and -25 worse (696 us); 15 % is 3 ppb/C. The normal
+ * heating cycles are inside w; this covers a larger or longer excursion
+ * from the temperature at the loss. */
 #ifndef SYNC_HOLDOVER_TCOMP_ERROR_PERCENT
-#define SYNC_HOLDOVER_TCOMP_ERROR_PERCENT 35UL
+#define SYNC_HOLDOVER_TCOMP_ERROR_PERCENT 15UL
 #endif
 /* Without a temperature: the drift the board's heating cycles can cause,
  * ~1 C an hour at -20 ppb/C. */
@@ -322,6 +330,8 @@ typedef struct
     uint32_t age;          // epochs since
     uint32_t base_ns;      // the bound at that epoch (u0)
     uint32_t frequency_ns; // the frequency error that source leaves, ns/s
+    uint32_t wander_ns;    // the oscillator's wander from a held mean, ns/sqrt(s)
+    uint32_t root;         // floor(sqrt(age)), kept as age grows
     bool temperature;      // a temperature every second since: ageing and the
                            // correction's share, not the drift term
     uint64_t tcomp_sum_q16; // sum of |the correction| each second, Q16 ticks

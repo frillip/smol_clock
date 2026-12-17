@@ -540,8 +540,9 @@ static void test_ntp_clock(void)
 // ---- The holdover bound with a temperature -------------------------------------
 // GNSS with the board temperature known throughout: the loop's mean taken
 // (here blocks of 20 epochs after 100), so holdover after GNSS is bounded at
-// SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN, with ageing and a share of the
-// temperature correction made, not the drift term. A second without a
+// SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN and SYNC_HOLDOVER_WANDER_GNSS_MEAN x
+// sqrt(t), with ageing and a share of the temperature correction made, not
+// the drift term. A second without a
 // temperature: the drift term from then on.
 static void test_holdover_temperature(void)
 {
@@ -550,7 +551,7 @@ static void test_holdover_temperature(void)
     const SyncStatus *status;
     const int32_t at_lock = 3 * 65536, warmer = at_lock - 65536; // 25 ppb slower
     uint32_t expected = 0, base = 0;
-    bool mean_bound = false, exact = true;
+    bool mean_bound = false, exact = true, roots = true;
 
     printf("GNSS clock with a temperature: the holdover bound\n");
     model_init(&m);
@@ -569,14 +570,21 @@ static void test_holdover_temperature(void)
         {
             mean_bound = status->state == SYNC_LOCKED &&
                          status->holdover.frequency_ns == SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN &&
+                         status->holdover.wander_ns == SYNC_HOLDOVER_WANDER_GNSS_MEAN &&
+                         status->holdover.bound_ns == status->holdover.base_ns &&
                          epoch_control_mean_available();
             base = status->holdover.base_ns;
         }
         if (k >= 600 && k < 1200 && status->state == SYNC_HOLDOVER)
         {
             uint64_t age = status->holdover.age;
-            // The correction: 1 tick a second (25 ns/s) each second; 35 % of it.
+            uint64_t root = status->holdover.root;
+            // root is floor(sqrt(age)) at every second.
+            if (root * root > age || (root + 1U) * (root + 1U) <= age)
+                roots = false;
+            // The correction: 1 tick a second (25 ns/s) each second; a share of it.
             expected = (uint32_t)(base + SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN * age +
+                                  SYNC_HOLDOVER_WANDER_GNSS_MEAN * root +
                                   (SYNC_HOLDOVER_AGEING_PPB_PER_DAY * age * age) / 172800U +
                                   (age * 65536U * 25U * SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) /
                                       (100U * 65536U));
@@ -587,9 +595,9 @@ static void test_holdover_temperature(void)
     }
     printf("  locked with the mean: %s, bound after 600 s of holdover %lu ns, grown %lu\n",
            mean_bound ? "yes" : "no", (unsigned long)expected, (unsigned long)(expected - base));
-    CHECK(mean_bound && exact && epoch_control_holding_mean());
-    // 600 s at 20 ns/s, 35 % of 25 ns/s, ageing 16 ns.
-    CHECK(expected - base == 12000U + 5250U + 16U);
+    CHECK(mean_bound && exact && roots && epoch_control_holding_mean());
+    // 600 s: 6 us x floor(sqrt(600)) = 24, 15 % of 25 ns/s, ageing 4 ns.
+    CHECK(expected - base == 144000U + 2250U + 4U);
     // A second without a temperature: the drift term since the start.
     status = sync_status();
     CHECK(status->state == SYNC_HOLDOVER && !status->holdover.temperature);
@@ -597,6 +605,7 @@ static void test_holdover_temperature(void)
         uint64_t age = status->holdover.age;
         CHECK(status->holdover.bound_ns ==
               (uint32_t)(base + SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN * age +
+                         SYNC_HOLDOVER_WANDER_GNSS_MEAN * (uint64_t)status->holdover.root +
                          (SYNC_HOLDOVER_DRIFT_PPT_PER_S * age * age) / 2000U));
     }
     epoch_control_set_tcomp(false, 0);

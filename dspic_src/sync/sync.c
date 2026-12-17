@@ -177,7 +177,8 @@ static void judge_sources(const TimingSnapshot *snapshot, uint32_t now_ms)
 }
 
 
-/* u0 + f.t, and with a temperature every second A.t^2/2 + e.sum|dT|: A in
+/* u0 + f.t + w.sqrt(t), and with a temperature every second A.t^2/2 +
+ * e.sum|dT|: A in
  * ppb a day, A.t^2/2 ns = A x t^2 / (2 x 86400); the correction's share,
  * from Q16 ticks a second summed over seconds, x 25 ns a tick. Without:
  * D.t^2/2, D in ppt/s: D x t^2 / 2000 ns. */
@@ -192,7 +193,8 @@ static void update_holdover_bound(void)
         holdover->bound_ns = SYNC_BOUND_NONE;
         return;
     }
-    bound = (uint64_t)holdover->base_ns + (uint64_t)holdover->frequency_ns * age;
+    bound = (uint64_t)holdover->base_ns + (uint64_t)holdover->frequency_ns * age +
+            (uint64_t)holdover->wander_ns * holdover->root;
     if (holdover->temperature)
     {
         bound += (SYNC_HOLDOVER_AGEING_PPB_PER_DAY * age * age) / (2U * 86400U) +
@@ -674,6 +676,8 @@ static void follow_holdover(const EpochUpdate *update)
         holdover->base_ns = saturate((uint64_t)status.sources[status.source].bound_ns +
                                      ticks_to_ns(update->utc_offset_ticks));
         holdover->frequency_ns = sources[status.source].holdover_frequency_ns;
+        holdover->wander_ns = 0;
+        holdover->root = 0;
         // A 6 h mean to hold, NTP's or the loop's own: the tighter bound.
         if (status.source == SYNC_SOURCE_NTP && epoch_control_hold_available())
         {
@@ -682,6 +686,7 @@ static void follow_holdover(const EpochUpdate *update)
         else if (status.source == SYNC_SOURCE_GNSS && epoch_control_mean_available())
         {
             holdover->frequency_ns = SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN;
+            holdover->wander_ns = SYNC_HOLDOVER_WANDER_GNSS_MEAN;
         }
         holdover->temperature = true;
         holdover->tcomp_sum_q16 = 0;
@@ -689,6 +694,11 @@ static void follow_holdover(const EpochUpdate *update)
     else if (holdover->ready && holdover->age < UINT32_MAX)
     {
         holdover->age++;
+        // age grows by one, so the root by at most one.
+        if ((uint64_t)(holdover->root + 1U) * (holdover->root + 1U) <= holdover->age)
+        {
+            holdover->root++;
+        }
         if (epoch_control_tcomp_change_q16(&change))
         {
             holdover->tcomp_sum_q16 += (uint64_t)(change < 0 ? -(int64_t)change : (int64_t)change);
