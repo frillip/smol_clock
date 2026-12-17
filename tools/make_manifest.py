@@ -3,6 +3,7 @@
 
   make_manifest.py --base-url https://host/path/ [--esp esp_src.ino.bin]
                    [--pic app.smolpic] [--pic-spl spl.smolspl]
+                   [--pic-merged merged-iX.Y.Z-sX.Y.Z-aX.Y.Z.hex]
                    [--config NAME] [--device MAC ...] [--hardware v2]
                    [--merge manifest.json] [--issued TIME] [-o manifest.json]
 
@@ -14,6 +15,13 @@ match. A version in a file's name that differs is reported.
 
 The URL of each file is the base URL and the file's name. The files are
 uploaded as they are.
+
+--pic-merged: the first-installation hex (IPL, SPL and application, for a
+PICkit and MPLAB IPE), listed as "pic_merged" with its URL, size and
+SHA-256, and the three versions its name gives (make_dist.py names it). For
+people: the clock does not read it (the ESP ignores keys it does not know).
+Its SPL and application versions must be those of --pic-spl and --pic when
+they are given.
 
 --merge reads an existing manifest and replaces its configuration with the
 same hardware, config and devices, or adds one: a configuration for listed
@@ -43,6 +51,7 @@ ESP_AGENT = re.compile(rb"SMOL CLOCK V2/(\d+\.\d+\.\d+)\x00")
 ESP_IMAGE_MAGIC = 0xE9
 ESP_APP_DESC_MAGIC = 0xABCD5432
 NAME_VERSION = re.compile(r"(\d+\.\d+\.\d+)")
+MERGED_NAME = re.compile(r"^merged-i(\d+\.\d+\.\d+)-s(\d+\.\d+\.\d+)-a(\d+\.\d+\.\d+)\.hex$")
 ISSUED = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
 
@@ -108,6 +117,30 @@ def component(path, base_url, version, notes):
     }
 
 
+def merged_component(path, base_url, entry):
+    """The first-installation hex: its versions from its name, which must
+    agree with the PIC's files in the same configuration."""
+    name = os.path.basename(path)
+    match = MERGED_NAME.match(name)
+    if not match:
+        raise ManifestError("%s: not named merged-iX.Y.Z-sX.Y.Z-aX.Y.Z.hex" % name)
+    ipl, spl, app = match.groups()
+    for key, version, what in (("pic_spl", spl, "SPL"), ("pic", app, "application")):
+        if key in entry and entry[key]["version"] != version:
+            raise ManifestError("%s: %s %s, but the configuration's is %s"
+                                % (name, what, version, entry[key]["version"]))
+    with open(path, "rb") as handle:
+        data = handle.read()
+    return {
+        "ipl": ipl,
+        "spl": spl,
+        "app": app,
+        "url": base_url + name,
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
 def build_entry(args, notes, issued):
     entry = {"hardware": args.hardware}
     if args.config:
@@ -133,6 +166,11 @@ def build_entry(args, notes, issued):
             else:
                 notes.append("pic_spl: %s, %d instructions, needs IPL %s" %
                              (version, f["length"], make_image.version_text(f["min_ipl"])))
+    if args.pic_merged:
+        entry["pic_merged"] = merged_component(args.pic_merged, args.base_url, entry)
+        notes.append("pic_merged: IPL %s, SPL %s, application %s, %d bytes (for a programmer)" % (
+            entry["pic_merged"]["ipl"], entry["pic_merged"]["spl"], entry["pic_merged"]["app"],
+            entry["pic_merged"]["size"]))
     if "esp" in entry:
         notes.append("esp: %s, %d bytes" % (entry["esp"]["version"], entry["esp"]["size"]))
     if not any(key in entry for key in ("esp", "pic", "pic_spl")):
@@ -171,6 +209,8 @@ def main(argv=None):
     parser.add_argument("--esp-version", help="the ESP's version, if it cannot be read from the image")
     parser.add_argument("--pic", help="the PIC's application (.smolpic)")
     parser.add_argument("--pic-spl", help="the PIC's SPL (.smolspl)")
+    parser.add_argument("--pic-merged", help="the first-installation hex, listed for people "
+                        "(merged-iX.Y.Z-sX.Y.Z-aX.Y.Z.hex)")
     parser.add_argument("--hardware", default="v2")
     parser.add_argument("--config", default="", help="the update config it is for (none: the default)")
     parser.add_argument("--device", action="append", help="a MAC address it is limited to (repeatable)")

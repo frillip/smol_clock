@@ -7,7 +7,8 @@ configuration in dist/manifest.json:
   <folder>/app-X.Y.Z.smolpic      the application file for the ESP (make_image.py app)
   <folder>/merged-iX.Y.Z-sX.Y.Z-aX.Y.Z.hex  the first-installation hex
   <folder>/esp-X.Y.Z.bin          the ESP's image, as built
-  manifest.json                   the update manifest (make_manifest.py)
+  manifest.json                   the update manifest (make_manifest.py), the
+                                  merged hex listed in it too (pic_merged), for people
 
   make_dist.py [--config NAME] [--base-url URL] [--dist DIR] [--manifest FILE]
                [--device MAC ...] [--ipl HEX] [--spl HEX | --spl-file SMOLSPL]
@@ -284,7 +285,8 @@ def build(args):
     # This configuration in the manifest, the others kept.
     manifest_path = args.manifest or os.path.join(args.dist, "manifest.json")
     before = offered(load_manifest(manifest_path) or {}, args.config, args.device)
-    command = ["--base-url", base_url, "--pic", app_path, "--pic-spl", spl_path, "-o", manifest_path]
+    command = ["--base-url", base_url, "--pic", app_path, "--pic-spl", spl_path,
+               "--pic-merged", merged_path, "-o", manifest_path]
     if os.path.exists(manifest_path):
         command += ["--merge", manifest_path]
     if esp_path:

@@ -80,6 +80,31 @@ class MakeManifest(unittest.TestCase):
         self.assertEqual(entry["pic"]["sha256"], hashlib.sha256(data).hexdigest())
         self.assertIn("named 9.9.9, but holds 0.4.1", err)
 
+    def test_merged_hex_listed_for_people(self):
+        pic = self.write("app.smolpic", app_file(0x000511))
+        spl = self.write("spl.smolspl", spl_file(0x010000))
+        merged = self.write("merged-i1.0.0-s1.0.0-a0.5.17.hex", b":00000001FF\n")
+        code, out, err = self.run_tool("--base-url", BASE, "--pic", pic, "--pic-spl", spl,
+                                       "--pic-merged", merged)
+        self.assertEqual(code, 0, err)
+        entry = json.loads(out)["configurations"][0]["pic_merged"]
+        self.assertEqual((entry["ipl"], entry["spl"], entry["app"]), ("1.0.0", "1.0.0", "0.5.17"))
+        self.assertEqual(entry["url"], BASE + "merged-i1.0.0-s1.0.0-a0.5.17.hex")
+        self.assertEqual(entry["size"], 12)
+        self.assertEqual(entry["sha256"], hashlib.sha256(b":00000001FF\n").hexdigest())
+        self.assertIn("pic_merged: IPL 1.0.0, SPL 1.0.0, application 0.5.17", err)
+        # Its versions must be the configuration's.
+        other = self.write("merged-i1.0.0-s1.0.0-a0.5.16.hex", b":00000001FF\n")
+        code, _, err = self.run_tool("--base-url", BASE, "--pic", pic, "--pic-spl", spl,
+                                     "--pic-merged", other)
+        self.assertEqual(code, 1)
+        self.assertIn("application 0.5.16, but the configuration's is 0.5.17", err)
+        # And its name must give them.
+        badly = self.write("install.hex", b":00000001FF\n")
+        code, _, err = self.run_tool("--base-url", BASE, "--pic", pic, "--pic-merged", badly)
+        self.assertEqual(code, 1)
+        self.assertIn("not named merged-", err)
+
     def test_refusals(self):
         bad = bytearray(app_file(0x000401))
         bad[70] ^= 1

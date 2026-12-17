@@ -29,6 +29,7 @@ static const char manifest[] = R"({
     {"config": "development", "hardware": "v2", "devices": ["ec:64:c9:06:d3:50"],
      "esp": {"version": "0.4.1", "url": "https://rubidium.darksky.io/dev/esp.bin", "size": 1252320, "sha256": ")" SHA R"("},
      "pic": {"version": "0.4.0", "url": "https://rubidium.darksky.io/dev/pic.smolpic", "size": 176578, "sha256": ")" SHA R"("},
+     "pic_merged": {"ipl": "1.0.0", "spl": "0.1.0", "app": "0.4.0", "url": "https://rubidium.darksky.io/dev/merged-i1.0.0-s0.1.0-a0.4.0.hex", "size": 600000, "sha256": ")" SHA R"("},
      "pic_spl": {"version": "0.1.0", "url": "https://rubidium.darksky.io/dev/spl.smolspl", "size": 7900, "sha256": ")" SHA R"("}},
     {"config": "development", "hardware": "v2",
      "esp": {"version": "0.4.0", "url": "https://rubidium.darksky.io/dev/esp.bin", "size": 1, "sha256": ")" SHA R"("}},

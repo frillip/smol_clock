@@ -297,13 +297,14 @@ The updater ([src/net/updater.cpp](src/net/updater.cpp)) reads the manifest at `
       "issued": "2026-11-23T13:51:07Z",
       "esp": {"version": "0.4.0", "url": "https://…/esp_src.bin", "size": 1252320, "sha256": "…"},
       "pic": {"version": "0.4.0", "url": "https://…/dspic_src.smolpic", "size": 177280, "sha256": "…"},
-      "pic_spl": {"version": "0.1.0", "url": "https://…/dspic_spl.smolspl", "size": 9088, "sha256": "…"}
+      "pic_spl": {"version": "0.1.0", "url": "https://…/dspic_spl.smolspl", "size": 9088, "sha256": "…"},
+      "pic_merged": {"ipl": "1.0.0", "spl": "0.1.0", "app": "0.4.0", "url": "https://…/merged-i1.0.0-s0.1.0-a0.4.0.hex", "size": 601234, "sha256": "…"}
     }
   ]
 }
 ```
 
-Every configuration is checked before any is used, and a manifest with a malformed one is refused whole. The clock takes the first configuration whose `hardware` is `v2`, whose `config` matches `update config` (absent means the default, none), and whose `devices`, if given, include its MAC address (any case). Each component is optional, but a configuration needs at least one. Versions are dotted numbers, compared numerically (`1.10` is newer than `1.9`). A download must match the manifest's size and SHA-256, or it is discarded. `issued` (UTC) records when: the manifest's own when it was last written, each configuration's when it was last built. The clock does not read them.
+Every configuration is checked before any is used, and a manifest with a malformed one is refused whole. The clock takes the first configuration whose `hardware` is `v2`, whose `config` matches `update config` (absent means the default, none), and whose `devices`, if given, include its MAC address (any case). Each component is optional, but a configuration needs at least one. Versions are dotted numbers, compared numerically (`1.10` is newer than `1.9`). A download must match the manifest's size and SHA-256, or it is discarded. `issued` (UTC) records when: the manifest's own when it was last written, each configuration's when it was last built. `pic_merged` is the first-installation hex for the same SPL and application, for programming a PIC by hand (a PICkit and MPLAB IPE), with its SHA-256 to check the download. The clock reads neither, and ignores any key it does not know.
 
 The manifest, the files it names and their upload are made by the release tools: [tools/README.md](../tools/README.md#releases).
 
