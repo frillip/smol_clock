@@ -56,8 +56,12 @@
  * servers whose distances are 8-12 ms, 2026-12-17), and counting votes
  * would not settle it: the Internet servers share the clock's uplink, and
  * any asymmetry there moves them together. So nothing is chosen by it: the
- * caller widens its bound to every usable server's interval, as when there
- * is no majority, and says so.
+ * caller widens its bound by the gap (either side may be right) and says
+ * so, a lesser doubt than no majority at all. Only lines that have settled are judged
+ * (short_line clear on the followed side and in the group): a line of three
+ * samples has a scatter that means nothing, and just after a start every
+ * server's offset is still mostly noise (a split 2 ms "wide" reported 4 min
+ * after a start, 2026-12-17).
  */
 #ifndef NTP_SELECT_H
 #define NTP_SELECT_H
@@ -103,6 +107,9 @@ typedef struct
     double skew_ppb;
     bool young; // its line is short (under NTP_STATS_MIN_SAMPLES): not combined
     double sd_us; // its samples' scatter about its line (0: not known)
+    // Its line is short, whatever young says (DHCP's preference marks the
+    // others young to keep them out of combining): not judged for a split.
+    bool short_line;
 } NtpCandidate;
 
 typedef struct

@@ -1182,7 +1182,7 @@ int main(void)
               !contains(sources(), "192.0.2.5"));
     }
 
-    printf("A LAN server drifting 8 ms, inside the Internet servers' intervals: SPLIT, bound widened\n");
+    printf("A LAN server drifting 8 ms, inside the Internet servers' intervals: SPLIT, bound widened by the gap\n");
     {
         SML_TIME_NTP_PAYLOAD report;
         SML_TIME_ESP_PAYLOAD esp;
@@ -1203,7 +1203,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(3), "s4.example");
         ntp_init();
         run_s(4000);
-        CHECK(contains(sources(), "* 1 s1.example") && !ntp_servers_disagree());
+        CHECK(contains(sources(), "* 1 s1.example") && !ntp_servers_split());
         // Its reference lost: it carries on, claiming as little error as before.
         fake[1].bias_us = -8000;
         console.clear();
@@ -1211,14 +1211,14 @@ int main(void)
         int64_t worst_before_us = 0;
         for (int second = 0; second < 4000; second++)
         {
-            bool split_before = ntp_servers_disagree(); // the report is built at the edge
+            bool split_before = ntp_servers_split(); // the report is built at the edge
 
             run_s(1);
             if (!ntp_take_report(&report))
             {
                 continue;
             }
-            if (split_before && ntp_servers_disagree())
+            if (split_before && ntp_servers_split())
             {
                 reports++;
                 if (report.uncertainty_ns < (uint32_t)(magnitude(error_us()) * 1000))
@@ -1231,7 +1231,7 @@ int main(void)
                 int64_t short_us = magnitude(error_us()) - (int64_t)(report.uncertainty_ns / 1000U);
                 worst_before_us = short_us > worst_before_us ? short_us : worst_before_us;
             }
-            if (first_split < 0 && ntp_servers_disagree())
+            if (first_split < 0 && ntp_servers_split())
             {
                 first_split = second;
             }
@@ -1242,10 +1242,12 @@ int main(void)
         printf("  clock error %+lld us, bound %.3f ms; split for %d s, the bound under the error in %d\n",
                (long long)error_us(), report.uncertainty_ns / 1e6, reports, under);
         CHECK(contains(sources(), "* 1 s1.example")); // still followed: nothing chosen by it
-        CHECK(ntp_servers_disagree() && contains(console, "servers SPLIT: 3 others agree +"));
+        CHECK(ntp_servers_split() && contains(console, "servers SPLIT: 3 others agree +"));
         CHECK(reports > 1000 && under == 0);
+        // Widened by the gap, not to every interval's edge (about 18 ms here).
+        CHECK(report.uncertainty_ns < 12000000U);
         ntp_esp_report(&esp);
-        CHECK((esp.flags & SML_ESP_DISAGREE) != 0U);
+        CHECK((esp.flags & SML_ESP_SPLIT) != 0U && (esp.flags & SML_ESP_DISAGREE) == 0U && !ntp_servers_disagree());
         {
             Stream out;
             ntp_print_sources(&out, false);
@@ -1258,7 +1260,7 @@ int main(void)
         fake[1].bias_us = 0;
         console.clear();
         run_s(4000);
-        CHECK(!ntp_servers_disagree() && contains(console, "servers no longer split"));
+        CHECK(!ntp_servers_split() && contains(console, "servers no longer split"));
         run_s(1);
         CHECK(ntp_take_report(&report));
         CHECK(report.uncertainty_ns < 5000000U);

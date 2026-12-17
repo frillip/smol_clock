@@ -111,7 +111,7 @@ static void service_ntp_report(void)
     {
         digitalWrite(BOARD_STATUS_LED_PIN, HIGH);
         led_on_ms = millis();
-        led_double = ntp_servers_disagree();
+        led_double = ntp_servers_disagree() || ntp_servers_split();
     }
 }
 

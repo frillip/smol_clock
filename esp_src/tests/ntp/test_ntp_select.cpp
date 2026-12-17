@@ -292,6 +292,56 @@ int main(void)
                selection.split_count);
     }
 
+    printf("Split: none between lines not settled (4 min after a start, 2026-12-17)\n");
+    {
+        uint8_t distant8[NTP_SELECT_MAX] = {0};
+
+        clear();
+        set(0, -1582, 35620);
+        set(1, -984, 67600);
+        set(2, 337, 33380);
+        set(3, 478, 10780);
+        set(4, 913, 13690);
+        for (int index = 0; index < 5; index++)
+        {
+            servers[index].sd_us = 60; // three samples: a scatter that means nothing
+            servers[index].short_line = true;
+            servers[index].young = true; // not combined, as in the field ('-')
+        }
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant8, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        for (int index = 0; index < 5; index++)
+        {
+            servers[index].rank_us = 1000; // young: ranked with the skew capped (ntp.cpp)
+        }
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant8, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(selection.selected == 0 && !selection.split);
+        // The same numbers from settled lines would be one: the lines decide.
+        for (int index = 0; index < 5; index++)
+        {
+            servers[index].short_line = false;
+        }
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(selection.split && selection.split_count == 3); // -984 too far from the rest
+        // The followed side settled, the others not: none.
+        for (int index = 1; index < 5; index++)
+        {
+            servers[index].short_line = true;
+        }
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(!selection.split);
+        // The others settled, the followed one not: none.
+        for (int index = 0; index < 5; index++)
+        {
+            servers[index].short_line = index == 0;
+        }
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(!selection.split);
+    }
+
     printf("Split: none while all agree within their scatter\n");
     {
         uint8_t distant6[NTP_SELECT_MAX] = {0};

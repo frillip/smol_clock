@@ -14,8 +14,9 @@
  * wifi_state SML_WIFI_OFF used. STAT-UI menu_state: the section takes
  * bits 4-7 (SML_MENU_NET 0x80, SML_MENU_UPDATE 0x90), and editing moves to
  * the STAT-UI flag SML_UI_MENU_EDITING (bit 14); SML_MENU_EDITING removed.
- * TIME-ESP DISAGREE also set while the ESP's servers split: the followed
- * one (and those combined with it) away from a group of the others.
+ * TIME-ESP SML_ESP_SPLIT (bit 5): the ESP's servers split, a group of the
+ * others away from the one followed (and those combined with it); the
+ * ESP's bound then widened by the gap.
  * No other layout changes.
  * 2026-12-15 (2.13): CMD-USER GNSS arguments SML_GNSS_AID (send the
  * receiver its recorded position and the time now), SML_GNSS_AID_ON and
@@ -318,10 +319,11 @@
 #define SML_NTP_GENTLE_SLEW_PPM      5U
 // TIME-ESP flags
 #define SML_ESP_FOLLOWING       0x0001U // followed is a server
-#define SML_ESP_DISAGREE        0x0002U // the servers disagree (no majority), or split (2.14)
+#define SML_ESP_DISAGREE        0x0002U // the servers disagree (no majority)
 #define SML_ESP_FREQUENCY_VALID 0x0004U // crystal_ppb is an estimate, not a guess
 #define SML_ESP_TCOMP_ON        0x0008U // temperature compensation turned on
 #define SML_ESP_TCOMP_ACTIVE    0x0010U // ... and applied (it has a temperature)
+#define SML_ESP_SPLIT           0x0020U // a group of the others away from the followed (2.14)
 // TIME-ESP followed when none
 #define SML_ESP_FOLLOWED_NONE 0xFFU
 // TIME-ESP change_cause: what changed the ESP's reference last

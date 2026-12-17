@@ -394,6 +394,9 @@ static void confirmation(void)
     esp.flags = SML_ESP_FOLLOWING | SML_ESP_DISAGREE; // no majority
     osc_ntp_esp(&esp, 3000U);
     CHECK(!osc_ntp_esp_confirmed(3000U));
+    esp.flags = SML_ESP_FOLLOWING | SML_ESP_SPLIT; // a group of the others away from it
+    osc_ntp_esp(&esp, 3000U);
+    CHECK(!osc_ntp_esp_confirmed(3000U));
     esp.flags = 0; // following none
     osc_ntp_esp(&esp, 4000U);
     CHECK(!osc_ntp_esp_confirmed(4000U));

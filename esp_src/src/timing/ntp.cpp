@@ -347,7 +347,13 @@ bool ntp_is_synced(void)
 
 bool ntp_servers_disagree(void)
 {
-    return ntp.disagree || ntp.split;
+    return ntp.disagree;
+}
+
+
+bool ntp_servers_split(void)
+{
+    return ntp.split;
 }
 
 
@@ -808,6 +814,7 @@ static void select_server(int fresh)
         candidates[index].frequency_sd_ppb = stats->frequency_sd_ppb;
         candidates[index].skew_ppb = stats->skew_ppb;
         candidates[index].young = stats->samples < NTP_STATS_MIN_SAMPLES;
+        candidates[index].short_line = candidates[index].young;
         candidates[index].sd_us = server->count != 0 ? stats->sd_us : 0;
     }
     ntp_select(candidates, NTP_SLOTS, ntp.peer, &ntp.selection);
@@ -1353,10 +1360,17 @@ static void handle_poll(int index, const NtpPollResult *poll)
  * when it is not bounded within 4.29 s (TIME-NTP then clears
  * UNCERTAINTY_VALID, rather than give a smaller bound than the truth).
  *
- * While the usable servers disagree (no majority), or split (a group of the
- * others away from the followed side, note_split()), the truth is in one of
+ * While the usable servers disagree (no majority), the truth is in one of
  * their intervals but which is not known: the clock may be as far off as
- * the furthest edge of any of them. The one followed is kept (no coasting),
+ * the furthest edge of any of them.
+ *
+ * While they split (a group of the others away from the followed side,
+ * note_split()), less is in doubt: a majority still agrees, and either the
+ * followed side is right (the clock within its own bound) or the group is
+ * (the clock off by about the gap). So the gap is added to the clock's own
+ * bound: as wide as the doubt, and no wider (the furthest interval's edge
+ * was 21 ms for an 8 ms gap, 2026-12-17, and pushed an NTP-only clock to
+ * a holdover it had no record for). The one followed is kept (no coasting),
  * but the bound says so. Worked out at local_us, from each server's line
  * run on to then and against the clock then, so a slew under way since
  * the last selection is in it (a bound taken at selection and carried on
@@ -1371,7 +1385,13 @@ static uint32_t ntp_uncertainty_ns(int64_t local_us)
     {
         return UINT32_MAX;
     }
-    if (ntp.disagree || ntp.split)
+    if (ntp.split && !ntp.disagree)
+    {
+        int64_t gap_us = ntp.split_gap_us < 0 ? -ntp.split_gap_us : ntp.split_gap_us;
+
+        ns += gap_us * 1000;
+    }
+    if (ntp.disagree)
     {
         for (int index = 0; index < NTP_SLOTS; index++)
         {
@@ -1427,9 +1447,13 @@ static void build_esp_report(const PpsEdge *edge, const EspClockStatus *status)
         report->flags |= SML_ESP_FOLLOWING;
         report->followed = (uint8_t)ntp.peer;
     }
-    if (ntp.disagree || ntp.split)
+    if (ntp.disagree)
     {
         report->flags |= SML_ESP_DISAGREE;
+    }
+    if (ntp.split)
+    {
+        report->flags |= SML_ESP_SPLIT;
     }
     if (status->frequency_samples != 0)
     {
@@ -2304,7 +2328,7 @@ void ntp_print_sources(Stream *output, bool verbose)
     else if (ntp.split)
     {
         output->printf("Servers SPLIT: %d others agree %+.3f ms from the clock; following the "
-                       "one in use, the bound covering every server\n",
+                       "one in use, the bound widened by the gap\n",
                        ntp.split_count, (double)ntp.split_gap_us / 1000.0);
     }
     if (!verbose)

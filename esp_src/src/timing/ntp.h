@@ -90,6 +90,8 @@ uint32_t ntp_reference_changes(void);
 // The usable servers have no majority (ntp_select.h): the clock follows
 // one the others do not vouch for.
 bool ntp_servers_disagree(void);
+// A group of the other servers sits away from the one followed (ntp_split()).
+bool ntp_servers_split(void);
 
 // Two lines for the status, or everything (ntp -v).
 void ntp_print(Stream *output, bool verbose);

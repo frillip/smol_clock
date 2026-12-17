@@ -287,9 +287,13 @@ void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selectio
 
         if (on_side)
         {
+            if (c->short_line)
+            {
+                return; // the followed side not settled
+            }
             side++;
         }
-        else if (c->usable)
+        else if (c->usable && !c->short_line)
         {
             others[other_count++] = c->offset_us;
         }
@@ -311,7 +315,8 @@ void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selectio
         double limit = 4.0 * c->sd_us > NTP_SPLIT_GROUP_US ? 4.0 * c->sd_us : NTP_SPLIT_GROUP_US;
         int64_t from_median = c->offset_us - median;
 
-        if (on_side || !c->usable || (double)(from_median < 0 ? -from_median : from_median) > limit)
+        if (on_side || !c->usable || c->short_line ||
+            (double)(from_median < 0 ? -from_median : from_median) > limit)
         {
             continue;
         }

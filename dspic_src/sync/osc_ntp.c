@@ -208,7 +208,8 @@ bool osc_ntp_esp_confirmed(uint32_t now_ms)
     uint8_t count = 0;
 
     if (!state.have_esp || now_ms - state.esp_ms > OSC_NTP_ESP_FRESH_MS ||
-        (state.esp.flags & SML_ESP_FOLLOWING) == 0U || (state.esp.flags & SML_ESP_DISAGREE) != 0U)
+        (state.esp.flags & SML_ESP_FOLLOWING) == 0U ||
+        (state.esp.flags & (SML_ESP_DISAGREE | SML_ESP_SPLIT)) != 0U)
     {
         return false;
     }
