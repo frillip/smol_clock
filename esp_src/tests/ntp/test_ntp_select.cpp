@@ -3,6 +3,7 @@
  * without a majority.
  */
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -264,6 +265,106 @@ int main(void)
     ntp_select(servers, NTP_SELECT_MAX, -1, &selection);
     ntp_combine(servers, NTP_SELECT_MAX, distant2, &selection);
     CHECK(selection.selected < 0 && selection.combined == 0);
+
+    printf("Split: a LAN server 8 ms off, inside every Internet interval (2026-12-17)\n");
+    {
+        uint8_t distant5[NTP_SELECT_MAX] = {0};
+
+        clear();
+        set(0, -312, 1194);
+        set(1, 8370, 8429);
+        set(2, 9653, 11740);
+        set(3, 9079, 8179);
+        set(4, 8874, 17880);
+        servers[4].usable = false; // ?
+        servers[0].sd_us = 120;
+        servers[1].sd_us = 300;
+        servers[2].sd_us = 450;
+        servers[3].sd_us = 250;
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant5, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        // Followed all the same: selection is not changed by it.
+        CHECK(selection.selected == 0 && selection.majority);
+        CHECK(selection.split && selection.split_count == 3);
+        CHECK(llabs(selection.split_gap_us - (9034 + 312)) < 5);
+        printf("  gap %+.3f ms, %d in the group\n", (double)selection.split_gap_us / 1000.0,
+               selection.split_count);
+    }
+
+    printf("Split: none while all agree within their scatter\n");
+    {
+        uint8_t distant6[NTP_SELECT_MAX] = {0};
+
+        clear();
+        set(0, 0, 1200);
+        set(1, 300, 8000);
+        set(2, -200, 9000);
+        set(3, 500, 8500);
+        for (int index = 0; index < 4; index++)
+        {
+            servers[index].sd_us = 300;
+        }
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant6, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(selection.selected == 0 && !selection.split);
+        // 3 ms away but scattered over 4 ms: no group of two within 1 ms.
+        set(1, 1000, 8000);
+        set(2, 3000, 9000);
+        set(3, 5000, 8500);
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant6, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(!selection.split);
+        // Close together but within their own scatter of the clock: none.
+        set(1, 900, 8000);
+        set(2, 1000, 9000);
+        set(3, 1100, 8500);
+        for (int index = 1; index < 4; index++)
+        {
+            servers[index].sd_us = 600;
+        }
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant6, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(!selection.split);
+    }
+
+    printf("Split: a group smaller than the followed side is not one\n");
+    {
+        uint8_t distant7[NTP_SELECT_MAX] = {0};
+
+        clear();
+        set(0, 0, 1200); // three LAN servers, combined
+        set(1, 100, 1300);
+        set(2, -100, 1250);
+        set(3, 8000, 8200); // two Internet servers together, 8 ms away
+        set(4, 8200, 8300);
+        for (int index = 0; index < 5; index++)
+        {
+            servers[index].sd_us = 150;
+        }
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant7, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(selection.combined == 3 && !selection.split);
+        // One server alone away: not a group.
+        clear();
+        set(0, 0, 1200);
+        set(1, 9000, 9000);
+        servers[0].sd_us = servers[1].sd_us = 150;
+        ntp_select(servers, NTP_SELECT_MAX, 0, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant7, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(!selection.split);
+        // No server followed: nothing.
+        clear();
+        ntp_select(servers, NTP_SELECT_MAX, -1, &selection);
+        ntp_combine(servers, NTP_SELECT_MAX, distant7, &selection);
+        ntp_split(servers, NTP_SELECT_MAX, &selection);
+        CHECK(!selection.split);
+    }
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

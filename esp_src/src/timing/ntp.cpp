@@ -37,6 +37,7 @@
 #define DHCP_HOST  "dhcp"
 #define NTP_RESOLVE_FAILURES 2U     // failed polls in a row before resolving again
 #define NTP_REFRESH_S        604800U // and once a week
+#define NTP_SPLIT_SELECTIONS 3U      // selections in a row to report a split, or its end
 #define SYNC_SLACK_S      300U
 #define FREE_RUN_AFTER_S  86400U
 #define PPS_SYNC_LIMIT_NS 1000000 // phase within which the edge marks its second
@@ -155,6 +156,10 @@ typedef struct
     uint8_t distant[NTP_SLOTS]; // ntp_combine()'s, chronyd's distant counts
     uint8_t combined_mask;        // the servers combined last, reported on change
     bool disagree;           // reported: the usable servers have no majority
+    bool split;              // reported: a group of the others away from the followed side
+    uint8_t split_run;       // selections in a row with a split (to set) or without (to clear)
+    int split_count;         // the latest split's group, and its gap
+    int64_t split_gap_us;
     uint32_t max_interval_s; // ntp.interval: the longest poll interval
     uint32_t interval_s;     // the interval in use, adaptive below that
     double poll_score;       // chronyd's: the interval doubles at 1, halves below 0
@@ -342,7 +347,7 @@ bool ntp_is_synced(void)
 
 bool ntp_servers_disagree(void)
 {
-    return ntp.disagree;
+    return ntp.disagree || ntp.split;
 }
 
 
@@ -761,6 +766,7 @@ static void apply(int index)
  * being nothing to judge it against.
  */
 static void note_combined(void);
+static void note_split(void);
 
 
 static void select_server(int fresh)
@@ -802,6 +808,7 @@ static void select_server(int fresh)
         candidates[index].frequency_sd_ppb = stats->frequency_sd_ppb;
         candidates[index].skew_ppb = stats->skew_ppb;
         candidates[index].young = stats->samples < NTP_STATS_MIN_SAMPLES;
+        candidates[index].sd_us = server->count != 0 ? stats->sd_us : 0;
     }
     ntp_select(candidates, NTP_SLOTS, ntp.peer, &ntp.selection);
     if (ntp.selection.usable == 0 && previous >= 0 && reachable(previous, now))
@@ -830,6 +837,7 @@ static void select_server(int fresh)
         }
     }
     ntp_combine(candidates, NTP_SLOTS, ntp.distant, &ntp.selection);
+    ntp_split(candidates, NTP_SLOTS, &ntp.selection);
     note_combined();
     for (int index = 0; index < NTP_SLOTS; index++)
     {
@@ -861,6 +869,44 @@ static void select_server(int fresh)
     {
         ntp.disagree = disagree;
         ntp_event(disagree ? "servers DISAGREE, no majority\n" : "servers agree\n");
+    }
+    note_split();
+}
+
+
+/*
+ * A split (ntp_split()) kept for NTP_SPLIT_SELECTIONS selections in a row
+ * before it is reported and the bound widened, and gone as long before it
+ * is cleared: one odd poll does neither.
+ */
+static void note_split(void)
+{
+    bool now = ntp.selection.split && !ntp.disagree;
+
+    if (now)
+    {
+        ntp.split_count = ntp.selection.split_count;
+        ntp.split_gap_us = ntp.selection.split_gap_us;
+    }
+    if (now == ntp.split)
+    {
+        ntp.split_run = 0;
+        return;
+    }
+    if (++ntp.split_run < NTP_SPLIT_SELECTIONS)
+    {
+        return;
+    }
+    ntp.split_run = 0;
+    ntp.split = now;
+    if (now)
+    {
+        ntp_event("servers SPLIT: %d others agree %+.3f ms from the clock; bound widened\n",
+                  ntp.split_count, (double)ntp.split_gap_us / 1000.0);
+    }
+    else
+    {
+        ntp_event("servers no longer split\n");
     }
 }
 
@@ -1307,7 +1353,8 @@ static void handle_poll(int index, const NtpPollResult *poll)
  * when it is not bounded within 4.29 s (TIME-NTP then clears
  * UNCERTAINTY_VALID, rather than give a smaller bound than the truth).
  *
- * While the usable servers disagree (no majority), the truth is in one of
+ * While the usable servers disagree (no majority), or split (a group of the
+ * others away from the followed side, note_split()), the truth is in one of
  * their intervals but which is not known: the clock may be as far off as
  * the furthest edge of any of them. The one followed is kept (no coasting),
  * but the bound says so. Worked out at local_us, from each server's line
@@ -1324,7 +1371,7 @@ static uint32_t ntp_uncertainty_ns(int64_t local_us)
     {
         return UINT32_MAX;
     }
-    if (ntp.disagree)
+    if (ntp.disagree || ntp.split)
     {
         for (int index = 0; index < NTP_SLOTS; index++)
         {
@@ -1380,7 +1427,7 @@ static void build_esp_report(const PpsEdge *edge, const EspClockStatus *status)
         report->flags |= SML_ESP_FOLLOWING;
         report->followed = (uint8_t)ntp.peer;
     }
-    if (ntp.disagree)
+    if (ntp.disagree || ntp.split)
     {
         report->flags |= SML_ESP_DISAGREE;
     }
@@ -2095,6 +2142,10 @@ static void print_agreement(Stream *output)
     {
         output->printf(", DISAGREE");
     }
+    else if (ntp.split)
+    {
+        output->printf(", SPLIT");
+    }
     else if (verdict_count(NTP_VERDICT_FALSETICKER) != 0)
     {
         output->printf(", %d FALSETICKER", verdict_count(NTP_VERDICT_FALSETICKER));
@@ -2249,6 +2300,12 @@ void ntp_print_sources(Stream *output, bool verbose)
     if (ntp.disagree)
     {
         output->printf("Servers DISAGREE: no majority, following the one in use\n");
+    }
+    else if (ntp.split)
+    {
+        output->printf("Servers SPLIT: %d others agree %+.3f ms from the clock; following the "
+                       "one in use, the bound covering every server\n",
+                       ntp.split_count, (double)ntp.split_gap_us / 1000.0);
     }
     if (!verbose)
     {

@@ -47,6 +47,17 @@
  * combined set turned over at every poll for the first quarter of an hour
  * (2026-11-09). With a count, it was kept out a quarter of an hour after
  * its line had settled (2026-11-07). The followed server may be young.
+ *
+ * A split (ntp_split): the clock follows a server (with those combined with
+ * it) while a group of the others, at least as many, agree closely among
+ * themselves and sit well away from it, further than their scatter says
+ * chance would put them. Selection cannot tell which side is wrong when
+ * every interval still overlaps (a LAN server off by 8 ms beside Internet
+ * servers whose distances are 8-12 ms, 2026-12-17), and counting votes
+ * would not settle it: the Internet servers share the clock's uplink, and
+ * any asymmetry there moves them together. So nothing is chosen by it: the
+ * caller widens its bound to every usable server's interval, as when there
+ * is no majority, and says so.
  */
 #ifndef NTP_SELECT_H
 #define NTP_SELECT_H
@@ -59,6 +70,12 @@
 #define NTP_COMBINE_MARGIN_US      100 // chronyd's reselectdist
 #define NTP_COMBINE_DISTANT        32  // chronyd's DISTANT_PENALTY
 #define NTP_COMBINE_DISTANT_STEP   8   // chronyd's SOURCE_REACH_BITS
+// ntp_split(): the group's members within this of its median, or 4 x their
+// own sd if more; the gap from the followed side at least NTP_SPLIT_MIN_US
+// and NTP_SPLIT_SIGMAS x the group's sd, beyond the group's own spread.
+#define NTP_SPLIT_GROUP_US 1000
+#define NTP_SPLIT_MIN_US   1000
+#define NTP_SPLIT_SIGMAS   4.0
 
 typedef enum
 {
@@ -85,6 +102,7 @@ typedef struct
     double frequency_sd_ppb;
     double skew_ppb;
     bool young; // its line is short (under NTP_STATS_MIN_SAMPLES): not combined
+    double sd_us; // its samples' scatter about its line (0: not known)
 } NtpCandidate;
 
 typedef struct
@@ -101,6 +119,10 @@ typedef struct
     bool frequency_known;          // one of them has a fitted line
     double combined_frequency_ppb;
     double combined_skew_ppb;
+    // ntp_split():
+    bool split;            // a group of the others sits away from the followed side
+    int split_count;       // ... its members
+    int64_t split_gap_us;  // ... its mean offset less the followed side's
 } NtpSelection;
 
 // current: the server followed now, or -1.
@@ -110,6 +132,10 @@ void ntp_select(const NtpCandidate *candidates, int count, int current, NtpSelec
 // NTP_SELECT_MAX of them, kept between calls (zero for a new server).
 void ntp_combine(const NtpCandidate *candidates, int count, uint8_t *distant,
                  NtpSelection *selection);
+
+// After ntp_combine(), on the same candidates: whether the others split
+// away from the followed side (above). Chooses nothing.
+void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selection);
 
 // *, +, x, ? or a space; combined false turns + into - (agrees, left out).
 char ntp_verdict_marker(NtpVerdict verdict, bool combined);

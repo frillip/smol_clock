@@ -1,6 +1,7 @@
 #include "ntp_select.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 // What the followed server is chosen by: rank_us if given, else the distance.
@@ -241,6 +242,103 @@ void ntp_combine(const NtpCandidate *candidates, int count, uint8_t *distant,
         selection->combined_frequency_ppb = frequency_sum / frequency_weights;
         selection->combined_skew_ppb = 1.0 / sqrt(inverse_skews);
     }
+}
+
+
+static int compare_offsets(const void *a, const void *b)
+{
+    int64_t x = *(const int64_t *)a;
+    int64_t y = *(const int64_t *)b;
+
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+
+void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selection)
+{
+    int64_t others[NTP_SELECT_MAX];
+    int64_t median;
+    int64_t side_offset;
+    double group_variance = 0;
+    double group_sum = 0;
+    int64_t low = INT64_MAX;
+    int64_t high = INT64_MIN;
+    int side = 0;
+    int other_count = 0;
+    int group = 0;
+    int index;
+    double mean;
+    double noise;
+    double gap;
+
+    selection->split = false;
+    selection->split_count = 0;
+    selection->split_gap_us = 0;
+    if (selection->selected < 0)
+    {
+        return;
+    }
+    // The followed side: the combined servers, or the followed one alone.
+    for (index = 0; index < count; index++)
+    {
+        const NtpCandidate *c = &candidates[index];
+        bool on_side = selection->combined > 0 ? selection->in_combined[index]
+                                               : index == selection->selected;
+
+        if (on_side)
+        {
+            side++;
+        }
+        else if (c->usable)
+        {
+            others[other_count++] = c->offset_us;
+        }
+    }
+    side_offset = selection->combined > 0 ? selection->combined_offset_us
+                                          : candidates[selection->selected].offset_us;
+    if (other_count < 2 || other_count < side)
+    {
+        return;
+    }
+    // The group: the others near their median.
+    qsort(others, (size_t)other_count, sizeof(others[0]), compare_offsets);
+    median = others[other_count / 2];
+    for (index = 0; index < count; index++)
+    {
+        const NtpCandidate *c = &candidates[index];
+        bool on_side = selection->combined > 0 ? selection->in_combined[index]
+                                               : index == selection->selected;
+        double limit = 4.0 * c->sd_us > NTP_SPLIT_GROUP_US ? 4.0 * c->sd_us : NTP_SPLIT_GROUP_US;
+        int64_t from_median = c->offset_us - median;
+
+        if (on_side || !c->usable || (double)(from_median < 0 ? -from_median : from_median) > limit)
+        {
+            continue;
+        }
+        group++;
+        group_sum += (double)c->offset_us;
+        group_variance += c->sd_us * c->sd_us;
+        low = c->offset_us < low ? c->offset_us : low;
+        high = c->offset_us > high ? c->offset_us : high;
+    }
+    if (group < 2 || group < side)
+    {
+        return;
+    }
+    mean = group_sum / group;
+    // The group's scatter alone: the followed side's grows when its samples
+    // jump, which is a reason to doubt it, not to wait (with it in, a LAN
+    // server stepping 8 ms was reported after 675 s, the bound short by up
+    // to 6.3 ms meanwhile; without, 35 s and never short, in test_ntp).
+    noise = sqrt(group_variance / group);
+    gap = mean - (double)side_offset;
+    if (fabs(gap) < NTP_SPLIT_MIN_US || fabs(gap) < NTP_SPLIT_SIGMAS * noise + (double)(high - low))
+    {
+        return;
+    }
+    selection->split = true;
+    selection->split_count = group;
+    selection->split_gap_us = (int64_t)llround(gap);
 }
 
 
