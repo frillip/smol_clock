@@ -71,6 +71,11 @@ void wifi_link_init(Stream *output)
     output->printf("%s\n", hostname);
 
     power_save_off();
+    // The station first, whatever the setting: it starts the network stack
+    // (lwIP's TCP/IP task), which dhcp_ntp_init(), the NTP task and Telnet
+    // need with Wi-Fi off too. Before it, esp_sntp_servermode_dhcp() asserted
+    // in tcpip_callback ("Invalid mbox") at every start (0.5.17).
+    WiFi.mode(WIFI_STA);
     // SLAAC once connected, unless the setting says not (wifi ipv6 off).
     WiFi.enableIPv6(user_prefs_wifi_ipv6 != 0);
     net_set_ipv6_allowed(user_prefs_wifi_ipv6 != 0);
@@ -81,11 +86,12 @@ void wifi_link_init(Stream *output)
     radio_on = user_prefs_wifi_enabled != 0;
     if (!radio_on)
     {
+        // Stopped before it connects (the station never joins without
+        // begin()); the stack stays, as when switched off later.
         WiFi.mode(WIFI_OFF);
         output->printf("Wi-Fi OFF (wifi on to use it)\n");
         return;
     }
-    WiFi.mode(WIFI_STA);
     if (manager.autoConnect(hostname))
     {
         output->printf("Wi-Fi connected: %s\n", WiFi.localIP().toString().c_str());
