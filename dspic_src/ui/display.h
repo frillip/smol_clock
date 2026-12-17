@@ -26,7 +26,8 @@
  * button shows the next mode instead, and after DISPLAY_CYCLE_EPOCHS
  * without another the selected mode comes back, as V2.
  *
- * Until the time of day is known, the tubes show dashes, whatever the mode.
+ * Until the time of day is known, the tubes show dashes, whatever the mode,
+ * lit every other second (as V2).
  */
 #ifndef DISPLAY_H
 #define DISPLAY_H

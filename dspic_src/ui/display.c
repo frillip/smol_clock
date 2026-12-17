@@ -14,10 +14,12 @@ typedef struct
     void (*render)(const DisplayView *view, TubesFrame *frame);
 } DisplayModeDefinition;
 
-// A second to show: dashes until the time is known.
+// A second to show: dashes until the time is known, lit every other second
+// (V2's NO_CLOCK blink: dashes, blank, dashes...).
 typedef struct
 {
     bool known;
+    bool dashes_lit;
     DisplayView view;
 } DisplaySecond;
 
@@ -320,7 +322,7 @@ static void render(const DisplaySecond *second, TubesFrame *frame)
             frame->separators |= TUBES_START_DOT;
         }
     }
-    else
+    else if (second->dashes_lit)
     {
         frame_dashes(frame);
     }
@@ -368,7 +370,9 @@ void display_init(void)
     delta_epoch = 0;
     delta_local = false;
     shown.known = false;
+    shown.dashes_lit = true;
     next.known = false;
+    next.dashes_lit = true;
     offset_s = 0;
     prepared_pending = false;
     stats.prepared = 0;
@@ -542,6 +546,7 @@ void display_prepare(const DisplayClock *clock)
     }
 
     next.known = clock != NULL && clock->known;
+    next.dashes_lit = next.known || shown.known || !shown.dashes_lit;
     if (next.known)
     {
         DisplayView *view = &next.view;

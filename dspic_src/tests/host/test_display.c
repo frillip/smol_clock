@@ -412,6 +412,20 @@ static void test_display(void)
     expected.separators = TUBES_START_LINE | TUBES_MIDDLE_LINE;
     CHECK(memcmp(tubes_loaded(), &expected, sizeof expected) == 0);
 
+    // Still lost: blank, then dashes again, every other second (as V2).
+    {
+        TubesFrame blank;
+        TubesFrame dashes = expected;
+
+        frame_clear(&blank);
+        run_epoch(&clock);
+        CHECK(memcmp(tubes_loaded(), &blank, sizeof blank) == 0);
+        run_epoch(&clock);
+        CHECK(memcmp(tubes_loaded(), &dashes, sizeof dashes) == 0);
+        run_epoch(&clock);
+        CHECK(memcmp(tubes_loaded(), &blank, sizeof blank) == 0);
+    }
+
     // A frame never loaded before the next is prepared is counted.
     display_prepare(&clock);
     display_prepare(&clock);
