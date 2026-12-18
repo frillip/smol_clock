@@ -635,7 +635,7 @@ What the PIC's UPd menu shows: whether daily updates are on, what the last check
 
 | Offset | Field | Type | Meaning |
 | --- | --- | --- | --- |
-| 0 | flags | u16 | Bit 0 `SML_UPDATE_AUTO` (daily updates on), 1 `ESP_AVAILABLE` (a newer ESP image offered), 2 `PIC_AVAILABLE` (a newer PIC application or SPL offered) |
+| 0 | flags | u16 | Bit 0 `SML_UPDATE_AUTO` (daily updates on), 1 `ESP_AVAILABLE` (a newer ESP image offered), 2 `PIC_AVAILABLE` (a newer PIC application or SPL offered), 3 `ESP_ROLLED_BACK` (2.14: the ESP fell back to its previous image after one it installed crashed or hung, and skips that version until a newer one or a forced install; the PIC does not use it yet) |
 | 2 | state | u8 | `SML_UPDATE_IDLE` 0, `CHECKING` 1 (the manifest asked for), `DOWNLOADING` 2 (the PIC's files staged), `INSTALLING_PIC` 3 (its SPL or application), `INSTALLING_ESP` 4 (the ESP's image, then a restart) |
 | 3 | result | u8 | The last check's: `SML_UPDATE_RESULT_NONE` 0 (none since the ESP started), `CURRENT` 1 (nothing newer), `AVAILABLE` 2, `FAILED` 3 (no manifest) |
 | 4 | percent | u8 | The download under way, 0–100, or `SML_UPDATE_PERCENT_NONE` 0xFF |

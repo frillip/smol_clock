@@ -976,6 +976,7 @@ typedef struct
 #define SML_UPDATE_AUTO          0x0001U // daily updates on
 #define SML_UPDATE_ESP_AVAILABLE 0x0002U // a newer ESP image is offered
 #define SML_UPDATE_PIC_AVAILABLE 0x0004U // a newer PIC application or SPL is offered
+#define SML_UPDATE_ESP_ROLLED_BACK 0x0008U // the ESP fell back from an image it installed (2.14)
 #define SML_UPDATE_IDLE          0U
 #define SML_UPDATE_CHECKING      1U // the manifest asked for
 #define SML_UPDATE_DOWNLOADING   2U // the PIC's files staged, or the ESP's image
@@ -992,6 +993,7 @@ typedef struct
      * bit 0: SML_UPDATE_AUTO
      * bit 1: SML_UPDATE_ESP_AVAILABLE
      * bit 2: SML_UPDATE_PIC_AVAILABLE
+     * bit 3: SML_UPDATE_ESP_ROLLED_BACK (2.14)
      * All other bits reserved; transmit zero. */
     uint16_t flags;
     uint8_t state;  // SML_UPDATE_IDLE .. SML_UPDATE_INSTALLING_ESP

@@ -181,6 +181,16 @@ void telnet_new_password(Stream *output)
     output->printf("Telnet password: %s (made by the clock)\n", made);
 }
 
+void app_image_print(Stream *output)
+{
+    output->printf("Image:     app0, valid; rollback possible\n");
+}
+static int rollbacks;
+void app_image_rollback(Stream *output)
+{
+    rollbacks++;
+    output->printf("ESP rollback: (test)\n");
+}
 void updater_set_server(const char *server)
 {
     user_prefs_set_string(user_prefs.fields.updater.server, server);
@@ -1267,6 +1277,16 @@ static void test_esp(void)
     CHECK(ESP.restarts == 1 && user(0) != NULL && user(0)->command == SML_USER_RESET);
     run("esp reset");
     CHECK(ESP.restarts == 2 && sent.empty());
+    // esp rollback: to app_image, not during an update; nothing to the PIC.
+    rollbacks = 0;
+    updater_busy = true;
+    {
+        std::string o = run("esp rollback");
+        CHECK(rollbacks == 0 && contains(o, "not while an update"));
+    }
+    updater_busy = false;
+    run("esp rollback");
+    CHECK(rollbacks == 1 && sent.empty());
 
     // The PIC's commands for the ESP.
     {
@@ -1755,7 +1775,7 @@ static void test_telnet_login(void)
     CHECK(contains(out, "log in first") && calls.empty());
     out = run("ntp gnss reset");
     CHECK(contains(out, "started again") && calls == "ntp-gnss-reset ");
-    for (const char *line : {"reset", "save", "defaults", "esp reset", "esp factory", "pic reset",
+    for (const char *line : {"reset", "save", "defaults", "esp reset", "esp rollback", "esp factory", "pic reset",
                              "pic boot run", "pic bootloader", "update install", "update pic force",
                              "update erase all", "update server x.example", "wifi forget",
                              "wifi disconnect", "wifi ipv6 off", "ntp pic off", "telnet off", "telnet port 2323",

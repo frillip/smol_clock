@@ -14,6 +14,8 @@
 #include "../settings/user_prefs.h"
 #include "../timing/esp_time.h"
 #include "../version.h"
+#include "app_image.h"
+#include "app_image_logic.h"
 #include "manifest.h"
 #include "net_connect.h"
 #include "net_task.h"
@@ -405,12 +407,14 @@ static int manifest_result(const NetResult *done, ManifestEntry *entry)
 // The ESP's image offered is newer, or, with any_version, offered at all:
 // a forced install takes it whatever its version, the same one included
 // (a rebuild under the same version, or a damaged image to be replaced).
+// Not the version this ESP rolled back from (app_image.h), unless forced.
 static bool esp_due(const ManifestEntry *entry, bool any_version)
 {
     int order = 0;
 
     return entry->esp.present && manifest_compare_versions(entry->esp.version, ESP_VERSION, &order) &&
-           (order > 0 || any_version);
+           (any_version || (order > 0 && !app_version_rejected(app_image_rejected(),
+                                                                entry->esp.version)));
 }
 
 
@@ -998,7 +1002,10 @@ static void print_offers(Stream *output, const ManifestEntry *entry)
     if (entry->esp.present)
     {
         output->printf("ESP: %s offered, %s\n", entry->esp.version,
-                       esp_due(entry, false) ? "UPDATE AVAILABLE" : "up to date");
+                       esp_due(entry, false) ? "UPDATE AVAILABLE"
+                       : app_version_rejected(app_image_rejected(), entry->esp.version)
+                           ? "rolled back from it before: skipped"
+                           : "up to date");
     }
     else
     {
@@ -1151,6 +1158,13 @@ static bool op_begin(OpKind kind, bool force, Stream *output)
     if (op.kind != OP_NONE)
     {
         output->printf("Update: one is under way\n");
+        return false;
+    }
+    // A check only, while this image is unproven: nothing installed over the
+    // image to fall back to, nor PIC files it would leave behind.
+    if (kind != OP_CHECK && app_image_pending())
+    {
+        output->printf("Update: not until this ESP image is confirmed (\"esp\")\n");
         return false;
     }
     op = Op();
@@ -1629,6 +1643,14 @@ static void op_esp_done(const NetResult *done)
     {
         result = RESULT_OTA_FAILED;
     }
+    if (result == RESULT_UPDATE_OK)
+    {
+        // For the new image's check, and for this one if it comes back.
+        app_image_note_install(op.entry.esp.version,
+                               pic_link_in_spl() ||
+                                   pic_link_get(SML_CLASS_STAT, SML_STAT_SYS, NULL,
+                                                PIC_LINK_STATE_TIMEOUT_MS));
+    }
     if (result != RESULT_UPDATE_OK)
     {
         Update.abort();
@@ -1737,7 +1759,8 @@ static void resume_service(bool network_up)
             console_printf("Update: the PIC's updates follow, once the PIC answers\n");
         }
     }
-    if (!resuming || op.kind != OP_NONE || !pic_store_settled() || pic_boot_updating() ||
+    if (!resuming || op.kind != OP_NONE || app_image_pending() || !pic_store_settled() ||
+        pic_boot_updating() ||
         pic_link_in_spl() ||
         !pic_link_get(SML_CLASS_STAT, SML_STAT_SYS, NULL, PIC_LINK_STATE_TIMEOUT_MS))
     {
@@ -1796,7 +1819,7 @@ void updater_service(bool have_local, uint32_t local_seconds)
         checked_day = hour == user_prefs.fields.updater.flags.auto_time ? day : day - 1;
     }
     // One under way: tried again next minute, still in the hour.
-    if (!user_prefs.fields.updater.flags.auto_enabled || checked_day == day ||
+    if (!user_prefs.fields.updater.flags.auto_enabled || app_image_pending() || checked_day == day ||
         hour != user_prefs.fields.updater.flags.auto_time || pic_boot_updating() || app_after_spl ||
         resuming || esp_after_pic || pass.active || op.kind != OP_NONE)
     {
@@ -1834,6 +1857,10 @@ void updater_status(SML_STAT_UPDATE_PAYLOAD *status)
     if (pic_available)
     {
         status->flags |= SML_UPDATE_PIC_AVAILABLE;
+    }
+    if (app_image_rejected()[0] != '\0')
+    {
+        status->flags |= SML_UPDATE_ESP_ROLLED_BACK;
     }
     status->percent = SML_UPDATE_PERCENT_NONE;
     if (op.kind != OP_NONE)

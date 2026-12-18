@@ -6,7 +6,8 @@
  *                  picfw: pic_store); sml/ links to common/
  *   src/timing/    NTP client and clock model, ESP PPS out, edge captures
  *   src/tz/        tzinfo v1 -> SML-TZ-STATE, TIME-LEAP
- *   src/net/       Wi-Fi, telnet, OTA updates, STAT-NET
+ *   src/net/       Wi-Fi, telnet, OTA updates (and the ESP image's rollback:
+ *                  app_image), STAT-NET
  *   src/console/   console lines and commands (serial and telnet)
  *   src/settings/  NVS settings
  *   src/common/    links to the repository's common/
@@ -22,6 +23,7 @@
 #include "src/board.h"
 #include "src/console/commands.h"
 #include "src/console/console.h"
+#include "src/net/app_image.h"
 #include "src/net/net_status.h"
 #include "src/net/net_task.h"
 #include "src/net/telnet.h"
@@ -61,6 +63,8 @@ void setup()
     digitalWrite(BOARD_STATUS_LED_PIN, LOW);
 
     user_prefs_init(&Serial);
+    // A new image's fate, or the last one's: rolled back from (app_image.h).
+    app_image_init(&Serial, user_prefs_wifi_enabled != 0);
     nvs_cache_init(&Serial); // what may be lost without harm (nvs_cache.h)
     pps_init();
     pic_link_init();
@@ -144,6 +148,11 @@ void loop()
     TIMED("leap", leap_service());
     TIMED("net_status", net_status_service());
     TIMED("updater_poll", updater_poll(network_up));
+    TIMED("app_image",
+          app_image_service(network_up,
+                            pic_link_in_spl() ||
+                                pic_link_get(SML_CLASS_STAT, SML_STAT_SYS, NULL,
+                                             PIC_LINK_STATE_TIMEOUT_MS)));
 
     loop_timing_enter("serial");
     if (console_read_line(&serial_line, &Serial, true))

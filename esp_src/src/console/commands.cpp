@@ -6,6 +6,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "../net/app_image.h"
 #include "../net/telnet.h"
 #include "../net/telnet_auth.h"
 #include "../net/updater.h"
@@ -360,6 +361,7 @@ void commands_print_status(Stream *output, bool verbose)
     output->printf("Up:        ");
     time_print_duration(output, up_s);
     output->printf(", last reset: %s\n", commands_reset_reason());
+    app_image_print(output);
     ntp_print(output, true);
     output->printf("\n=== Time zone ===\n");
     tzinfo_print(output, true);
@@ -1933,6 +1935,7 @@ static void bare_esp(Stream *output, bool verbose)
     output->printf("ESP %s (%s), up ", ESP_VERSION, wifi_link_hostname());
     time_print_duration(output, (uint32_t)(esp_timer_get_time() / 1000000));
     output->printf(", last reset: %s\n", commands_reset_reason());
+    app_image_print(output);
     print_loop_timing(output, verbose);
     if (verbose)
     {
@@ -1955,6 +1958,15 @@ static void esp_action(Stream *output, const Entry *entry, const Value *value)
     else if (strcmp(entry->word, "reset") == 0)
     {
         esp_restart(output);
+    }
+    else if (strcmp(entry->word, "rollback") == 0)
+    {
+        if (updater_is_running())
+        {
+            output->printf("ESP rollback: not while an update is under way\n");
+            return;
+        }
+        app_image_rollback(output);
     }
     else if (strcmp(entry->word, "factory") == 0)
     {
@@ -2070,6 +2082,8 @@ static const Entry esp_entries[] = {
     {"save", VALUE_NONE, NULL, 0, 0, "", "Save the ESP's settings", esp_action},
     {"defaults", VALUE_NONE, NULL, 0, 0, "", "The ESP's default settings, not saved", esp_action},
     {"reset", VALUE_NONE, NULL, 0, 0, "", "Restart the ESP", esp_action},
+    {"rollback", VALUE_NONE, NULL, 0, 0, "",
+     "Back to the image in the other slot; this version skipped", esp_action},
     {"factory", VALUE_NONE, NULL, 0, 0, "", "Default settings saved, Wi-Fi forgotten, and restart",
      esp_action},
     {"tcomp", VALUE_NUMBER, "on off reset learn", -TEMP_COMP_MAX_PPB_PER_C,
