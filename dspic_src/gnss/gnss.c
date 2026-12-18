@@ -488,6 +488,23 @@ GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms)
 }
 
 
+// MON-VER's module name, or, without one, what setup takes the receiver for.
+static void print_receiver_name(void)
+{
+    const UbxMonVer *identity = &gnss.detection.identity;
+
+    if (identity->module_name[0] != '\0')
+    {
+        printf("%s", identity->module_name);
+        return;
+    }
+    printf("(no MOD=, %s)",
+           gnss_setup_family(NULL, identity->firmware_version) == GNSS_FAMILY_M9
+               ? "M9 by firmware"
+               : "not recognised");
+}
+
+
 GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms)
 {
     if (gnss.setup.busy)
@@ -498,7 +515,20 @@ GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms
     {
         return GNSS_SETUP_NO_RECEIVER;
     }
-    return gnss_setup_start(&gnss.setup, operation, gnss.detection.identity.module_name, now_ms);
+    {
+        const UbxMonVer *identity = &gnss.detection.identity;
+        GnssSetupResult result = gnss_setup_start(&gnss.setup, operation, identity->module_name,
+                                                  identity->firmware_version, now_ms);
+
+        if (result == GNSS_SETUP_UNSUPPORTED)
+        {
+            printf("GNSS: receiver not supported for setup (%s%s, FW %s)\r\n",
+                   identity->module_name[0] != '\0' ? identity->module_name : "no MOD=",
+                   identity->module_name[0] != '\0' ? "" : " in MON-VER",
+                   identity->firmware_version);
+        }
+        return result;
+    }
 }
 
 
@@ -851,8 +881,9 @@ static void print_brief(uint32_t now_ms)
     }
     if (gnss.detection.state == GNSS_DETECTION_CONFIRMED)
     {
-        printf("%s (FW %s, PROTVER %s)", gnss.detection.identity.module_name,
-               gnss.detection.identity.firmware_version, gnss.detection.identity.protocol_version);
+        print_receiver_name();
+        printf(" (FW %s, PROTVER %s)", gnss.detection.identity.firmware_version,
+               gnss.detection.identity.protocol_version);
     }
     else
     {
@@ -915,8 +946,10 @@ void gnss_print(uint32_t now_ms, bool verbose)
     print_rf(now_ms);
     if (gnss.detection.state == GNSS_DETECTION_CONFIRMED)
     {
-        printf("Receiver: %s, FW %s, PROTVER %s\r\n", gnss.detection.identity.module_name,
-               gnss.detection.identity.firmware_version, gnss.detection.identity.protocol_version);
+        printf("Receiver: ");
+        print_receiver_name();
+        printf(", FW %s, PROTVER %s\r\n", gnss.detection.identity.firmware_version,
+               gnss.detection.identity.protocol_version);
     }
     if (epoch != NULL)
     {

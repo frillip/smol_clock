@@ -121,19 +121,23 @@ const GnssSetupItem *gnss_setup_item(uint8_t index)
 }
 
 
-GnssFamily gnss_setup_family(const char *module_name)
+GnssFamily gnss_setup_family(const char *module_name, const char *firmware_version)
 {
-    if (module_name == NULL)
+    if (module_name != NULL && module_name[0] != '\0')
     {
-        return GNSS_FAMILY_UNKNOWN;
+        if (strstr(module_name, "-M9") != NULL)
+        {
+            return GNSS_FAMILY_M9;
+        }
+        if (strstr(module_name, "-F10") != NULL)
+        {
+            return GNSS_FAMILY_F10;
+        }
+        return GNSS_FAMILY_UNKNOWN; // named, and not one we know: not guessed
     }
-    if (strstr(module_name, "-M9") != NULL)
+    if (firmware_version != NULL && strncmp(firmware_version, "SPG 4.", 6) == 0)
     {
         return GNSS_FAMILY_M9;
-    }
-    if (strstr(module_name, "-F10") != NULL)
-    {
-        return GNSS_FAMILY_F10;
     }
     return GNSS_FAMILY_UNKNOWN;
 }
@@ -247,8 +251,11 @@ void gnss_setup_init(GnssSetup *setup)
 
 
 GnssSetupResult gnss_setup_start(GnssSetup *setup, GnssSetupOperation operation,
-                                 const char *module_name, uint32_t now_ms)
+                                 const char *module_name, const char *firmware_version,
+                                 uint32_t now_ms)
 {
+    bool named = module_name != NULL && module_name[0] != '\0';
+
     GnssFamily family;
 
     (void)now_ms;
@@ -260,11 +267,11 @@ GnssSetupResult gnss_setup_start(GnssSetup *setup, GnssSetupOperation operation,
     {
         return GNSS_SETUP_UNSUPPORTED;
     }
-    if (module_name == NULL || module_name[0] == '\0')
+    if (!named && (firmware_version == NULL || firmware_version[0] == '\0'))
     {
         return GNSS_SETUP_NO_RECEIVER;
     }
-    family = gnss_setup_family(module_name);
+    family = gnss_setup_family(module_name, firmware_version);
     if (!family_supported(family, operation))
     {
         return GNSS_SETUP_UNSUPPORTED;
@@ -272,7 +279,8 @@ GnssSetupResult gnss_setup_start(GnssSetup *setup, GnssSetupOperation operation,
     memset(setup, 0, sizeof(*setup));
     setup->operation = operation;
     setup->family = family;
-    strncpy(setup->module, module_name, sizeof(setup->module) - 1U);
+    // For the report: the name, else what it was taken for.
+    strncpy(setup->module, named ? module_name : "M9 by firmware", sizeof(setup->module) - 1U);
     plan_phases(setup);
     setup->busy = true;
     setup->frame_due = true;

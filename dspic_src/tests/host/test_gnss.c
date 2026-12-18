@@ -871,10 +871,20 @@ static void test_setup(void)
         CHECK(gnss_setup_item(i)->keys[GNSS_FAMILY_M9] != 0UL);
         CHECK(gnss_setup_item(i)->keys[GNSS_FAMILY_F10] == 0UL);
     }
-    CHECK(gnss_setup_family("NEO-M9N") == GNSS_FAMILY_M9);
-    CHECK(gnss_setup_family("NEO-F10T") == GNSS_FAMILY_F10);
-    CHECK(gnss_setup_family("NEO-F10N") == GNSS_FAMILY_F10);
-    CHECK(gnss_setup_family("MAX-M10S") == GNSS_FAMILY_UNKNOWN);
+    CHECK(gnss_setup_family("NEO-M9N", "SPG 4.04") == GNSS_FAMILY_M9);
+    CHECK(gnss_setup_family("NEO-F10T", "SPG 6.00") == GNSS_FAMILY_F10);
+    CHECK(gnss_setup_family("NEO-F10N", NULL) == GNSS_FAMILY_F10);
+    CHECK(gnss_setup_family("MAX-M10S", "SPG 5.10") == GNSS_FAMILY_UNKNOWN);
+    // Without a name, from the firmware: M9's SPG 4.xx only. A name never
+    // gives way to the firmware.
+    CHECK(gnss_setup_family("", "SPG 4.04") == GNSS_FAMILY_M9);
+    CHECK(gnss_setup_family(NULL, "SPG 4.03") == GNSS_FAMILY_M9);
+    CHECK(gnss_setup_family("", "SPG 5.10") == GNSS_FAMILY_UNKNOWN);
+    CHECK(gnss_setup_family("", "SPG 6.00") == GNSS_FAMILY_UNKNOWN);
+    CHECK(gnss_setup_family("", "SPG 40.0") == GNSS_FAMILY_UNKNOWN);
+    CHECK(gnss_setup_family("", "") == GNSS_FAMILY_UNKNOWN);
+    CHECK(gnss_setup_family(NULL, NULL) == GNSS_FAMILY_UNKNOWN);
+    CHECK(gnss_setup_family("MAX-M10S", "SPG 4.04") == GNSS_FAMILY_UNKNOWN);
 
     // Before: the watch names what is missing, once it can tell, and sees NMEA.
     boot_field_receiver(field_receiver());
@@ -1035,6 +1045,29 @@ static void test_setup(void)
         boot_field_receiver(config);
         run_until(now + 2500);
         CHECK(gnss_setup_command(GNSS_SETUP_CONFIG, now) == GNSS_SETUP_UNSUPPORTED);
+        CHECK(sim_cfg_frames() == 0);
+    }
+
+    // A relabelled M9: no MOD= in MON-VER, SPG 4.04. Taken for an M9 by its
+    // firmware, and set up like one.
+    {
+        SimReceiverConfig config = field_receiver();
+        config.module = "";
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        CHECK(g->detection.state == GNSS_DETECTION_CONFIRMED);
+        CHECK(g->detection.identity.module_name[0] == '\0');
+        CHECK(strcmp(g->detection.identity.firmware_version, "SPG 4.04") == 0);
+        CHECK(run_setup(GNSS_SETUP_SETUP, false) == GNSS_SETUP_OK);
+        CHECK(g->setup.family == GNSS_FAMILY_M9);
+        CHECK(strcmp(g->setup.module, "M9 by firmware") == 0);
+        CHECK(sim_config_value(UBX_CFG_MSGOUT_NAV_EOE_UART1, NULL) == 1U);
+        // ... with another firmware: refused before anything is sent.
+        config.firmware = "SPG 5.10";
+        boot_field_receiver(config);
+        run_until(now + 2500);
+        CHECK(g->detection.identity.module_name[0] == '\0');
+        CHECK(gnss_setup_command(GNSS_SETUP_SETUP, now) == GNSS_SETUP_UNSUPPORTED);
         CHECK(sim_cfg_frames() == 0);
     }
 

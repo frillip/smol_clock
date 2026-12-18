@@ -127,15 +127,20 @@ typedef struct
 } GnssSetup;
 
 const GnssSetupItem *gnss_setup_item(uint8_t index);
-// From MON-VER's module name ("NEO-M9N", "NEO-F10T", ...).
-GnssFamily gnss_setup_family(const char *module_name);
+// From MON-VER's module name ("NEO-M9N", "NEO-F10T", ...). Without one
+// (no MOD= extension: seen on a relabelled module, 2026-12-18), from the
+// firmware: "SPG 4.xx" is the M9's (V2's NEO-M9N runs SPG 4.04). F10 only
+// by name, its keys not verified yet.
+GnssFamily gnss_setup_family(const char *module_name, const char *firmware_version);
 const char *gnss_setup_result_name(GnssSetupResult result);
 
 void gnss_setup_init(GnssSetup *setup);
-// Starts an operation for the receiver MON-VER named. GNSS_SETUP_OK, or why
-// not (BUSY, NO_RECEIVER for an empty name, UNSUPPORTED).
+// Starts an operation for the receiver MON-VER described. GNSS_SETUP_OK, or
+// why not (BUSY, NO_RECEIVER for neither a name nor a firmware, UNSUPPORTED
+// for a family not known from them).
 GnssSetupResult gnss_setup_start(GnssSetup *setup, GnssSetupOperation operation,
-                                 const char *module_name, uint32_t now_ms);
+                                 const char *module_name, const char *firmware_version,
+                                 uint32_t now_ms);
 // The frame due now, built into message: false if none is due. The caller
 // sends it, then calls gnss_setup_sent(); a frame the UART could not take
 // is built again on the next call.

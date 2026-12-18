@@ -336,13 +336,28 @@ static void on_frame(uint8_t class_id, uint8_t message_id, const uint8_t *payloa
             while (*s == ' ')
                 s++;
         }
-        // Another module: its name in the MOD= extension.
-        for (uint16_t i = 40; cfg.module != NULL && i + 30U <= n; i += 30)
-            if (memcmp(mv + i, "MOD=", 4) == 0)
+        // Another module: its name in the MOD= extension, or none (a
+        // relabelled module, its extension left out); another firmware.
+        for (uint16_t i = 40; i + 30U <= n; i += 30)
+        {
+            if (cfg.module != NULL && memcmp(mv + i, "MOD=", 4) == 0)
             {
+                if (cfg.module[0] == '\0')
+                {
+                    memmove(mv + i, mv + i + 30, (size_t)(n - i - 30U));
+                    n = (uint16_t)(n - 30U);
+                    i = (uint16_t)(i - 30U);
+                    continue;
+                }
                 memset(mv + i + 4, 0, 26);
                 memcpy(mv + i + 4, cfg.module, strlen(cfg.module));
             }
+            if (cfg.firmware != NULL && memcmp(mv + i, "FWVER=", 6) == 0)
+            {
+                memset(mv + i + 6, 0, 24);
+                memcpy(mv + i + 6, cfg.firmware, strlen(cfg.firmware));
+            }
+        }
         emit(UBX_CLASS_MON, UBX_ID_MON_VER, mv, n);
     }
     else if (class_id == UBX_CLASS_MGA && message_id == UBX_ID_MGA_INI &&

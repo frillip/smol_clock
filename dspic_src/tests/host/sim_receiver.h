@@ -21,7 +21,8 @@ typedef struct
     bool emits_nmea;        // an NMEA sentence each epoch while NMEA output is on
     bool ignores_cfg;       // never answers CFG-VALSET or CFG-VALGET
     uint32_t unapplied_key; // a key VALSET ACKs but never changes
-    const char *module;     // MON-VER's module name; NULL: NEO-M9N
+    const char *module;     // MON-VER's module name; NULL: NEO-M9N; "": no MOD= at all
+    const char *firmware;   // MON-VER's FWVER=; NULL: SPG 4.04
 } SimReceiverConfig;
 
 void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds);
