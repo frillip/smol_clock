@@ -256,6 +256,27 @@ void app_image_init(Stream *output, bool wifi_enabled)
 }
 
 
+// Marked valid: no rollback from here on. how: "" or " (why)".
+static void confirm(const char *how)
+{
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+
+    pending = false;
+    if (err != ESP_OK)
+    {
+        console_printf("ESP image: could not be confirmed (%s)\n", esp_err_to_name(err));
+        return;
+    }
+    boot_state = ESP_OTA_IMG_VALID;
+    record_clear();
+    if (strcmp(rejected, ESP_VERSION) == 0)
+    {
+        rejected_save(""); // installed by force, and it works
+    }
+    console_printf("ESP image: %s confirmed%s\n", ESP_VERSION, how);
+}
+
+
 void app_image_service(bool network_up, bool pic_heard)
 {
     AppHealthVerdict verdict;
@@ -271,21 +292,7 @@ void app_image_service(bool network_up, bool pic_heard)
     }
     if (verdict == APP_HEALTH_GOOD)
     {
-        esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
-
-        pending = false;
-        if (err != ESP_OK)
-        {
-            console_printf("ESP image: could not be confirmed (%s)\n", esp_err_to_name(err));
-            return;
-        }
-        boot_state = ESP_OTA_IMG_VALID;
-        record_clear();
-        if (strcmp(rejected, ESP_VERSION) == 0)
-        {
-            rejected_save(""); // installed by force, and it works
-        }
-        console_printf("ESP image: %s confirmed\n", ESP_VERSION);
+        confirm("");
         return;
     }
     // Given up: say why for the image before, then back to it.
@@ -316,6 +323,15 @@ void app_image_service(bool network_up, bool pic_heard)
 bool app_image_pending(void)
 {
     return pending;
+}
+
+
+void app_image_confirm_by_hand(void)
+{
+    if (pending)
+    {
+        confirm(" (restarted by hand: \"esp rollback\" to go back)");
+    }
 }
 
 
@@ -416,11 +432,28 @@ void app_image_print(Stream *output)
     {
         output->printf("; NO ROLLBACK (off in this bootloader and ESP-IDF)");
     }
+    else if (esp_ota_check_rollback_is_possible())
+    {
+        output->printf("; rollback possible");
+    }
     else
     {
-        output->printf("; rollback %s", esp_ota_check_rollback_is_possible()
-                                            ? "possible"
-                                            : "not possible (no other image)");
+        const esp_partition_t *invalid = esp_ota_get_last_invalid_partition();
+        char version[APP_IMAGE_VERSION_LEN];
+        char elf[9];
+
+        if (other == NULL || !slot_read(other, version, elf))
+        {
+            output->printf("; rollback not possible (no other image)");
+        }
+        else if (invalid != NULL && invalid->address == other->address)
+        {
+            output->printf("; rollback not possible (%s's image failed)", other->label);
+        }
+        else
+        {
+            output->printf("; rollback not possible (%s's image not valid)", other->label);
+        }
     }
     if (rejected[0] != '\0')
     {

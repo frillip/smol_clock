@@ -185,6 +185,11 @@ void app_image_print(Stream *output)
 {
     output->printf("Image:    app0, valid; rollback possible\n");
 }
+static int confirmations;
+void app_image_confirm_by_hand(void)
+{
+    confirmations++;
+}
 static int rollbacks;
 static bool rollback_forced;
 void app_image_rollback(Stream *output, bool force)
@@ -1275,10 +1280,13 @@ static void test_esp(void)
     run("esp factory");
     CHECK(calls == "prefs-reset wifi-clear " && prefs_saves == 3);
     ESP.restarts = 0;
+    confirmations = 0;
     run("reset");
     CHECK(ESP.restarts == 1 && user(0) != NULL && user(0)->command == SML_USER_RESET);
     run("esp reset");
     CHECK(ESP.restarts == 2 && sent.empty());
+    // Both confirm a pending ESP image before the restart (app_image.h).
+    CHECK(confirmations == 2);
     // esp rollback: to app_image, not during an update; nothing to the PIC.
     rollbacks = 0;
     updater_busy = true;

@@ -374,6 +374,8 @@ void commands_print_status(Stream *output, bool verbose)
 
 static void esp_restart(Stream *output)
 {
+    // From the console: a new image is not rolled back by it (app_image.h).
+    app_image_confirm_by_hand();
     output->printf("Restarting the ESP\n");
     output->flush(); // a telnet reply may still be queued
     delay(100);

@@ -27,6 +27,10 @@ void app_image_init(Stream *output, bool wifi_enabled);
 void app_image_service(bool network_up, bool pic_heard);
 // The running image awaits confirmation.
 bool app_image_pending(void);
+// A restart asked for at the console ("esp reset", "reset"): someone is
+// there to go back by hand, so a pending image is confirmed first rather
+// than rolled back by the restart. Nothing if not pending.
+void app_image_confirm_by_hand(void);
 // The version this ESP rolled back from after it crashed or hung ("" if
 // none): skipped by the updater unless forced.
 const char *app_image_rejected(void);

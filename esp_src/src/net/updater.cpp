@@ -1447,8 +1447,10 @@ static void op_esp_asked(void)
     }
     if (!esp_due(&op.entry, op.force))
     {
-        output->printf("ESP: %s offered, up to date (force to install it anyway)\n",
-                       op.entry.esp.version);
+        output->printf("ESP: %s offered, %s (force to install it anyway)\n", op.entry.esp.version,
+                       app_version_rejected(app_image_rejected(), op.entry.esp.version)
+                           ? "rolled back from it before: skipped"
+                           : "up to date");
         return;
     }
     install_esp_reported(output, &op.entry, op.force, false);
