@@ -14,6 +14,12 @@
 #define RECORD_KEY      "install"
 #define REJECTED_KEY    "rejected"
 
+// What this image is, for whoever reads its slot (app_image_logic.h): kept
+// by the reference in app_image_init().
+extern "C" const AppCustomDesc smol_app_desc
+    __attribute__((section(".rodata_custom_desc"), used)) = {
+        {APP_DESC_MAGIC_0, APP_DESC_MAGIC_1}, APP_DESC_FORMAT, {0, 0, 0}, ESP_VERSION, {0}};
+
 // The Arduino core asks this in initArduino() before setup(): false (its
 // default) and it marks a pending image valid at once, so a crash in setup()
 // could never roll back. Declared in esp32-hal.h, C linkage.
@@ -31,13 +37,9 @@ static char rejected[APP_IMAGE_VERSION_LEN];
 static AppHealth health;
 static AppBootOutcome outcome;
 
-static const char *state_name(void)
+static const char *state_text(esp_ota_img_states_t state)
 {
-    if (!state_known)
-    {
-        return "no OTA state";
-    }
-    switch (boot_state)
+    switch (state)
     {
     case ESP_OTA_IMG_NEW: return "new";
     case ESP_OTA_IMG_PENDING_VERIFY: return "pending";
@@ -46,6 +48,66 @@ static const char *state_name(void)
     case ESP_OTA_IMG_ABORTED: return "aborted";
     case ESP_OTA_IMG_UNDEFINED: return "undefined";
     default: return "unknown";
+    }
+}
+
+static const char *state_name(void)
+{
+    return state_known ? state_text(boot_state) : "no OTA state";
+}
+
+// What a slot holds: false if no image. version "" if the image has no
+// descriptor of ours; elf: the start of its ELF's SHA-256, as hex.
+static bool slot_read(const esp_partition_t *slot, char version[APP_IMAGE_VERSION_LEN],
+                      char elf[9])
+{
+    esp_app_desc_t desc;
+    uint8_t head[APP_DESC_SCAN_BYTES];
+
+    version[0] = '\0';
+    elf[0] = '\0';
+    if (slot == NULL || esp_ota_get_partition_description(slot, &desc) != ESP_OK)
+    {
+        return false;
+    }
+    snprintf(elf, 9, "%02x%02x%02x%02x", desc.app_elf_sha256[0], desc.app_elf_sha256[1],
+             desc.app_elf_sha256[2], desc.app_elf_sha256[3]);
+    if (esp_partition_read(slot, 0, head, sizeof(head)) != ESP_OK ||
+        !app_desc_find(head, sizeof(head), version))
+    {
+        version[0] = '\0';
+    }
+    return true;
+}
+
+static void slot_print(Stream *output, const esp_partition_t *slot, bool running)
+{
+    char version[APP_IMAGE_VERSION_LEN];
+    char elf[9];
+    esp_ota_img_states_t state;
+
+    output->printf("%s ", slot->label);
+    if (!slot_read(slot, version, elf))
+    {
+        output->printf("empty");
+        return;
+    }
+    if (version[0] != '\0')
+    {
+        output->printf("%s", version);
+    }
+    else
+    {
+        output->printf("unknown version (ELF %s...)", elf);
+    }
+    output->printf("%s", running ? " running" : "");
+    if (esp_ota_get_state_partition(slot, &state) == ESP_OK)
+    {
+        output->printf(", %s", state_text(state));
+    }
+    if (version[0] != '\0' && app_version_rejected(rejected, version))
+    {
+        output->printf(", SKIPPED");
     }
 }
 
@@ -131,6 +193,17 @@ void app_image_init(Stream *output, bool wifi_enabled)
     const esp_partition_t *invalid = esp_ota_get_last_invalid_partition();
     esp_reset_reason_t reset = esp_reset_reason(); // this start's: a power cut is no fault
 
+    char own[APP_IMAGE_VERSION_LEN];
+    char elf[9];
+
+    // Read once so the descriptor is linked in; then found in our own slot.
+    (void)*(volatile const uint8_t *)&smol_app_desc.format;
+    if (slot_read(running, own, elf) && strcmp(own, ESP_VERSION) != 0)
+    {
+        output->printf("ESP image: its own descriptor not found in %s (%s): slots show "
+                       "no version\n",
+                       running_label(), own[0] != '\0' ? own : "none");
+    }
     state_known = running != NULL && esp_ota_get_state_partition(running, &boot_state) == ESP_OK;
     pending = state_known && boot_state == ESP_OTA_IMG_PENDING_VERIFY;
     load();
@@ -266,25 +339,41 @@ void app_image_note_install(const char *version, bool pic_heard)
 }
 
 
-void app_image_rollback(Stream *output)
+void app_image_rollback(Stream *output, bool force)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
     const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
     const esp_partition_t *invalid = esp_ota_get_last_invalid_partition();
-    esp_app_desc_t desc;
+    char version[APP_IMAGE_VERSION_LEN];
+    char elf[9];
+    char target[48];
     esp_err_t err;
 
-    if (running == NULL || other == NULL ||
-        esp_ota_get_partition_description(other, &desc) != ESP_OK)
+    if (running == NULL || other == NULL || !slot_read(other, version, elf))
     {
         output->printf("ESP rollback: no image in the other slot\n");
         return;
     }
-    if (invalid != NULL && invalid->address == other->address)
+    if (version[0] != '\0')
     {
-        output->printf("ESP rollback: the image in %s is the one rolled back from: not started "
-                       "(\"update esp force\" for a new one)\n",
-                       other->label);
+        snprintf(target, sizeof(target), "%s in %s", version, other->label);
+    }
+    else
+    {
+        snprintf(target, sizeof(target), "the image in %s (ELF %s...)", other->label, elf);
+    }
+    if (!force && invalid != NULL && invalid->address == other->address)
+    {
+        output->printf("ESP rollback: %s is the image rolled back from after it failed: not "
+                       "started (\"esp rollback force\" all the same)\n",
+                       target);
+        return;
+    }
+    if (!force && version[0] != '\0' && app_version_rejected(rejected, version))
+    {
+        output->printf("ESP rollback: %s is skipped (rolled back from): not started "
+                       "(\"esp rollback force\" all the same)\n",
+                       target);
         return;
     }
     memset(&record, 0, sizeof(record));
@@ -298,13 +387,11 @@ void app_image_rollback(Stream *output)
     if (err != ESP_OK)
     {
         record_clear();
-        output->printf("ESP rollback: the image in %s cannot start (%s)\n", other->label,
-                       esp_err_to_name(err));
+        output->printf("ESP rollback: %s cannot start (%s)\n", target, esp_err_to_name(err));
         return;
     }
-    output->printf("ESP rollback: from %s in %s to the image in %s, restarting; %s skipped "
-                   "from now on\n",
-                   ESP_VERSION, running->label, other->label, ESP_VERSION);
+    output->printf("ESP rollback: from %s in %s to %s, restarting; %s skipped from now on\n",
+                   ESP_VERSION, running->label, target, ESP_VERSION);
     delay(500); // the line out
     ESP.restart();
 }
@@ -312,7 +399,10 @@ void app_image_rollback(Stream *output)
 
 void app_image_print(Stream *output)
 {
-    output->printf("Image:     %s, %s", running_label(), state_name());
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+
+    output->printf("Image:    %s, %s", running_label(), state_name());
     if (pending)
     {
         output->printf(" (confirming, %lu s so far)",
@@ -335,6 +425,17 @@ void app_image_print(Stream *output)
     if (rejected[0] != '\0')
     {
         output->printf("; %s skipped (rolled back from)", rejected);
+    }
+    output->printf("\n");
+    if (running != NULL && other != NULL)
+    {
+        const esp_partition_t *first = running->address < other->address ? running : other;
+        const esp_partition_t *second = first == running ? other : running;
+
+        output->printf("Slots:    ");
+        slot_print(output, first, first == running);
+        output->printf("; ");
+        slot_print(output, second, second == running);
     }
     output->printf("\n");
 }

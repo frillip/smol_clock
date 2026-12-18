@@ -23,6 +23,7 @@
 #define APP_IMAGE_LOGIC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -96,6 +97,34 @@ AppHealthVerdict app_health_judge(AppHealth *health, uint32_t now_ms, bool netwo
 
 // The version offered is the one rolled back from (rejected "" for none).
 bool app_version_rejected(const char *rejected, const char *offered);
+
+/*
+ * What each OTA slot holds. ESP-IDF's own descriptor (esp_app_desc_t) comes
+ * from the core's prebuilt library in an Arduino build, its version and
+ * date not ours, so each image carries this one too, in section
+ * .rodata_custom_desc, which ESP-IDF places straight after its own: 288
+ * bytes into the image (header 24, first segment's header 8, esp_app_desc_t
+ * 256). Found by scanning the image's first APP_DESC_SCAN_BYTES, so an
+ * alignment other than expected still reads. An image without it (built
+ * before it was added) shows its ELF's SHA-256 instead.
+ */
+#define APP_DESC_MAGIC_0  0x4C4F4D53UL // "SMOL", little-endian
+#define APP_DESC_MAGIC_1  0x43534544UL // "DESC"
+#define APP_DESC_FORMAT   1U
+#define APP_DESC_SCAN_BYTES 512U
+
+typedef struct
+{
+    uint32_t magic[2]; // APP_DESC_MAGIC_0, APP_DESC_MAGIC_1
+    uint8_t format;    // APP_DESC_FORMAT
+    uint8_t reserved[3];
+    char version[APP_IMAGE_VERSION_LEN]; // ESP_VERSION, NUL-terminated
+    uint8_t spare[12];
+} AppCustomDesc; // 48 bytes
+
+// The version from the descriptor in an image's first bytes (4-aligned).
+// False if none, another format, or its version empty or unterminated.
+bool app_desc_find(const uint8_t *image, size_t length, char version[APP_IMAGE_VERSION_LEN]);
 
 #ifdef __cplusplus
 }

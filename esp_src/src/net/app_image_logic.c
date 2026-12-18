@@ -68,3 +68,28 @@ bool app_version_rejected(const char *rejected, const char *offered)
 {
     return rejected[0] != '\0' && strncmp(rejected, offered, APP_IMAGE_VERSION_LEN) == 0;
 }
+
+
+bool app_desc_find(const uint8_t *image, size_t length, char version[APP_IMAGE_VERSION_LEN])
+{
+    size_t offset;
+
+    for (offset = 0; offset + sizeof(AppCustomDesc) <= length; offset += 4U)
+    {
+        AppCustomDesc desc;
+
+        memcpy(&desc, image + offset, sizeof(desc));
+        if (desc.magic[0] != APP_DESC_MAGIC_0 || desc.magic[1] != APP_DESC_MAGIC_1)
+        {
+            continue;
+        }
+        if (desc.format != APP_DESC_FORMAT || desc.version[0] == '\0' ||
+            memchr(desc.version, '\0', sizeof(desc.version)) == NULL)
+        {
+            return false; // ours, but not one this firmware reads
+        }
+        memcpy(version, desc.version, APP_IMAGE_VERSION_LEN);
+        return true;
+    }
+    return false;
+}

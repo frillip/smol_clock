@@ -119,8 +119,73 @@ static void test_rejected(void)
     CHECK(!app_version_rejected("0.5.17", "0.5.1"));
 }
 
+static void put_desc(uint8_t *image, size_t offset, uint8_t format, const char *version)
+{
+    AppCustomDesc d;
+
+    memset(&d, 0, sizeof(d));
+    d.magic[0] = APP_DESC_MAGIC_0;
+    d.magic[1] = APP_DESC_MAGIC_1;
+    d.format = format;
+    memcpy(d.version, version, strlen(version) < sizeof(d.version) ? strlen(version) + 1 : sizeof(d.version));
+    memcpy(image + offset, &d, sizeof(d));
+}
+
+static void test_desc(void)
+{
+    uint8_t image[APP_DESC_SCAN_BYTES];
+    char version[APP_IMAGE_VERSION_LEN];
+
+    printf("descriptors\n");
+    CHECK(sizeof(AppCustomDesc) == 48U);
+    // "SMOLDESC" as bytes, as it sits in flash (little-endian words).
+    {
+        AppCustomDesc d;
+
+        memset(&d, 0, sizeof(d));
+        d.magic[0] = APP_DESC_MAGIC_0;
+        d.magic[1] = APP_DESC_MAGIC_1;
+        CHECK(memcmp(&d, "SMOLDESC", 8) == 0);
+    }
+    // Where ESP-IDF puts it: 24 + 8 + 256.
+    memset(image, 0xA5, sizeof(image));
+    put_desc(image, 288, APP_DESC_FORMAT, "0.5.24");
+    CHECK(app_desc_find(image, sizeof(image), version) && strcmp(version, "0.5.24") == 0);
+    // Elsewhere, 4-aligned: still found; not at an odd offset.
+    memset(image, 0, sizeof(image));
+    put_desc(image, 304, APP_DESC_FORMAT, "1.0.0");
+    CHECK(app_desc_find(image, sizeof(image), version) && strcmp(version, "1.0.0") == 0);
+    memset(image, 0, sizeof(image));
+    put_desc(image, 290, APP_DESC_FORMAT, "1.0.0");
+    CHECK(!app_desc_find(image, sizeof(image), version));
+    // Right at the end of what is read, and cut off by it.
+    memset(image, 0, sizeof(image));
+    put_desc(image, sizeof(image) - sizeof(AppCustomDesc), APP_DESC_FORMAT, "2.0.0");
+    CHECK(app_desc_find(image, sizeof(image), version) && strcmp(version, "2.0.0") == 0);
+    CHECK(!app_desc_find(image, sizeof(image) - 4U, version));
+    // None (an image before 0.5.24), half a magic, another format, empty or
+    // unterminated version.
+    memset(image, 0xFF, sizeof(image));
+    CHECK(!app_desc_find(image, sizeof(image), version));
+    put_desc(image, 288, APP_DESC_FORMAT, "0.5.24");
+    image[292] ^= 1U;
+    CHECK(!app_desc_find(image, sizeof(image), version));
+    memset(image, 0xFF, sizeof(image));
+    put_desc(image, 288, APP_DESC_FORMAT + 1U, "0.5.24");
+    CHECK(!app_desc_find(image, sizeof(image), version));
+    memset(image, 0xFF, sizeof(image));
+    put_desc(image, 288, APP_DESC_FORMAT, "");
+    CHECK(!app_desc_find(image, sizeof(image), version));
+    memset(image, 0xFF, sizeof(image));
+    put_desc(image, 288, APP_DESC_FORMAT, "0123456789012345678901234567"); // 28 > 23
+    CHECK(!app_desc_find(image, sizeof(image), version));
+    // Too short to hold one.
+    CHECK(!app_desc_find(image, sizeof(AppCustomDesc) - 1U, version));
+}
+
 int main(void)
 {
+    test_desc();
     test_boot();
     test_health();
     test_rejected();

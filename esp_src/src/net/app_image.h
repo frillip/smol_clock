@@ -34,12 +34,14 @@ const char *app_image_rejected(void);
 // its version, and whether the PIC has been heard (the new image must hear
 // it too). Before the restart.
 void app_image_note_install(const char *version, bool pic_heard);
-// "esp rollback": the image in the other slot made the boot image and the
-// ESP restarted; this version skipped from then on. Refused (and said why)
-// if that slot holds no image, or the image this ESP rolled back from
-// before. Works whether or not the bootloader's rollback is on.
-void app_image_rollback(Stream *output);
-// "Image:    app0, valid; rollback on (app1 to fall back to)" and the like.
+// "esp rollback [force]": the image in the other slot made the boot image
+// and the ESP restarted; this version skipped from then on. Refused (and
+// said why) if that slot holds no image; without force, also if it holds
+// the image this ESP rolled back from or the version skipped. Works whether
+// or not the bootloader's rollback is on.
+void app_image_rollback(Stream *output, bool force);
+// "Image:    app1, valid; rollback possible" and "Slots:    app0 0.5.23
+// valid; app1 0.5.24 running, valid", for esp.
 void app_image_print(Stream *output);
 
 #endif // APP_IMAGE_H

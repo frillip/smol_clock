@@ -183,12 +183,14 @@ void telnet_new_password(Stream *output)
 
 void app_image_print(Stream *output)
 {
-    output->printf("Image:     app0, valid; rollback possible\n");
+    output->printf("Image:    app0, valid; rollback possible\n");
 }
 static int rollbacks;
-void app_image_rollback(Stream *output)
+static bool rollback_forced;
+void app_image_rollback(Stream *output, bool force)
 {
     rollbacks++;
+    rollback_forced = force;
     output->printf("ESP rollback: (test)\n");
 }
 void updater_set_server(const char *server)
@@ -1286,7 +1288,9 @@ static void test_esp(void)
     }
     updater_busy = false;
     run("esp rollback");
-    CHECK(rollbacks == 1 && sent.empty());
+    CHECK(rollbacks == 1 && !rollback_forced && sent.empty());
+    run("esp rollback force");
+    CHECK(rollbacks == 2 && rollback_forced && sent.empty());
 
     // The PIC's commands for the ESP.
     {

@@ -1966,7 +1966,7 @@ static void esp_action(Stream *output, const Entry *entry, const Value *value)
             output->printf("ESP rollback: not while an update is under way\n");
             return;
         }
-        app_image_rollback(output);
+        app_image_rollback(output, value->choice == 0); // force
     }
     else if (strcmp(entry->word, "factory") == 0)
     {
@@ -2082,7 +2082,7 @@ static const Entry esp_entries[] = {
     {"save", VALUE_NONE, NULL, 0, 0, "", "Save the ESP's settings", esp_action},
     {"defaults", VALUE_NONE, NULL, 0, 0, "", "The ESP's default settings, not saved", esp_action},
     {"reset", VALUE_NONE, NULL, 0, 0, "", "Restart the ESP", esp_action},
-    {"rollback", VALUE_NONE, NULL, 0, 0, "",
+    {"rollback", VALUE_OPTION, "force", 0, 0, "[force]",
      "Back to the image in the other slot; this version skipped", esp_action},
     {"factory", VALUE_NONE, NULL, 0, 0, "", "Default settings saved, Wi-Fi forgotten, and restart",
      esp_action},
