@@ -8,6 +8,7 @@
 #include "../console/console.h"
 #include "../version.h"
 #include "app_image_logic.h"
+#include "manifest.h"
 
 // The record and the rejected version in NVS, beside the updater's own.
 #define IMAGE_NAMESPACE "updater"
@@ -178,6 +179,16 @@ static void load(void)
     store.end();
 }
 
+// A skip only matters for a version newer than the one running: the updater
+// installs nothing older or the same unless forced. False if either is not
+// a version.
+static bool newer_than_running(const char *version)
+{
+    int order = 0;
+
+    return manifest_compare_versions(version, ESP_VERSION, &order) && order > 0;
+}
+
 static const char *reason_text(uint8_t reason)
 {
     return reason == APP_REASON_NETWORK ? "no network"
@@ -220,11 +231,12 @@ void app_image_init(Stream *output, bool wifi_enabled)
         record_clear();
         break;
     case APP_BOOT_REJECTED:
-        output->printf("ESP image: ROLLED BACK from %s (%s): skipped from now on "
-                       "(\"update esp force\" to install it all the same)\n",
-                       record.version,
+        output->printf("ESP image: ROLLED BACK from %s (%s)%s\n", record.version,
                        record.reason == APP_REASON_MANUAL ? reason_text(record.reason)
-                                                          : "it crashed or hung");
+                                                          : "it crashed or hung",
+                       newer_than_running(record.version)
+                           ? ": skipped from now on (\"update esp force\" to install it all the same)"
+                           : "");
         rejected_save(record.version);
         record_clear();
         break;
@@ -234,6 +246,12 @@ void app_image_init(Stream *output, bool wifi_enabled)
         record_clear();
         break;
     case APP_BOOT_NOT_TAKEN: record_clear(); break;
+    }
+    // Forgotten once this image is as new: back by hand to a newer one, or
+    // a newer one installed since.
+    if (rejected[0] != '\0' && !newer_than_running(rejected))
+    {
+        rejected_save("");
     }
     if (!pending)
     {
@@ -406,8 +424,16 @@ void app_image_rollback(Stream *output, bool force)
         output->printf("ESP rollback: %s cannot start (%s)\n", target, esp_err_to_name(err));
         return;
     }
-    output->printf("ESP rollback: from %s in %s to %s, restarting; %s skipped from now on\n",
-                   ESP_VERSION, running->label, target, ESP_VERSION);
+    {
+        int order = 0;
+        // Skipped only if going back to an older one (or one of unknown version).
+        bool skipped = version[0] == '\0' ||
+                       (manifest_compare_versions(ESP_VERSION, version, &order) && order > 0);
+
+        output->printf("ESP rollback: from %s in %s to %s, restarting%s%s%s\n", ESP_VERSION,
+                       running->label, target, skipped ? "; " : "", skipped ? ESP_VERSION : "",
+                       skipped ? " skipped from now on" : "");
+    }
     delay(500); // the line out
     ESP.restart();
 }
