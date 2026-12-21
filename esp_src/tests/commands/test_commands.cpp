@@ -1785,6 +1785,43 @@ static void test_telnet_login(void)
     CHECK(!contains(out, "log in first") && calls == "tz-check ");
     out = run_telnet("tz lookup");
     CHECK(contains(out, "log in first") && calls.empty());
+    // osc k: the coefficient set by hand (tenths, rounded), forgotten,
+    // refused out of range or not a number; bare, the PIC's osc shown.
+    {
+        struct
+        {
+            const char *line;
+            uint32_t argument;
+        } cases[] = {
+            {"osc k +6.3", ((uint32_t)SML_OSC_K_SET << 16) | 63U},
+            {"osc k -20", ((uint32_t)SML_OSC_K_SET << 16) | (uint16_t)(int16_t)-200},
+            {"osc k 6.25", ((uint32_t)SML_OSC_K_SET << 16) | 63U},
+            {"osc k .5", ((uint32_t)SML_OSC_K_SET << 16) | 5U},
+            {"osc k forget", (uint32_t)SML_OSC_K_FORGET << 16},
+        };
+
+        for (const auto &c : cases)
+        {
+            sent.clear();
+            run(c.line);
+            CHECK(sent.size() == 1U && user(0) != NULL && user(0)->command == SML_USER_OSC_K &&
+                  user(0)->argument == c.argument);
+            if (user(0) != NULL)
+                answer(user(0)->token, SML_USER_OSC_K, SML_RESULT_ACK, SML_ERROR_NONE);
+            collect();
+        }
+        sent.clear();
+        CHECK(contains(run("osc k 201"), "-200 to +200") && contains(run("osc k six"), "-200") &&
+              contains(run("osc k 1.2.3"), "-200") && contains(run("osc k -"), "-200") &&
+              sent.empty());
+        run("osc k");
+        CHECK(sent.size() == 1U && user(0) != NULL && user(0)->command == SML_USER_SHOW &&
+              user(0)->argument == SML_SHOW_OSC);
+        if (user(0) != NULL)
+            answer(user(0)->token, SML_USER_SHOW, SML_RESULT_ACK, SML_ERROR_NONE);
+        collect();
+        sent.clear();
+    }
     out = run("ntp gnss reset");
     CHECK(contains(out, "started again") && calls == "ntp-gnss-reset ");
     for (const char *line : {"reset", "save", "defaults", "esp reset", "esp rollback", "esp factory", "pic reset",
@@ -1793,7 +1830,7 @@ static void test_telnet_login(void)
                              "wifi disconnect", "wifi ipv6 off", "ntp pic off", "telnet off", "telnet port 2323",
                              "telnet passwd hunter22", "ntp server 2 x.example", "tz server x.example",
                              "tz offset +1", "brightness 100", "alarm off", "rtc set now",
-                             "osc baseline 40000000", "pic resync"})
+                             "osc baseline 40000000", "osc k +6.3", "osc k forget", "pic resync"})
     {
         out = run_telnet(line);
         if (!contains(out, "telnet: log in first"))

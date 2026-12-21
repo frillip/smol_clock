@@ -15,7 +15,7 @@ GNSS_SOURCES := $(C)/text.c host_console.c ../../platform/utc.c $(G)/ubx_parser.
 
 all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler test_acquire test_sync test_sources test_monitor test_console test_gnss test_uart2 \
      test_display test_scheduler test_sml test_timezone test_esp_link test_esp_report test_i2c test_rtc \
-     test_store test_settings test_epoch_resume test_brightness test_veml6040 test_bme280 test_controls test_buzzer test_beeps test_alarm test_menu test_set_time test_boot_layout test_boot test_fault test_spl_writer test_osc_ntp
+     test_store test_settings test_epoch_resume test_brightness test_veml6040 test_bme280 test_controls test_buzzer test_beeps test_alarm test_menu test_set_time test_boot_layout test_boot test_fault test_spl_writer test_osc_ntp test_osc_k
 	./test_format
 	./test_text
 	./test_utc
@@ -39,6 +39,7 @@ all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler te
 	./test_spl_writer
 	./test_timezone
 	./test_osc_ntp
+	./test_osc_k
 	./test_esp_link
 	./test_esp_report
 	./test_i2c
@@ -88,8 +89,12 @@ test_utc: test_utc.c ../../platform/utc.c
 	$(CC) $(CFLAGS) -o $@ $^
 
 # The oscillator against NTP, from labelled ESP edges.
-test_osc_ntp: test_osc_ntp.c $(S)/osc_ntp.c
+test_osc_ntp: test_osc_ntp.c $(S)/osc_ntp.c $(S)/osc_k.c ../../platform/utc.c
 	$(CC) $(CFLAGS) -o $@ $^
+
+# The oscillator's temperature coefficient, learnt from synthetic blocks.
+test_osc_k: test_osc_k.c $(S)/osc_k.c ../../platform/utc.c
+	$(CC) $(CFLAGS) -Wno-conversion -o $@ $^ -lm
 
 # Fixed-point estimator and servo against double precision.
 test_numeric: test_numeric.c $(T)/kalman.c $(T)/servo.c
@@ -106,7 +111,7 @@ test_epoch_scheduler: test_epoch_scheduler.c epoch_timer_host.c $(T)/epoch_outpu
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -I fake_xc -I $(T) -o $@ $^
 
 # The control loop, closed through a model of the clock and receiver.
-test_acquire: test_acquire.c $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c
+test_acquire: test_acquire.c $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c $(S)/osc_k.c ../../platform/utc.c
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -DEPOCH_MEAN_BLOCK_EPOCHS=20U -DEPOCH_MEAN_SETTLE_EPOCHS=100U \
 	      -o $@ $^ -lm
 
@@ -114,7 +119,7 @@ test_acquire: test_acquire.c $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c
 # model, with a scripted GNSS source.
 test_sync: test_sync.c $(S)/sync.c $(S)/sync_source.c $(S)/sync_report.c ../../platform/utc.c $(C)/print_queue.c \
            $(C)/text.c host_console.c \
-           $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c
+           $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c $(S)/osc_k.c
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -DSYNC_SYNCHRONISED_LIMIT_NS=4000UL -o $@ $^ -lm
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -DSYNC_SYNCHRONISED_LIMIT_NS=4000UL -DLEAP_FROM_LINK=1 \
 	      -o $@_link $^ -lm
@@ -124,7 +129,7 @@ test_sync: test_sync.c $(S)/sync.c $(S)/sync_source.c $(S)/sync_report.c ../../p
 test_sources: test_sources.c $(S)/sync.c $(S)/sync_source.c $(S)/sync_report.c $(S)/source_edge.c \
               $(C)/print_queue.c \
               ../../platform/utc.c $(C)/text.c host_console.c \
-              $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c
+              $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c $(S)/osc_k.c
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -DEPOCH_MEAN_BLOCK_EPOCHS=20U -DEPOCH_MEAN_SETTLE_EPOCHS=100U \
 	      -o $@ $^ -lm
 
@@ -187,7 +192,7 @@ test_timezone: test_timezone.c $(U)/timezone.c ../../../common/sml.c ../../platf
 # The ESP link against a stand-in UART1 and stand-in reports, with the real
 # settings and store on the flash model.
 SETTINGS_SOURCES := ../../settings/settings.c ../../settings/store.c fake_flash/fake_flash.c \
-                    fake_control.c fake_source_rtc.c $(T)/kalman.c $(S)/osc_ntp.c
+                    fake_control.c fake_source_rtc.c $(T)/kalman.c $(S)/osc_ntp.c $(S)/osc_k.c
 test_esp_link: test_esp_link.c ../../esp/esp_link.c ../../../common/sml.c $(U)/timezone.c \
                ../../platform/utc.c ../../platform/boot.c $(C)/debug.c $(C)/text.c $(SETTINGS_SOURCES) \
                ../../esp/spl_writer.c ../../../common/boot_crc.c $(C)/print_queue.c
@@ -220,7 +225,7 @@ test_alarm: test_alarm.c $(U)/alarm.c
 
 # The time set by hand (the menu's tIME), against the real sync and epoch control.
 test_set_time: test_set_time.c $(S)/sync.c $(S)/sync_source.c $(S)/sync_report.c ../../platform/utc.c $(C)/print_queue.c \
-               $(C)/text.c host_console.c $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c
+               $(C)/text.c host_console.c $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c $(S)/osc_k.c
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -o $@ $^ -lm
 
 # The menu against stand-in settings, display, synchroniser and ESP.

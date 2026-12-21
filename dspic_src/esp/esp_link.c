@@ -16,6 +16,7 @@
 #include "../platform/system.h"
 #include "../platform/time_ms.h"
 #include "../settings/settings.h"
+#include "../sync/osc_k.h"
 #include "../sync/osc_ntp.h"
 #include "../sync/source_ntp.h"
 #include "../sync/source_rtc.h"
@@ -499,6 +500,36 @@ static uint8_t change_debug(uint32_t argument)
 }
 
 
+// OSC_K: the oscillator's temperature coefficient set by hand (as
+// OSC_K_HAND_WEIGHT estimates, learning carrying on) or forgotten, then
+// printed.
+static uint8_t change_osc_k(uint32_t argument)
+{
+    int32_t k_x10 = (int16_t)(uint16_t)argument;
+
+    switch (argument >> 16)
+    {
+        case SML_OSC_K_SET:
+            if (k_x10 > OSC_K_LIMIT_X10 || k_x10 < -OSC_K_LIMIT_X10)
+            {
+                return SML_ERROR_ARGUMENT;
+            }
+            osc_k_set_by_hand(k_x10);
+            break;
+        case SML_OSC_K_FORGET:
+            if ((uint16_t)argument != 0U)
+            {
+                return SML_ERROR_ARGUMENT;
+            }
+            osc_k_forget();
+            break;
+        default: return SML_ERROR_ARGUMENT;
+    }
+    osc_k_print(false);
+    return SML_ERROR_NONE;
+}
+
+
 // SET_RTC: a manual write, as V2's menu, to the nearest second; the result
 // is printed once read back. The RTC source finds its second again, and its
 // next check may set it to the clock's time.
@@ -613,6 +644,7 @@ static uint8_t run_command(const SML_CMD_USER_PAYLOAD *command, uint32_t now_ms,
         case SML_USER_RESET: *reset = true; return SML_ERROR_NONE;
         case SML_USER_ENTER_BOOTLOADER: return enter_bootloader(reset);
         case SML_USER_GNSS: return start_gnss(command, now_ms, accepted);
+        case SML_USER_OSC_K: return change_osc_k(argument);
         default: return SML_ERROR_UNSUPPORTED;
     }
 }

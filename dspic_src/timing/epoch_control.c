@@ -128,22 +128,30 @@ static bool use_hold(void)
 }
 
 
-// The mean of the closed blocks (EPOCH_MEAN_*), at the reference
-// temperature.
+// The mean of the latest EPOCH_MEAN_BLOCKS closed (EPOCH_MEAN_*), at the
+// reference temperature by the coefficient now: the mean frequency less the
+// coefficient's effect of the mean temperature (k x dT is linear).
 static bool mean_q16(int32_t *offset_q16)
 {
     int64_t sum = 0;
+    int64_t centic_sum = 0;
+    uint8_t blocks = loop.mean_blocks < EPOCH_MEAN_BLOCKS ? loop.mean_blocks : EPOCH_MEAN_BLOCKS;
     uint8_t index;
 
-    if (loop.mean_blocks == 0U)
+    if (blocks == 0U)
     {
         return false;
     }
-    for (index = 0; index < loop.mean_blocks; index++)
+    for (index = 0; index < blocks; index++)
     {
-        sum += loop.mean_block_q16[index];
+        const OscKBlock *block =
+            &loop.mean_ring[(loop.mean_next + EPOCH_MEAN_RING_BLOCKS - 1U - index) %
+                            EPOCH_MEAN_RING_BLOCKS];
+
+        sum += block->offset_q16;
+        centic_sum += block->centic;
     }
-    *offset_q16 = (int32_t)(sum / (int64_t)loop.mean_blocks);
+    *offset_q16 = (int32_t)(sum / (int64_t)blocks) - osc_k_tcomp_mean_q16(centic_sum, blocks);
     return true;
 }
 
@@ -153,7 +161,19 @@ static bool mean_q16(int32_t *offset_q16)
 static bool use_mean(void)
 {
     return loop.profile != NULL && loop.profile->learn_frequency && loop.mean_blocks != 0U &&
-           loop.tcomp_valid;
+           loop.temperature_valid;
+}
+
+
+// The coefficient's effect of the temperature now less at the latest epoch
+// with a usable reference (0 unless both are known).
+static int32_t tcomp_change_q16(void)
+{
+    if (!loop.temperature_valid || !loop.reference_temperature_valid)
+    {
+        return 0;
+    }
+    return osc_k_tcomp_q16(loop.temperature_centic) - osc_k_tcomp_q16(loop.reference_centic);
 }
 
 
@@ -166,12 +186,9 @@ static int32_t holdover_offset(void)
 
     if (use_mean() && mean_q16(&mean))
     {
-        return mean + loop.tcomp_q16;
+        return mean + osc_k_tcomp_q16(loop.temperature_centic);
     }
-    return servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf)) +
-           (loop.tcomp_valid && loop.tcomp_reference_valid
-                ? loop.tcomp_q16 - loop.tcomp_reference_q16
-                : 0);
+    return servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf)) + tcomp_change_q16();
 }
 
 
@@ -189,30 +206,45 @@ static void request_holdover(void)
 }
 
 
-// After a measured epoch: the loop's frequency at the reference temperature
-// into the block being filled (EPOCH_MEAN_*).
+// After a measured epoch: the loop's frequency and the board temperature
+// into the block being filled (EPOCH_MEAN_*), as measured.
 static void add_to_mean(EpochUpdateKind kind)
 {
+    OscKBlock *block;
+    int32_t half;
+
     if (kind != EPOCH_UPDATE_MEASURED || loop.state != EPOCH_STATE_TRACK ||
-        loop.profile == NULL || !loop.profile->learn_frequency || !loop.tcomp_valid ||
+        loop.profile == NULL || !loop.profile->learn_frequency || !loop.temperature_valid ||
         loop.step_hold != 0U || loop.reference_epochs <= EPOCH_MEAN_SETTLE_EPOCHS)
     {
         return;
     }
-    loop.mean_sum_q16 += (int64_t)servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf)) -
-                         loop.tcomp_q16;
+    if (loop.mean_count == 0U)
+    {
+        loop.mean_open = loop.mean_clock;
+    }
+    loop.mean_sum_q16 += (int64_t)servo_holdover_offset(&loop.pi, kalman_phase_q16(&loop.pps_kf));
+    loop.mean_centic_sum += loop.temperature_centic;
     loop.mean_count++;
     if (loop.mean_count < EPOCH_MEAN_BLOCK_EPOCHS)
     {
         return;
     }
-    loop.mean_block_q16[loop.mean_next] = (int32_t)(loop.mean_sum_q16 / (int64_t)loop.mean_count);
-    loop.mean_next = (uint8_t)((loop.mean_next + 1U) % EPOCH_MEAN_BLOCKS);
-    if (loop.mean_blocks < EPOCH_MEAN_BLOCKS)
+    block = &loop.mean_ring[loop.mean_next];
+    block->offset_q16 = (int32_t)(loop.mean_sum_q16 / (int64_t)loop.mean_count);
+    half = (int32_t)loop.mean_count / 2;
+    block->centic = (int16_t)((loop.mean_centic_sum + (loop.mean_centic_sum < 0 ? -half : half)) /
+                              (int32_t)loop.mean_count);
+    block->close = loop.mean_clock;
+    block->span = (uint16_t)(loop.mean_clock - loop.mean_open + 1U);
+    loop.mean_next = (uint8_t)((loop.mean_next + 1U) % EPOCH_MEAN_RING_BLOCKS);
+    if (loop.mean_blocks < EPOCH_MEAN_RING_BLOCKS)
     {
         loop.mean_blocks++;
     }
+    loop.mean_closed++;
     loop.mean_sum_q16 = 0;
+    loop.mean_centic_sum = 0;
     loop.mean_count = 0;
 }
 
@@ -411,16 +443,18 @@ void epoch_control_init(void)
     loop.hold_valid = false;
     loop.hold_offset_q16 = 0;
     loop.holding = false;
-    loop.tcomp_valid = false;
-    loop.tcomp_q16 = 0;
-    loop.tcomp_reference_valid = false;
-    loop.tcomp_reference_q16 = 0;
-    loop.tcomp_change_valid = false;
-    loop.holdover_tcomp_q16 = 0;
+    loop.temperature_valid = false;
+    loop.temperature_centic = 0;
+    loop.reference_temperature_valid = false;
+    loop.reference_centic = 0;
+    loop.mean_clock = 0;
     loop.mean_sum_q16 = 0;
+    loop.mean_centic_sum = 0;
     loop.mean_count = 0;
+    loop.mean_open = 0;
     loop.mean_blocks = 0;
     loop.mean_next = 0;
+    loop.mean_closed = 0;
     loop.holding_mean = false;
     loop.filtered_pps_period = TIMING_NOMINAL_TICKS;
     loop.predicted_phase_q16 = 0;
@@ -512,6 +546,7 @@ EpochUpdate epoch_control_update(const TimingSnapshot *snapshot, bool reference_
     const PpsCaptureSample *capture = &snapshot->capture;
     EpochUpdate update;
 
+    loop.mean_clock++;
     update_kalman(capture, reference_usable);
     if (!reference_usable)
     {
@@ -531,12 +566,9 @@ EpochUpdate epoch_control_update(const TimingSnapshot *snapshot, bool reference_
     {
         loop.free_run_step = 0; // a reference decides the phase now
         // The temperature the Kalman estimate is at, for holdover.
-        loop.tcomp_reference_valid = loop.tcomp_valid;
-        loop.tcomp_reference_q16 = loop.tcomp_q16;
+        loop.reference_temperature_valid = loop.temperature_valid;
+        loop.reference_centic = loop.temperature_centic;
     }
-    loop.tcomp_change_valid = loop.tcomp_valid && loop.tcomp_reference_valid;
-    loop.holdover_tcomp_q16 =
-        loop.tcomp_change_valid ? loop.tcomp_q16 - loop.tcomp_reference_q16 : 0;
     update.kind = reference_usable ? use_reference(snapshot, &update) : hold(snapshot);
     if (reference_usable)
     {
@@ -601,10 +633,10 @@ void epoch_control_set_hold(bool valid, int32_t offset_q16)
 }
 
 
-void epoch_control_set_tcomp(bool valid, int32_t tcomp_q16)
+void epoch_control_set_temperature(bool valid, int32_t centic)
 {
-    loop.tcomp_valid = valid;
-    loop.tcomp_q16 = valid ? tcomp_q16 : 0;
+    loop.temperature_valid = valid;
+    loop.temperature_centic = valid ? centic : 0;
 }
 
 
@@ -628,8 +660,18 @@ bool epoch_control_mean_available(void)
 
 bool epoch_control_mean_q16(int32_t *offset_q16, uint8_t *blocks)
 {
-    *blocks = loop.mean_blocks;
+    *blocks = loop.mean_blocks < EPOCH_MEAN_BLOCKS ? loop.mean_blocks : EPOCH_MEAN_BLOCKS;
     return mean_q16(offset_q16);
+}
+
+
+const OscKBlock *epoch_control_mean_ring(uint8_t *count, uint8_t *first, uint32_t *closed)
+{
+    *count = loop.mean_blocks;
+    *first = (uint8_t)((loop.mean_next + EPOCH_MEAN_RING_BLOCKS - loop.mean_blocks) %
+                       EPOCH_MEAN_RING_BLOCKS);
+    *closed = loop.mean_closed;
+    return loop.mean_ring;
 }
 
 
@@ -641,8 +683,17 @@ bool epoch_control_holding_mean(void)
 
 bool epoch_control_tcomp_change_q16(int32_t *change_q16)
 {
-    *change_q16 = loop.holdover_tcomp_q16;
-    return loop.tcomp_change_valid;
+    *change_q16 = tcomp_change_q16();
+    return loop.temperature_valid && loop.reference_temperature_valid;
+}
+
+
+bool epoch_control_temperature_change(int32_t *centic)
+{
+    bool valid = loop.temperature_valid && loop.reference_temperature_valid;
+
+    *centic = valid ? loop.temperature_centic - loop.reference_centic : 0;
+    return valid;
 }
 
 

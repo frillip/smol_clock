@@ -117,6 +117,9 @@ int main(void)
     uint8_t record[SETTINGS_RECORD_BYTES];
     uint32_t epoch = 1;
 
+    // The figures below are at -20.0 ppb/C.
+    osc_k_init();
+    osc_k_set_by_hand(-200);
     // Nothing stored: the defaults, not dirty.
     fake_flash_wipe(0xFFFFU);
     restart();
@@ -384,20 +387,73 @@ int main(void)
         settings_print_oscillator(false);
         // An entry referred with another coefficient: taken back to the
         // temperature it was measured at, then referred with ours. -25 ppb/C
-        // measured at 35.00 C: 25 ppb (a tick) slower at T_ref by -20.
+        // measured at 35.00 C: 25 ppb (a tick) slower at T_ref by -20. In
+        // tenths (version 3, nothing learnt in it: k as it is), and in whole
+        // ppb/C (version 2).
         {
             uint8_t record[SETTINGS_OSCILLATOR_BYTES];
 
             memset(record, 0, sizeof record);
             sml_put_u16(record, SETTINGS_OSCILLATOR_VERSION);
             sml_put_u32(&record[4], (uint32_t)estimate);
-            sml_put_u16(&record[4 + 4], (uint16_t)(int16_t)-25);
+            sml_put_u16(&record[4 + 4], (uint16_t)(int16_t)-250);
             sml_put_u16(&record[4 + 6], 3500U);
             sml_put_u16(&record[4 + 8], SETTINGS_OSC_GNSS_PPB);
             sml_put_u16(&record[4 + 10], SETTINGS_OSC_VALID | SETTINGS_OSC_TEMPERATURE);
             CHECK(store_write(SETTINGS_RECORD_OSCILLATOR, record, sizeof record) == STORE_OK);
             restart();
-            CHECK(fake_control_seed_q16 == estimate - 65536);
+            CHECK(fake_control_seed_q16 == estimate - 65536 && osc_k_x10() == -200);
+            sml_put_u16(record, 2U);
+            sml_put_u16(&record[4 + 4], (uint16_t)(int16_t)-25);
+            CHECK(store_write(SETTINGS_RECORD_OSCILLATOR, record, SETTINGS_OSCILLATOR_V2_BYTES) ==
+                  STORE_OK);
+            restart();
+            CHECK(fake_control_seed_q16 == estimate - 65536 && osc_k_x10() == -200);
+            // A version 2 record of another length: not read.
+            CHECK(store_write(SETTINGS_RECORD_OSCILLATOR, record, SETTINGS_OSCILLATOR_BYTES) ==
+                  STORE_OK);
+            fake_control_seeds = 0;
+            restart();
+            CHECK(fake_control_seeds == 0 && !settings_stats()->oscillator_restored);
+        }
+        // The coefficient learnt: written by itself when it changes, with the
+        // entries as stored, restored at the next start (before the seed, so
+        // the seed is referred with it), and kept by DEFAULTS.
+        {
+            uint32_t saves;
+
+            fake_flash_wipe(0xFFFFU);
+            osc_k_init();
+            osc_k_set_by_hand(-200);
+            restart();
+            settings_epoch_time(true, 1764800000UL);
+            settings_oscillator_temperature(true, 3500);
+            fake_control_tracking(estimate, SETTINGS_OSCILLATOR_TRACK_EPOCHS);
+            settings_service(epoch++, true); // the GNSS entry, with k -20.0
+            saves = settings_stats()->oscillator_k_saves;
+            settings_service(epoch++, true);
+            CHECK(settings_stats()->oscillator_k_saves == saves); // nothing new
+            osc_k_accept(63, true, 1764803600UL); // from by hand: n 3
+            settings_service(epoch++, true);
+            CHECK(settings_stats()->oscillator_k_saves == saves + 1U);
+            settings_service(epoch++, true);
+            CHECK(settings_stats()->oscillator_k_saves == saves + 1U);
+            settings_restore_defaults();
+            osc_k_init(); // as at a start
+            fake_control_seeds = 0;
+            restart();
+            CHECK(osc_k_x10() == osc_k_state()->k_x10 && osc_k_state()->n == 3U &&
+                  osc_k_state()->source == OSC_K_BY_HAND && osc_k_state()->utc == 1764803600UL);
+            CHECK(osc_k_x10() == -112); // -20.0 + 26.3 / 3, rounded
+            // The entry stored with -20.0 at 35.00 C, seeded at T_ref with
+            // the k restored: 5 C x (k - -20) less.
+            CHECK(fake_control_seeds == 1 &&
+                  fake_control_seed_q16 ==
+                      estimate + 4 * 65536 +
+                          osc_ntp_ppb_q16(osc_k_at_ref_with(0, 3500, osc_k_x10()) -
+                                          osc_k_at_ref_with(0, 3500, -200)));
+            osc_k_init();
+            osc_k_set_by_hand(-200);
         }
         // A GNSS entry saved after 10 min is written again once the loop
         // has tracked a day, however little it moved, then not again for so

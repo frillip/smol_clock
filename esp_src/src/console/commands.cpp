@@ -1047,9 +1047,75 @@ static void bare_osc(Stream *output, bool verbose)
     show_pic(output, SML_SHOW_OSC, verbose);
 }
 
+// "+6.3", "-20", "6.25" (rounded to tenths) to 0.1 ppb/C; false if not a
+// number of that form.
+static bool parse_tenths(const char *text, int32_t *tenths)
+{
+    bool negative = false;
+    int32_t whole = 0;
+    int32_t fraction = 0; // hundredths
+    int digits = 0;
+    int places = 0;
+
+    if (*text == '+' || *text == '-')
+    {
+        negative = *text++ == '-';
+    }
+    for (; *text >= '0' && *text <= '9'; text++, digits++)
+    {
+        if (whole > 100000)
+            return false;
+        whole = whole * 10 + (*text - '0');
+    }
+    if (*text == '.')
+    {
+        for (text++; *text >= '0' && *text <= '9'; text++, places++)
+        {
+            if (places < 2)
+                fraction = fraction * 10 + (*text - '0');
+        }
+        if (places == 1)
+            fraction *= 10;
+    }
+    if (*text != '\0' || (digits == 0 && places == 0))
+        return false;
+    *tenths = whole * 10 + (fraction + 5) / 10;
+    if (negative)
+        *tenths = -*tenths;
+    return true;
+}
+
+// The PIC oscillator's temperature coefficient (its sync/osc_k.h): shown,
+// set by hand (learning carries on from it), or forgotten.
+static void osc_k(Stream *output, const Entry *entry, const Value *value)
+{
+    int32_t tenths = 0;
+
+    (void)entry;
+    if (!value->given)
+    {
+        show_pic(output, SML_SHOW_OSC, false);
+        return;
+    }
+    if (strcmp(value->text, "forget") == 0)
+    {
+        request_pic(output, SML_USER_OSC_K, (uint32_t)SML_OSC_K_FORGET << 16, false);
+        return;
+    }
+    if (!parse_tenths(value->text, &tenths) || tenths > 2000 || tenths < -2000)
+    {
+        output->printf("osc k: a coefficient in ppb/C, -200 to +200 (e.g. +6.3), or forget\n");
+        return;
+    }
+    request_pic(output, SML_USER_OSC_K,
+                ((uint32_t)SML_OSC_K_SET << 16) | (uint16_t)(int16_t)tenths, false);
+}
+
 static const Entry osc_entries[] = {
     {"baseline", VALUE_NUMBER, NULL, 1, UINT32_MAX, "<Hz>",
      "Oscillator baseline (FCY), within 1000 ppm of 40 MHz", osc_baseline},
+    {"k", VALUE_WORDS, NULL, 0, 0, "[<ppb/C>|forget]",
+     "Temperature coefficient (learnt): set by hand, or forget", osc_k},
 };
 
 static void bare_gnss(Stream *output, bool verbose)

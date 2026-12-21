@@ -427,6 +427,13 @@ void settings_print_oscillator(bool verbose)
 }
 
 
+void osc_k_print(bool verbose)
+{
+    (void)verbose;
+    note("osc-k");
+}
+
+
 void osc_ntp_print(bool verbose)
 {
     (void)verbose;
@@ -1161,7 +1168,7 @@ int main(void)
             {SML_SHOW_TZ, ""},                                      // timezone.c itself, to stdout
             {SML_SHOW_DISPLAY, "brightness controls alarm "}, // the counters: verbose
             {SML_SHOW_RTC, "pcf8563 rtc-source "},
-            {SML_SHOW_OSC, "oscillator osc-ntp "},
+            {SML_SHOW_OSC, "oscillator osc-k osc-ntp "},
             {SML_SHOW_GNSS, "gnss "},
             {SML_SHOW_SENSORS, "light env "},
         };
@@ -1198,7 +1205,7 @@ int main(void)
             // In order: the synchroniser first, the sensors after the
             // oscillator, before the receiver.
             CHECK(strncmp(printed, "sync settings ", 14) == 0 &&
-                  strstr(printed, "oscillator osc-ntp light env gnss") != NULL);
+                  strstr(printed, "oscillator osc-k osc-ntp light env gnss") != NULL);
             CHECK(steps == 10 && print_queue_stats()->most == 1);
             printed[0] = '\0';
             CHECK(esp_report_queue(SML_SHOW_ALL, true));

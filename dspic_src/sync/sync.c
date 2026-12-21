@@ -178,9 +178,8 @@ static void judge_sources(const TimingSnapshot *snapshot, uint32_t now_ms)
 
 
 /* u0 + f.t + w.sqrt(t), and with a temperature every second A.t^2/2 +
- * e.sum|dT|: A in
- * ppb a day, A.t^2/2 ns = A x t^2 / (2 x 86400); the correction's share,
- * from Q16 ticks a second summed over seconds, x 25 ns a tick. Without:
+ * e.sum|dT|: A in ppb a day, A.t^2/2 ns = A x t^2 / (2 x 86400); e in
+ * ppb/C (osc_k.h) and the sum in 0.01 C s, e x sum / 100 ns. Without:
  * D.t^2/2, D in ppt/s: D x t^2 / 2000 ns. */
 static void update_holdover_bound(void)
 {
@@ -198,9 +197,7 @@ static void update_holdover_bound(void)
     if (holdover->temperature)
     {
         bound += (SYNC_HOLDOVER_AGEING_PPB_PER_DAY * age * age) / (2U * 86400U) +
-                 (holdover->tcomp_sum_q16 * SYNC_CAPTURE_RESOLUTION_NS *
-                  SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) /
-                     (100U * 65536U);
+                 (holdover->temperature_sum * osc_k_e_ppb_per_c()) / 100U;
     }
     else
     {
@@ -689,7 +686,7 @@ static void follow_holdover(const EpochUpdate *update)
             holdover->wander_ns = SYNC_HOLDOVER_WANDER_GNSS_MEAN;
         }
         holdover->temperature = true;
-        holdover->tcomp_sum_q16 = 0;
+        holdover->temperature_sum = 0;
     }
     else if (holdover->ready && holdover->age < UINT32_MAX)
     {
@@ -699,9 +696,9 @@ static void follow_holdover(const EpochUpdate *update)
         {
             holdover->root++;
         }
-        if (epoch_control_tcomp_change_q16(&change))
+        if (epoch_control_temperature_change(&change))
         {
-            holdover->tcomp_sum_q16 += (uint64_t)(change < 0 ? -(int64_t)change : (int64_t)change);
+            holdover->temperature_sum += (uint64_t)(change < 0 ? -(int64_t)change : (int64_t)change);
         }
         else
         {

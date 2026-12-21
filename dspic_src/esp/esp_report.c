@@ -21,6 +21,7 @@
 #include "../platform/time_ms.h"
 #include "../platform/version.h"
 #include "../settings/settings.h"
+#include "../sync/osc_k.h"
 #include "../sync/osc_ntp.h"
 #include "../sync/source_rtc.h"
 #include "../sync/sync_report.h"
@@ -1001,6 +1002,7 @@ bool esp_report_show(uint32_t topic, bool verbose, uint32_t now_ms)
             return true;
         case SML_SHOW_OSC:
             settings_print_oscillator(verbose);
+            osc_k_print(verbose);
             osc_ntp_print(verbose);
             return true;
         case SML_SHOW_GNSS: gnss_print(now_ms, verbose); return true;
@@ -1042,6 +1044,7 @@ static void all_step(uint32_t now_ms, uint16_t section, bool verbose)
         case ALL_RTC: (void)esp_report_show(SML_SHOW_RTC, verbose, now_ms); break;
         case ALL_OSC:
             settings_print_oscillator(verbose);
+            osc_k_print(verbose);
             osc_ntp_print(verbose);
             break;
         case ALL_SENSORS: (void)esp_report_show(SML_SHOW_SENSORS, verbose, now_ms); break;

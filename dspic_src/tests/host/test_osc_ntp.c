@@ -252,8 +252,8 @@ static void temperature(void)
     CHECK(osc_ntp_ppb_q16(25) == 65536 && osc_ntp_ppb_q16(-25) == -65536);
     CHECK(osc_ntp_q16_ppb(65536) == 25 && osc_ntp_q16_ppb(osc_ntp_ppb_q16(-2326)) == -2326);
     CHECK(osc_ntp_tcomp_q16(OSC_T_REF_CENTIC) == 0 &&
-          osc_ntp_tcomp_q16(OSC_T_REF_CENTIC + 100) == osc_ntp_ppb_q16(OSC_TCOMP_PPB_PER_C));
-    CHECK(osc_ntp_at_ref(-2000, OSC_T_REF_CENTIC + 500) == -2000 - OSC_TCOMP_PPB_PER_C * 5);
+          osc_ntp_tcomp_q16(OSC_T_REF_CENTIC + 100) == osc_ntp_ppb_q16(-20));
+    CHECK(osc_ntp_at_ref(-2000, OSC_T_REF_CENTIC + 500) == -2000 + 20 * 5);
     sim.jitter = 0;
     CHECK(!osc_ntp_hold_q16(sim.now_ms, &hold));
     // A day of a 6 C swing, an hour each way, the oscillator following it
@@ -265,7 +265,7 @@ static void temperature(void)
         int32_t centic = 3000 + (int32_t)(phase < 3600U ? phase : 7200U - phase) / 6;
 
         sim.temperature = centic;
-        sim.offset_ticks = (-2000.0 + OSC_TCOMP_PPB_PER_C * (centic - 3000) / 100.0) *
+        sim.offset_ticks = (-2000.0 - 20.0 * (centic - 3000) / 100.0) *
                            TIMING_NOMINAL_TICKS / 1e9;
         run(&sim, 1);
     }
@@ -407,8 +407,34 @@ static void confirmation(void)
 }
 
 
+// A new coefficient (osc_k_take_change, main.c): the combined estimate and
+// the latest window re-referred, as if they had been made with it.
+static void k_change(void)
+{
+    const OscNtpState *state = osc_ntp_state();
+    int32_t estimate = state->estimate_ppb;
+    int32_t at = state->estimate_centic;
+
+    printf("A new coefficient: the estimates re-referred\n");
+    CHECK(state->windows != 0U && at > 3000);
+    // From -20 to +6 ppb/C: at T_ref, 26 ppb/C x (T - T_ref) less.
+    osc_k_set_by_hand(60);
+    osc_ntp_k_changed(-200, 60);
+    printf("  estimate %ld -> %ld ppb at T_ref (combined at %ld)\n", (long)estimate,
+           (long)state->estimate_ppb, (long)at);
+    CHECK(labs((long)(state->estimate_ppb - (estimate - 26 * (at - 3000) / 100))) <= 1);
+    CHECK(state->last_ref_ppb == osc_k_at_ref(state->last_ppb, state->last_temperature_centic));
+    // And back: as it was.
+    osc_k_set_by_hand(-200);
+    osc_ntp_k_changed(60, -200);
+    CHECK(labs((long)(state->estimate_ppb - estimate)) <= 1);
+}
+
+
 int main(void)
 {
+    osc_k_init();
+    osc_k_set_by_hand(-200); // -20.0 ppb/C, as the figures below
     srand(1);
     steady();
     left_out();
@@ -416,6 +442,7 @@ int main(void)
     limits();
     reference_changes();
     temperature();
+    k_change();
     confirmation();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

@@ -27,7 +27,7 @@
  * The oscillator's frequency is kept too, so the next start runs at it
  * from the first second rather than at nominal: free running before any
  * source is found, and an NTP-only start steps with it. Two entries, each
- * referred to OSC_T_REF_CENTIC with OSC_TCOMP_PPB_PER_C (sync/osc_ntp.h),
+ * referred to OSC_T_REF_CENTIC with the coefficient then (sync/osc_k.h),
  * and stamped with the UTC second they were written:
  *  - GNSS: the control loop's Kalman estimate, at the board temperature
  *    then. Written once the loop has tracked a reference that teaches it
@@ -111,13 +111,18 @@
 // The oscillator record: version, flags (0), then the GNSS and the NTP
 // entries, SETTINGS_OSC_ENTRY_BYTES each: frequency (period - nominal, Q16
 // ticks, at T_ref if SETTINGS_OSC_TEMPERATURE), the coefficient it was
-// referred with (ppb/C, i16), the board temperature it was measured at
+// referred with (0.1 ppb/C, i16), the board temperature it was measured at
 // (0.01 C, i16), its uncertainty (ppb, u16), flags (SETTINGS_OSC_*, u16),
 // the UTC second written (u32), and its span (GNSS: epochs tracked, NTP:
-// windows combined; u32). Version 1: version, flags, the Kalman estimate,
-// epochs tracked (12 bytes).
-#define SETTINGS_OSCILLATOR_VERSION      2U
-#define SETTINGS_OSCILLATOR_BYTES        44U
+// windows combined; u32). Then the coefficient learnt (sync/osc_k.h): k
+// (0.1 ppb/C, i16), the estimates it carries (u8), its source (u8,
+// OscKSource), the UTC second of the latest (u32); kept by DEFAULTS, it is
+// the oscillator's. Version 2: the entries alone, coefficients in whole
+// ppb/C, nothing learnt (44 bytes). Version 1: version, flags, the Kalman
+// estimate, epochs tracked (12 bytes).
+#define SETTINGS_OSCILLATOR_VERSION      3U
+#define SETTINGS_OSCILLATOR_BYTES        52U
+#define SETTINGS_OSCILLATOR_V2_BYTES     44U
 #define SETTINGS_OSCILLATOR_V1_BYTES     12U
 #define SETTINGS_OSC_ENTRY_BYTES         20U
 #define SETTINGS_OSC_VALID               0x0001U
@@ -157,7 +162,7 @@ typedef struct
 {
     uint16_t flags;           // SETTINGS_OSC_*
     int32_t offset_q16;       // at T_ref if SETTINGS_OSC_TEMPERATURE, else as measured
-    int16_t ppb_per_c;        // the coefficient it was referred with
+    int16_t k_x10;            // the coefficient it was referred with, 0.1 ppb/C
     int16_t centic;           // the board temperature it was measured at
     uint16_t uncertainty_ppb;
     uint32_t utc_seconds;     // when written
@@ -178,6 +183,7 @@ typedef struct
     uint32_t timezone_saves;
     uint32_t oscillator_saves;     // GNSS entries written
     uint32_t oscillator_ntp_saves; // NTP entries written
+    uint32_t oscillator_k_saves;   // the coefficient written by itself
     uint32_t rtc_saves;
     uint32_t position_saves;
     uint32_t save_failures;

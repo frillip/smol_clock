@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.14 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 14) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.15 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 15) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -725,7 +725,7 @@ For statistics: the loop's estimate (learnt from the source it steers to, GNSS o
 | 46 | ntp_block_centic | i16 | … over the latest block |
 | 48 | ntp_counted_s | u32 | Seconds counted against NTP since the PIC started |
 
-The reference temperature is the V2+ PIC's, 30.00 °C, and its coefficient -20 ppb/°C: f(30 °C) = f(T) + 20 ppb/°C × (T − 30 °C). The ESP can refer the other figures with their temperatures in the same way.
+The reference temperature is the V2+ PIC's, 30.00 °C, with its oscillator's coefficient k: f(30 °C) = f(T) − k × (T − 30 °C). k is learnt per board while the PIC tracks GNSS (2.15: shown by `osc`, set by hand or forgotten with `OSC_K`), and is 0 until learnt; it is not in this message, so the ESP should not refer the other figures itself.
 
 The NTP figures are the oscillator's ticks between the ESP's PPS edges, while the ESP says its NTP time is good and has not just changed its reference (TIME-NTP, TIME-ESP); the V2+ PIC's `osc` shows them and why seconds were left out. The PIC sends STAT-OSC every epoch numbered 3 more than a multiple of 10, and on `REQUEST_MESSAGE`. The ESP shows it in its status: `Osc:      NTP -2.349 ppm over 6.0 h, estimate -2.326 ppm at T_ref (3 windows), HOLDING; stored -1.891 ppm (GNSS)`.
 
@@ -760,6 +760,7 @@ Commands run by the PIC:
 | 0x0031 | `RESET` | — | ✓ ACK, flush, then software reset |
 | 0x0032 | `ENTER_BOOTLOADER` | — | ✓ ACK, then a reset into the SPL, which starts `HELD` ([Entering the SPL](#entering-the-spl)). NACK BUSY while a settings save is pending, NACK STATE without the IPL's mailbox or a usable SPL (intact and not rejected) |
 | 0x0040 | `GNSS` | `SML_GNSS_*` | ✓ (2.11) The receiver's configuration (below). ACCEPTED, then the report as STAT-DEBUG text, then ACK, or NACK `VERIFY` (the receiver refused, did not answer, or read back otherwise) or `STORAGE` (save: the flash layer refused, RAM and BBR set). Within about 4 s of the ACCEPTED. At once: NACK `BUSY` while one is under way, `STATE` with no receiver identified, `UNSUPPORTED` for a receiver whose keys are not known, `ARGUMENT` for another operation. The resets (2.12): no ACCEPTED, ACK once sent (with a STAT-DEBUG line saying so), or at once NACK `BUSY` (a configuration operation under way, or the UART full) or `STATE`; the fix's loss and return follow as STAT-DEBUG text, unasked but for this command. Aiding (2.13): ACK once done, or at once NACK `BUSY` (a configuration operation under way) or `STATE` (`SML_GNSS_AID` with no receiver identified); what is sent and the receiver's answers follow as STAT-DEBUG text |
+| 0x0050 | `OSC_K` | `SML_OSC_K_*` << 16 \| k | ✓ (2.15) The oscillator's temperature coefficient: `SET` 1 with k in 0.1 ppb/°C (i16, -2000 to +2000) taken as k with the weight of 2 estimates, learning carrying on from it; `FORGET` 2 (k 0) back to nothing learnt. The result printed as STAT-DEBUG text, then ACK; NACK `ARGUMENT` out of range or for another operation |
 
 `SHOW` topics:
 

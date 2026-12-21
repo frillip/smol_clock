@@ -41,6 +41,7 @@
 #include "platform/fault.h"
 #include "platform/system.h"
 #include "settings/settings.h"
+#include "sync/osc_k.h"
 #include "sync/osc_ntp.h"
 #include "sync/source_ntp.h"
 #include "sync/source_rtc.h"
@@ -282,6 +283,29 @@ static void prepare_display(void)
 
 // Once per epoch, 1 ms after it: measure, steer, label the second, tell the
 // ESP, render the next second, and report.
+// The oscillator's temperature coefficient (osc_k.h): a fit of the loop's
+// blocks when due (a few ms of soft floating point, once in 4 h), in the
+// epoch's quiet slot; and osc_ntp's estimate re-referred when it changes
+// (learnt, or set by hand through esp_link).
+static void learn_k(void)
+{
+    const SyncTime *time = &sync_status()->time;
+    uint8_t count;
+    uint8_t first;
+    uint32_t closed;
+    const OscKBlock *ring = epoch_control_mean_ring(&count, &first, &closed);
+    int32_t old_x10;
+    int32_t new_x10;
+
+    osc_k_window(ring, EPOCH_MEAN_RING_BLOCKS, first, count, closed, time->known,
+                 time->utc_seconds);
+    if (osc_k_take_change(&old_x10, &new_x10))
+    {
+        osc_ntp_k_changed(old_x10, new_x10);
+    }
+}
+
+
 static void run_epoch(const TimingSnapshot *snapshot)
 {
     SyncUpdate update;
@@ -299,11 +323,12 @@ static void run_epoch(const TimingSnapshot *snapshot)
         epoch_control_set_hold(hold, hold_q16);
     }
     {
-        // GNSS holdover: the temperature's effect on the oscillator now.
+        // GNSS holdover: the board temperature now (the coefficient's
+        // effect of it, osc_k.h).
         int32_t centic = 0;
         bool known = osc_ntp_temperature_now(scheduler_now_ms(), &centic);
 
-        epoch_control_set_tcomp(known, known ? osc_ntp_tcomp_q16(centic) : 0);
+        epoch_control_set_temperature(known, centic);
     }
     // Holdover checked against NTP at each of its updates, when confirmed.
     sync_set_ntp_check(osc_ntp_esp_confirmed(scheduler_now_ms()), source_ntp_state()->updates);
@@ -502,6 +527,7 @@ int main(void)
     sync_init();
     sync_tuning_init();
     osc_ntp_init();
+    osc_k_init(); // before the settings: they restore it
     timing_init(&capture_sync);
     gnss_init(FCY, epoch_timer_ms());
     // The RTC: its reads stamped on the capture timebase, so the RTC source
@@ -633,6 +659,7 @@ int main(void)
 
         if (scheduler_due(&settings_store))
         {
+            learn_k();
             // Not while the SPL writer is erasing, committing or confirming.
             settings_service(scheduler_epoch(), flash_quiet() && !spl_writer_owns_flash());
         }

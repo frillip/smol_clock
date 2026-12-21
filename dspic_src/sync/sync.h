@@ -22,9 +22,11 @@
  *                  left by that source (SYNC_HOLDOVER_FREQUENCY_*), w the
  *                  oscillator's wander from a held 6 h mean
  *                  (SYNC_HOLDOVER_WANDER_GNSS_MEAN), A the oscillator's
- *                  ageing (SYNC_HOLDOVER_AGEING_PPB_PER_DAY) and the last
- *                  term a share (SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) of the
- *                  temperature correction made each second since. Without
+ *                  ageing (SYNC_HOLDOVER_AGEING_PPB_PER_DAY) and in the
+ *                  last e the uncertainty of the oscillator's temperature
+ *                  coefficient (osc_k_e_ppb_per_c: 50 ppb/C with nothing
+ *                  learnt, then 6, then 3) times |T - T then| each second
+ *                  since. Without
  *                  a temperature at any second of it, D.t^2/2 instead of
  *                  the last two, D the drift rate the temperature can cause
  *                  (SYNC_HOLDOVER_DRIFT_PPT_PER_S). A candidate once the
@@ -252,14 +254,6 @@ typedef enum
 #ifndef SYNC_HOLDOVER_AGEING_PPB_PER_DAY
 #define SYNC_HOLDOVER_AGEING_PPB_PER_DAY 2UL
 #endif
-/* The temperature correction's own error, as a share of it: on the virtual
- * holdovers above, k -17.5 to -22.5 ppb/C do about as well as -20 (24 h
- * RMS 395-529 us) and -25 worse (696 us); 15 % is 3 ppb/C. The normal
- * heating cycles are inside w; this covers a larger or longer excursion
- * from the temperature at the loss. */
-#ifndef SYNC_HOLDOVER_TCOMP_ERROR_PERCENT
-#define SYNC_HOLDOVER_TCOMP_ERROR_PERCENT 15UL
-#endif
 /* Without a temperature: the drift the board's heating cycles can cause,
  * ~1 C an hour at -20 ppb/C. */
 #ifndef SYNC_HOLDOVER_DRIFT_PPT_PER_S
@@ -333,8 +327,8 @@ typedef struct
     uint32_t wander_ns;    // the oscillator's wander from a held mean, ns/sqrt(s)
     uint32_t root;         // floor(sqrt(age)), kept as age grows
     bool temperature;      // a temperature every second since: ageing and the
-                           // correction's share, not the drift term
-    uint64_t tcomp_sum_q16; // sum of |the correction| each second, Q16 ticks
+                           // coefficient's uncertainty, not the drift term
+    uint64_t temperature_sum; // sum of |T now - T then| each second, 0.01 C s
     uint32_t bound_ns;     // the bound now
 } SyncHoldover;
 

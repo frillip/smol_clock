@@ -70,8 +70,24 @@ static int64_t divide_rounded(int64_t numerator, int64_t denominator)
 
 int32_t osc_ntp_at_ref(int32_t ppb, int32_t centic)
 {
-    return ppb - (int32_t)divide_rounded((int64_t)OSC_TCOMP_PPB_PER_C * (centic - OSC_T_REF_CENTIC),
-                                         100);
+    return osc_k_at_ref(ppb, centic);
+}
+
+
+void osc_ntp_k_changed(int32_t old_x10, int32_t new_x10)
+{
+    // At T_ref by the old k, back to the temperature and on by the new one.
+    if (state.windows != 0U)
+    {
+        state.estimate_ppb = osc_k_at_ref_with(
+            state.estimate_ppb + (int32_t)divide_rounded(
+                                     (int64_t)old_x10 * (state.estimate_centic - OSC_T_REF_CENTIC), 1000),
+            state.estimate_centic, new_x10);
+    }
+    if (state.windows != 0U && state.last_temperature_valid)
+    {
+        state.last_ref_ppb = osc_k_at_ref_with(state.last_ppb, state.last_temperature_centic, new_x10);
+    }
 }
 
 
@@ -92,10 +108,7 @@ int32_t osc_ntp_q16_ppb(int32_t offset_q16)
 
 int32_t osc_ntp_tcomp_q16(int32_t centic)
 {
-    // k x dT / 100 ppb, as Q16 ticks, in one rounding.
-    return (int32_t)divide_rounded((int64_t)OSC_TCOMP_PPB_PER_C * (centic - OSC_T_REF_CENTIC) *
-                                       (int64_t)(TIMING_NOMINAL_TICKS / 1000UL) * 65536,
-                                   100000000);
+    return osc_k_tcomp_q16(centic);
 }
 
 
@@ -116,6 +129,7 @@ bool osc_ntp_temperature_now(uint32_t now_ms, int32_t *centic)
 static void close_window(void)
 {
     int32_t ppb = osc_ntp_ppb(&state.window);
+    int32_t centic = OSC_T_REF_CENTIC; // none: taken as at T_ref, as before
     int32_t weight;
 
     state.windows++;
@@ -125,6 +139,7 @@ static void close_window(void)
     if (state.last_temperature_valid)
     {
         ppb = osc_ntp_at_ref(ppb, state.last_temperature_centic);
+        centic = state.last_temperature_centic;
     }
     state.last_ref_ppb = ppb;
     weight = state.windows < (uint32_t)OSC_NTP_WEIGHT_LIMIT ? (int32_t)state.windows
@@ -132,10 +147,12 @@ static void close_window(void)
     if (state.windows == 1U)
     {
         state.estimate_ppb = ppb;
+        state.estimate_centic = centic;
     }
     else
     {
         state.estimate_ppb += (ppb - state.estimate_ppb) / weight;
+        state.estimate_centic += (centic - state.estimate_centic) / weight;
     }
     memset(&state.window, 0, sizeof(state.window));
 }
@@ -576,6 +593,8 @@ void osc_ntp_print(bool verbose)
                (unsigned long)state.out_of_range, (unsigned long)state.no_temperature);
         printf("  Referred to ");
         print_celsius(OSC_T_REF_CENTIC);
-        printf(" at %ld ppb/C\r\n", (long)OSC_TCOMP_PPB_PER_C);
+        printf(" at ");
+        osc_k_print_x10(osc_k_x10());
+        printf(" ppb/C\r\n");
     }
 }

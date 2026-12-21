@@ -3,6 +3,10 @@
  * Draft for manual review. Payloads other than TIME-AUTH are provisional.
  * Specification: common/SML_PROTOCOL.md. This header is the single shared
  * copy for the dsPIC and the ESP32; do not fork it.
+ * 2026-12-21 (2.15): CMD-USER SML_USER_OSC_K (arg SML_OSC_K_SET << 16 | k
+ * in 0.1 ppb/C, or SML_OSC_K_FORGET << 16): the PIC oscillator's
+ * temperature coefficient, learnt per board on GNSS, set by hand or
+ * forgotten.
  * 2026-12-17 (2.14): SML-STAT-UPDATE (ESP->PIC, on change and every 10 s):
  * the ESP's updates as its menu shows them (state, the last check's result
  * and time, the versions offered, progress, auto and its hour). CMD-USER
@@ -105,7 +109,7 @@
 #define SML_TZ_TRANSITION_MAX 8U
 #define SML_SETTINGS_SCHEMA   1U
 #define SML_PROTOCOL_MAJOR    2U
-#define SML_PROTOCOL_MINOR    14U
+#define SML_PROTOCOL_MINOR    15U
 
 #define SML_CLASS_TIME 0x10U
 #define SML_CLASS_TZ   0x20U
@@ -1201,6 +1205,12 @@ typedef struct
 #define SML_USER_RESET             0x0031U
 #define SML_USER_ENTER_BOOTLOADER  0x0032U
 #define SML_USER_GNSS              0x0040U // arg: SML_GNSS_*; ACCEPTED, report, answer (2.11)
+#define SML_USER_OSC_K             0x0050U // arg: SML_OSC_K_* << 16 | k (0.1 ppb/C, i16) (2.15)
+// SML_USER_OSC_K: the oscillator's temperature coefficient (dsPIC
+// sync/osc_k.h), set by hand (learning carries on from it, as 2 estimates)
+// or forgotten (nothing learnt: k 0). Printed as STAT-DEBUG; ACK.
+#define SML_OSC_K_SET    1U
+#define SML_OSC_K_FORGET 2U
 // Run by the ESP.
 #define SML_USER_ESP_FIRST         0x8000U // codes from here run on the ESP
 #define SML_USER_ESP_SAVE          0x8010U // save the ESP's settings

@@ -38,13 +38,18 @@
 #include "servo.h"
 #include "kalman.h"
 #include "timing.h"
+#include "../sync/osc_k.h"
 
 /*
  * Holdover after a profile that teaches the filter (GNSS): the loop's
- * frequency (the Kalman estimate less the servo integral) referred to the
- * reference temperature (epoch_control_set_tcomp), averaged in blocks of
- * EPOCH_MEAN_BLOCK_EPOCHS measured epochs, the latest EPOCH_MEAN_BLOCKS kept
- * (6 h). Holdover holds their mean at the temperature now, as NTP holdover
+ * frequency (the Kalman estimate less the servo integral) and the board
+ * temperature (epoch_control_set_temperature), averaged in blocks of
+ * EPOCH_MEAN_BLOCK_EPOCHS measured epochs, the latest EPOCH_MEAN_RING_BLOCKS
+ * kept (12 h): the latest EPOCH_MEAN_BLOCKS (6 h) for holdover, all of them
+ * for learning the oscillator's temperature coefficient (sync/osc_k.h).
+ * Kept as measured, not referred: the coefficient is applied when used, so
+ * a new one leaves nothing referred with the old. Holdover holds the
+ * latest 6 h's mean at the temperature now, as NTP holdover
  * holds osc_ntp's: the frequency at the moment of loss is one sample of a
  * value the board's heating cycles move by tens of ppb within minutes. On
  * the GNSS clock's 38 h (2026-12-04/06), holding the 6 h mean left a phase
@@ -59,6 +64,9 @@
 #endif
 #ifndef EPOCH_MEAN_BLOCKS
 #define EPOCH_MEAN_BLOCKS 36U
+#endif
+#ifndef EPOCH_MEAN_RING_BLOCKS
+#define EPOCH_MEAN_RING_BLOCKS OSC_K_WINDOW_BLOCKS
 #endif
 #ifndef EPOCH_MEAN_SETTLE_EPOCHS
 #define EPOCH_MEAN_SETTLE_EPOCHS 600U
@@ -140,26 +148,29 @@ typedef struct
     int32_t hold_offset_q16;
     bool holding; // the latest period requested is it
 
-    // The board temperature's effect on the oscillator, Q16 ticks against
-    // the reference temperature (epoch_control_set_tcomp), now and at the
+    // The board temperature (epoch_control_set_temperature), now and at the
     // latest epoch with a usable reference: holdover after a profile that
-    // teaches the filter (GNSS) adds the difference to the Kalman estimate,
-    // which is the frequency at that epoch's temperature.
-    bool tcomp_valid;
-    int32_t tcomp_q16;
-    bool tcomp_reference_valid;
-    int32_t tcomp_reference_q16;
-    bool tcomp_change_valid;    // both known: holdover's temperature change
-    int32_t holdover_tcomp_q16; // tcomp now less at the reference (0 without both)
+    // teaches the filter (GNSS) adds the coefficient's effect of the
+    // difference to the Kalman estimate, which is the frequency at that
+    // epoch's temperature.
+    bool temperature_valid;
+    int32_t temperature_centic;
+    bool reference_temperature_valid;
+    int32_t reference_centic;
 
-    // The loop's frequency at the reference temperature, for holdover after
-    // a profile that teaches the filter (EPOCH_MEAN_*): the block being
-    // filled, and the latest closed, oldest overwritten.
+    // The loop's frequency and the board temperature, for holdover after a
+    // profile that teaches the filter and for learning the coefficient
+    // (EPOCH_MEAN_*): the block being filled, and the latest closed, oldest
+    // overwritten.
+    uint32_t mean_clock;   // epochs since the loop restarted, every one
     int64_t mean_sum_q16;
+    int32_t mean_centic_sum;
     uint16_t mean_count;
-    uint8_t mean_blocks; // closed, up to EPOCH_MEAN_BLOCKS
-    uint8_t mean_next;   // the next to overwrite
-    int32_t mean_block_q16[EPOCH_MEAN_BLOCKS];
+    uint32_t mean_open;    // mean_clock at the block's first epoch
+    uint8_t mean_blocks;   // closed, up to EPOCH_MEAN_RING_BLOCKS
+    uint8_t mean_next;     // the next to overwrite
+    uint32_t mean_closed;  // since the loop restarted
+    OscKBlock mean_ring[EPOCH_MEAN_RING_BLOCKS];
     bool holding_mean; // the latest period requested is the mean at T now
 
     uint32_t filtered_pps_period; // Kalman estimate, whole ticks
@@ -233,13 +244,12 @@ void epoch_control_seed(int32_t offset_q16);
 void epoch_control_set_hold(bool valid, int32_t offset_q16);
 // The latest period requested was the hold.
 bool epoch_control_holding_ntp(void);
-// Each epoch, before epoch_control_update(): the board temperature's effect
-// on the oscillator now, Q16 ticks (osc_ntp_tcomp_q16: OSC_TCOMP_PPB_PER_C x
-// (T - T_ref)); not valid without a temperature. Holdover from GNSS holds
-// the mean (EPOCH_MEAN_*) plus this; without a block yet, the Kalman
-// estimate plus how far this has moved since the last epoch with a usable
-// reference: rate only, as the temperature changes.
-void epoch_control_set_tcomp(bool valid, int32_t tcomp_q16);
+// Each epoch, before epoch_control_update(): the board temperature (0.01
+// C); not valid without one. Holdover from GNSS holds the mean (EPOCH_MEAN_*)
+// at it by the coefficient (osc_k_tcomp_q16); without a block yet, the
+// Kalman estimate plus the coefficient's effect of how far it has moved
+// since the last epoch with a usable reference: rate only.
+void epoch_control_set_temperature(bool valid, int32_t centic);
 // Holdover now would hold the hold: there is one, and the profile never
 // teaches the filter (sync.c: the holdover bound).
 bool epoch_control_hold_available(void);
@@ -247,15 +257,23 @@ bool epoch_control_hold_available(void);
 // filter, a block is closed and there is a temperature now (sync.c: the
 // holdover bound).
 bool epoch_control_mean_available(void);
-// The mean of the closed blocks, Q16 ticks at the reference temperature,
-// and how many; false with none.
+// The mean of the latest EPOCH_MEAN_BLOCKS closed, Q16 ticks at the
+// reference temperature by the coefficient now, and how many; false with
+// none.
 bool epoch_control_mean_q16(int32_t *offset_q16, uint8_t *blocks);
+// The ring of blocks (EPOCH_MEAN_RING_BLOCKS), for learning the coefficient:
+// how many are closed, the oldest's index, and how many have closed since
+// the loop restarted.
+const OscKBlock *epoch_control_mean_ring(uint8_t *count, uint8_t *first, uint32_t *closed);
 // The latest period requested was the mean.
 bool epoch_control_holding_mean(void);
 // The temperature's effect now less at the latest epoch with a usable
-// reference, Q16 ticks: false unless both are known (sync.c: the holdover
-// bound allows for an error in the coefficient in proportion to it).
+// reference, Q16 ticks by the coefficient now: false unless both are known.
 bool epoch_control_tcomp_change_q16(int32_t *change_q16);
+// The temperature now less at that epoch, 0.01 C: false unless both are
+// known (sync.c: the holdover bound allows for an error in the coefficient
+// in proportion to it).
+bool epoch_control_temperature_change(int32_t *centic);
 
 // The offset from nominal the loop would hold in holdover now: the hold
 // (above), the mean at the temperature now, or the Kalman estimate less the

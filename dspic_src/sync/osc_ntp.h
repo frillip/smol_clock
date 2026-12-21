@@ -38,9 +38,10 @@
  * board temperature (the BME280): a second counts only with a temperature
  * under OSC_NTP_TEMPERATURE_MS old, so the mean of the seconds' temperatures
  * is exact and the sum can be referred to OSC_T_REF_CENTIC with the
- * oscillator's coefficient, OSC_TCOMP_PPB_PER_C, whole: f(T_ref) = f(mean
- * T) - k x (mean T - T_ref). Estimates are combined, and stored
- * (settings.h), at T_ref.
+ * oscillator's coefficient, k (osc_k.h, learnt on GNSS per board), whole:
+ * f(T_ref) = f(mean T) - k x (mean T - T_ref). Estimates are combined, and
+ * stored (settings.h), at T_ref, the combined temperature kept beside so a
+ * new k re-refers them (osc_ntp_k_changed).
  *
  * NTP holdover (epoch_control_set_hold, main.c): once the blocks span 6 h,
  * the mean at T_ref brought to the board temperature now. Rate only.
@@ -55,6 +56,7 @@
 #include <stdint.h>
 
 #include "../../common/sml_proto.h"
+#include "osc_k.h"
 
 #define OSC_NTP_BLOCK_SECONDS  600UL   // 10 min
 #define OSC_NTP_BLOCKS         36U     // 6 h of blocks: the running mean
@@ -66,12 +68,9 @@
 // A board temperature counts for this long after its reading.
 #define OSC_NTP_TEMPERATURE_MS 120000UL
 
-// The oscillator's temperature coefficient, ppb/C (+ = fast when warmer),
-// and the temperature its frequency is referred to. One SG-8101CB for every
-// V2: -18 ppb/C from the GNSS clock's Kalman, -25 from the NTP-only clock's
-// NTP blocks, over a night of 30-36 C (2026-12-04); -25.5 in November.
-#define OSC_TCOMP_PPB_PER_C (-20L)
-#define OSC_T_REF_CENTIC    3000L
+// The temperature the oscillator's frequency is referred to (its
+// coefficient: osc_k.h).
+#define OSC_T_REF_CENTIC OSC_K_T_REF_CENTIC
 
 // One TIME-NTP, and the edge it labels.
 typedef struct
@@ -129,6 +128,7 @@ typedef struct
     int32_t last_temperature_centic;
     int32_t last_ref_ppb; // ... at OSC_T_REF_CENTIC
     int32_t estimate_ppb; // combined, at OSC_T_REF_CENTIC
+    int32_t estimate_centic; // ... the windows' temperatures combined alike (T_ref for one without)
 
     bool have_previous;
     uint32_t previous_edge;
@@ -158,13 +158,17 @@ bool osc_ntp_esp_confirmed(uint32_t now_ms);
 
 // The mean over the blocks kept: false with none.
 bool osc_ntp_mean(int32_t *ppb, uint32_t *seconds);
-// ppb at its mean temperature (centic) referred to OSC_T_REF_CENTIC.
+// ppb at its mean temperature (centic) referred to OSC_T_REF_CENTIC by k
+// now (osc_k_at_ref).
 int32_t osc_ntp_at_ref(int32_t ppb, int32_t centic);
+// k has changed (osc_k_take_change, main.c): the estimates referred with
+// the old one, re-referred with the new.
+void osc_ntp_k_changed(int32_t old_x10, int32_t new_x10);
 // ppb a second as Q16 ticks (period - nominal), rounded, and back.
 int32_t osc_ntp_ppb_q16(int32_t ppb);
 int32_t osc_ntp_q16_ppb(int32_t offset_q16);
-// The temperature's effect, OSC_TCOMP_PPB_PER_C x (centic - T_ref), as Q16
-// ticks: add it to a frequency at T_ref for one at centic.
+// The temperature's effect, k x (centic - T_ref), as Q16 ticks
+// (osc_k_tcomp_q16): add it to a frequency at T_ref for one at centic.
 int32_t osc_ntp_tcomp_q16(int32_t centic);
 // The board temperature, if under OSC_NTP_TEMPERATURE_MS old.
 bool osc_ntp_temperature_now(uint32_t now_ms, int32_t *centic);

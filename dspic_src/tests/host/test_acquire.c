@@ -83,9 +83,11 @@ typedef struct
 
 // The temperature's effect handed to the loop every epoch of run() (GNSS
 // holdover's correction), when set.
+// The board temperature given each epoch of a run (0.01 C), with k -20.0
+// ppb/C set by hand in main(): 1 C is -20 ppb, -0.8 ticks a second.
 static bool run_tcomp;
-static int32_t run_tcomp_q16;
-static int32_t run_tcomp_alternate; // not 0: every other 10 epochs, this instead
+static int32_t run_centic;
+static int32_t run_centic_alternate; // not 0: every other 10 epochs, this instead
 
 static Result run(double jitter_ticks, unsigned seed, Disturbance kind, double size_ticks)
 {
@@ -161,9 +163,9 @@ static Result run(double jitter_ticks, unsigned seed, Disturbance kind, double s
         if (epoch_control_state()->state == EPOCH_STATE_TRACK && first_track < 0)
             first_track = k;
         if (run_tcomp)
-            epoch_control_set_tcomp(true, run_tcomp_alternate != 0 && (k / 10) % 2 == 1
-                                              ? run_tcomp_alternate
-                                              : run_tcomp_q16);
+            epoch_control_set_temperature(true, run_centic_alternate != 0 && (k / 10) % 2 == 1
+                                                    ? run_centic_alternate
+                                                    : run_centic);
         update = epoch_control_update(&snap, true, 0);
         if (snap.capture.reference_capture_valid)
             // A gated edge is measured but run as holdover.
@@ -219,7 +221,11 @@ static Result run(double jitter_ticks, unsigned seed, Disturbance kind, double s
 
 int main(void)
 {
-    Result clean = run(0.0, 1, NONE, 0);
+    Result clean;
+
+    osc_k_init();
+    osc_k_set_by_hand(-200);
+    clean = run(0.0, 1, NONE, 0);
     Result noisy = run(0.4, 2, NONE, 0);      // 10 ns PPS jitter
     Result rough = run(1.2, 3, NONE, 0);      // 30 ns PPS jitter
     Result small = run(0.4, 4, GLITCH, 200);  // one edge 5 us late
@@ -299,17 +305,21 @@ int main(void)
     // reference was last usable.
     {
         TimingSnapshot snap;
-        const int32_t at_reference = 3 * 65536; // the run's temperature effect
+        // The run at 26.25 C: 3.75 C under T_ref, +75 ppb, 3 ticks a second.
+        const int32_t centic = 2625, at_reference = 3 * 65536;
         int32_t mean = 0, kalman_less_integral, base;
-        uint8_t blocks = 0;
+        uint8_t blocks = 0, count = 0, first = 0;
+        uint32_t closed = 0;
         int32_t change = 0;
+        const OscKBlock *ring;
 
         // No temperature during the run: no block, the Kalman path.
         (void)run(0.0, 9, NONE, 0);
         CHECK(!epoch_control_mean_q16(&mean, &blocks) && blocks == 0);
         memset(&snap, 0, sizeof snap);
         snap.timer.running_period = TIMING_NOMINAL_TICKS;
-        epoch_control_set_tcomp(true, at_reference);
+        epoch_control_set_temperature(true, centic);
+        CHECK(osc_k_tcomp_q16(centic) == at_reference);
         CHECK(!epoch_control_mean_available());
         kalman_less_integral = epoch_control_holdover_offset_q16();
         (void)epoch_control_update(&snap, false, 0);
@@ -317,64 +327,82 @@ int main(void)
               epoch_control_state()->commanded_offset_q16 == kalman_less_integral);
 
         run_tcomp = true;
-        run_tcomp_q16 = at_reference;
+        run_centic = centic;
         (void)run(0.0, 9, NONE, 0); // ends tracking on GNSS's profile
         run_tcomp = false;
         CHECK(epoch_control_state()->state == EPOCH_STATE_TRACK &&
-              epoch_control_state()->tcomp_reference_valid &&
-              epoch_control_state()->tcomp_reference_q16 == at_reference);
+              epoch_control_state()->reference_temperature_valid &&
+              epoch_control_state()->reference_centic == centic);
         // 1200 epochs, the first 100 of usable reference left out, blocks of
-        // 20: the ring of EPOCH_MEAN_BLOCKS has wrapped.
+        // 20: 55 closed, the mean over the latest EPOCH_MEAN_BLOCKS.
         CHECK(epoch_control_mean_q16(&mean, &blocks) && blocks == EPOCH_MEAN_BLOCKS);
-        // The loop's frequency at the reference temperature: the run's,
-        // within a fraction of a tick a second, less the temperature effect.
+        ring = epoch_control_mean_ring(&count, &first, &closed);
+        CHECK(count == 55U && closed == 55U && first == 0U);
+        CHECK(ring[0].centic == centic && ring[54].centic == centic && ring[0].span == 20U &&
+              ring[1].close - ring[0].close == 20U);
+        // As measured, not referred: the loop's frequency itself.
         kalman_less_integral =
             servo_holdover_offset(&epoch_control_state()->pi,
                                   kalman_phase_q16(&epoch_control_state()->pps_kf));
+        CHECK(labs((long)(ring[54].offset_q16 - kalman_less_integral)) < 65536L / 4);
+        // The mean at the reference temperature: the run's, within a
+        // fraction of a tick a second, less the temperature effect.
         CHECK(labs((long)(mean + at_reference - kalman_less_integral)) < 65536L / 4);
         memset(&snap, 0, sizeof snap);
         snap.timer.running_period = TIMING_NOMINAL_TICKS;
         // Same temperature: the mean at it.
-        epoch_control_set_tcomp(true, at_reference);
+        epoch_control_set_temperature(true, centic);
         CHECK(epoch_control_mean_available());
         (void)epoch_control_update(&snap, false, 0);
         base = epoch_control_state()->commanded_offset_q16;
         CHECK(base == mean + at_reference && epoch_control_holding_mean() &&
               !epoch_control_holding_ntp());
         CHECK(epoch_control_tcomp_change_q16(&change) && change == 0);
+        CHECK(epoch_control_temperature_change(&change) && change == 0);
         // 2 C warmer: 40 ppb slower, -1.6 ticks a second.
-        epoch_control_set_tcomp(true, at_reference - 104858);
+        epoch_control_set_temperature(true, centic + 200);
         (void)epoch_control_update(&snap, false, 0);
         CHECK(epoch_control_state()->commanded_offset_q16 == base - 104858 &&
               epoch_control_holdover_offset_q16() == base - 104858);
         CHECK(epoch_control_tcomp_change_q16(&change) && change == -104858);
+        CHECK(epoch_control_temperature_change(&change) && change == 200);
+        // A new k: at the blocks' temperature the hold is the same (it is
+        // what was measured there); 2 C warmer, the new k's effect.
+        osc_k_set_by_hand(+60);
+        epoch_control_set_temperature(true, centic);
+        (void)epoch_control_update(&snap, false, 0);
+        CHECK(labs((long)(epoch_control_state()->commanded_offset_q16 - base)) <= 1);
+        epoch_control_set_temperature(true, centic + 200);
+        (void)epoch_control_update(&snap, false, 0);
+        CHECK(labs((long)(epoch_control_state()->commanded_offset_q16 - (base + 31457))) <= 1);
+        osc_k_set_by_hand(-200);
         // No temperature now: the Kalman path, nothing applied.
-        epoch_control_set_tcomp(false, 0);
+        epoch_control_set_temperature(false, 0);
         kalman_less_integral = epoch_control_holdover_offset_q16();
         (void)epoch_control_update(&snap, false, 0);
         CHECK(!epoch_control_holding_mean() &&
               epoch_control_state()->commanded_offset_q16 == kalman_less_integral &&
-              epoch_control_state()->holdover_tcomp_q16 == 0 &&
-              !epoch_control_tcomp_change_q16(&change));
+              !epoch_control_tcomp_change_q16(&change) && change == 0 &&
+              !epoch_control_temperature_change(&change));
         printf("  GNSS: holdover the mean, %ld Q16 ticks (%u blocks), 2 C warmer %ld\n",
                (long)base, (unsigned)blocks, (long)(base - 104858));
     }
 
-    // A block is the mean of what it was filled with: the temperature effect
-    // changed half way through each, the loop's frequency not, so each block
-    // at the reference temperature is the loop's less the average effect.
+    // A block is the mean of what it was filled with: the temperature
+    // changed half way through each, the loop's frequency not, so the mean at
+    // the reference temperature is the loop's less the average effect.
     {
         int32_t mean = 0;
         uint8_t blocks = 0;
-        const int32_t first = 2 * 65536, second = 4 * 65536;
+        const int32_t first = 2 * 65536, second = 4 * 65536; // 27.50 C and 25.00 C
         int32_t kalman_less_integral;
 
         run_tcomp = true;
-        run_tcomp_alternate = second;
-        run_tcomp_q16 = first;
+        run_centic_alternate = 2500;
+        run_centic = 2750;
         (void)run(0.0, 9, NONE, 0);
         run_tcomp = false;
-        run_tcomp_alternate = 0;
+        run_centic_alternate = 0;
         kalman_less_integral =
             servo_holdover_offset(&epoch_control_state()->pi,
                                   kalman_phase_q16(&epoch_control_state()->pps_kf));

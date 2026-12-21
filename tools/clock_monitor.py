@@ -59,6 +59,10 @@ FIELDS = [
     "osc_ntp_block", "osc_ntp_block_ppm", "osc_ntp_block_c",
     "osc_ntp_esp_followed", "osc_ntp_esp_combined", "osc_ntp_esp_changes", "osc_ntp_esp_change",
     "osc_ntp_esp_crystal_ppm", "osc_ntp_esp_tcomp_ppm",
+    # ... its temperature coefficient (osc's Tcomp line): k in ppb/C, how it
+    # came (none, learnt, by hand), the estimates it carries, its +/- for the
+    # holdover bound
+    "osc_k_ppb_per_c", "osc_k_source", "osc_k_estimates", "osc_k_uncertainty",
     # The ESP's NTP (ntp tracking)
     "esp_version", "ntp_server", "ntp_stratum", "ntp_bound_ns", "ntp_synced",
     # ... the PIC's epoch against the ESP's NTP time, and whether NTP is
@@ -248,6 +252,24 @@ def parse_osc(text, row):
         row["osc_ntp_windows"] = match.group(2)
         row["osc_ntp_last_ppm"] = match.group(3)
         row["osc_ntp_last_c"] = match.group(4) or ""
+    parse_osc_k(text, row)
+
+
+def parse_osc_k(text, row):
+    """osc's Tcomp line: "Tcomp: learnt +6.3 ppb/C (4 estimates, last ...),
+    +/-3 ppb/C", "set by hand", or "nothing learnt (0 ppb/C), +/-50 ppb/C"."""
+    match = find(r"^Tcomp: (?:(learnt|set by hand) (" + NUMBER + r") ppb/C \((\d+) estimates?"
+                 r"|nothing learnt \((" + NUMBER + r") ppb/C\)).*?\+/-(\d+) ppb/C", text)
+    if match:
+        if match.group(1):
+            row["osc_k_source"] = "hand" if match.group(1) == "set by hand" else "learnt"
+            row["osc_k_ppb_per_c"] = match.group(2).lstrip("+")
+            row["osc_k_estimates"] = match.group(3)
+        else:
+            row["osc_k_source"] = "none"
+            row["osc_k_ppb_per_c"] = match.group(4)
+            row["osc_k_estimates"] = "0"
+        row["osc_k_uncertainty"] = match.group(5)
 
 
 def parse_esp(text, row):

@@ -541,19 +541,26 @@ static void test_ntp_clock(void)
 // GNSS with the board temperature known throughout: the loop's mean taken
 // (here blocks of 20 epochs after 100), so holdover after GNSS is bounded at
 // SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN and SYNC_HOLDOVER_WANDER_GNSS_MEAN x
-// sqrt(t), with ageing and a share of the temperature correction made, not
-// the drift term. A second without a
-// temperature: the drift term from then on.
-static void test_holdover_temperature(void)
+// sqrt(t), with ageing and the coefficient's uncertainty (osc_k_e_ppb_per_c)
+// times the temperature's change each second, not the drift term. A second
+// without a temperature: the drift term from then on. With the coefficient
+// learnt (n carried): e is 50 ppb/C with nothing, 6 under 3, 3 from then.
+static void test_holdover_temperature(uint8_t n, uint32_t e)
 {
     Model m;
     long k;
     const SyncStatus *status;
-    const int32_t at_lock = 3 * 65536, warmer = at_lock - 65536; // 25 ppb slower
+    const int32_t at_lock = 3000, warmer = 3100; // 1 C warmer after the loss
     uint32_t expected = 0, base = 0;
     bool mean_bound = false, exact = true, roots = true;
 
-    printf("GNSS clock with a temperature: the holdover bound\n");
+    printf("GNSS clock with a temperature: the holdover bound, %u estimates\n", n);
+    osc_k_init();
+    if (n != 0U)
+    {
+        osc_k_restore(-185, n, OSC_K_LEARNT, 0U);
+    }
+    CHECK(osc_k_e_ppb_per_c() == e);
     model_init(&m);
     sync_init();
     now = (Script){true, 30U, false, 0U, false, false};
@@ -562,7 +569,7 @@ static void test_holdover_temperature(void)
         TimingSnapshot snap;
 
         now.gnss = k < 600;
-        epoch_control_set_tcomp(k != 1200, k < 600 ? at_lock : warmer);
+        epoch_control_set_temperature(k != 1200, k < 600 ? at_lock : warmer);
         (void)model_epoch(&m, &snap);
         (void)sync_update(&snap, (uint32_t)k * 1000U);
         status = sync_status();
@@ -582,12 +589,11 @@ static void test_holdover_temperature(void)
             // root is floor(sqrt(age)) at every second.
             if (root * root > age || (root + 1U) * (root + 1U) <= age)
                 roots = false;
-            // The correction: 1 tick a second (25 ns/s) each second; a share of it.
+            // 1 C from the temperature at the loss each second: e ns a second.
             expected = (uint32_t)(base + SYNC_HOLDOVER_FREQUENCY_GNSS_MEAN * age +
                                   SYNC_HOLDOVER_WANDER_GNSS_MEAN * root +
                                   (SYNC_HOLDOVER_AGEING_PPB_PER_DAY * age * age) / 172800U +
-                                  (age * 65536U * 25U * SYNC_HOLDOVER_TCOMP_ERROR_PERCENT) /
-                                      (100U * 65536U));
+                                  e * age);
             if (status->holdover.bound_ns != expected || !status->holdover.temperature)
                 exact = false;
         }
@@ -596,8 +602,8 @@ static void test_holdover_temperature(void)
     printf("  locked with the mean: %s, bound after 600 s of holdover %lu ns, grown %lu\n",
            mean_bound ? "yes" : "no", (unsigned long)expected, (unsigned long)(expected - base));
     CHECK(mean_bound && exact && roots && epoch_control_holding_mean());
-    // 600 s: 6 us x floor(sqrt(600)) = 24, 15 % of 25 ns/s, ageing 4 ns.
-    CHECK(expected - base == 144000U + 2250U + 4U);
+    // 600 s: 6 us x floor(sqrt(600)) = 24, e ns/s of 1 C, ageing 4 ns.
+    CHECK(expected - base == 144000U + e * 600U + 4U);
     // A second without a temperature: the drift term since the start.
     status = sync_status();
     CHECK(status->state == SYNC_HOLDOVER && !status->holdover.temperature);
@@ -608,7 +614,8 @@ static void test_holdover_temperature(void)
                          SYNC_HOLDOVER_WANDER_GNSS_MEAN * (uint64_t)status->holdover.root +
                          (SYNC_HOLDOVER_DRIFT_PPT_PER_S * age * age) / 2000U));
     }
-    epoch_control_set_tcomp(false, 0);
+    epoch_control_set_temperature(false, 0);
+    osc_k_init();
 }
 
 
@@ -1136,7 +1143,9 @@ int main(void)
 {
     test_gnss_clock();
     test_ntp_clock();
-    test_holdover_temperature();
+    test_holdover_temperature(0, OSC_K_E_UNKNOWN);
+    test_holdover_temperature(2, OSC_K_E_FEW);
+    test_holdover_temperature(8, OSC_K_E_SETTLED);
     test_disagree();
     test_coarse_ntp();
     test_ntp_correction();

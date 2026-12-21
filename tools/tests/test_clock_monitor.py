@@ -261,6 +261,36 @@ NTP: -2.350 ppm mean over 6.0 h, board 31.20 C (-2.326 ppm at 30.00 C)
 """
 
 
+class OscKTest(unittest.TestCase):
+    """osc's Tcomp line: the coefficient learnt, set by hand, or none."""
+
+    def test_learnt(self):
+        row = {}
+        clock_monitor.parse_osc(OSC_TREF.replace("NTP: -2.350", "Tcomp: learnt +6.3 ppb/C (4 estimates, "
+                                                 "last 2026-12-20T17:40:00Z), +/-3 ppb/C\nNTP: -2.350"), row)
+        self.assertEqual((row["osc_k_ppb_per_c"], row["osc_k_source"], row["osc_k_estimates"],
+                          row["osc_k_uncertainty"]), ("6.3", "learnt", "4", "3"))
+        self.assertEqual(row["osc_ntp_mean_ppm"], "-2.350")
+
+    def test_by_hand_and_none(self):
+        row = {}
+        clock_monitor.parse_osc_k("Tcomp: set by hand -18.5 ppb/C (2 estimates), +/-6 ppb/C\n", row)
+        self.assertEqual((row["osc_k_ppb_per_c"], row["osc_k_source"], row["osc_k_estimates"],
+                          row["osc_k_uncertainty"]), ("-18.5", "hand", "2", "6"))
+        row = {}
+        clock_monitor.parse_osc_k("Tcomp: learnt +0.4 ppb/C (1 estimate, last 2026-12-21T01:00:00Z), "
+                                  "+/-6 ppb/C\n", row)
+        self.assertEqual((row["osc_k_ppb_per_c"], row["osc_k_estimates"]), ("0.4", "1"))
+        row = {}
+        clock_monitor.parse_osc_k("Tcomp: nothing learnt (0 ppb/C), +/-50 ppb/C\n", row)
+        self.assertEqual((row["osc_k_ppb_per_c"], row["osc_k_source"], row["osc_k_estimates"],
+                          row["osc_k_uncertainty"]), ("0", "none", "0", "50"))
+        # Older firmware: no line, nothing.
+        row = {}
+        clock_monitor.parse_osc(OSC, row)
+        self.assertNotIn("osc_k_ppb_per_c", row)
+
+
 class TrefTest(unittest.TestCase):
     """osc since the record's two entries and the reference temperature."""
 
