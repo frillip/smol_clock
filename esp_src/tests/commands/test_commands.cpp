@@ -424,6 +424,11 @@ void assist_set_path(const char *path)
 {
     user_prefs_set_string(user_prefs_assist.path, path);
 }
+void assist_remote_forget(Stream *output)
+{
+    called("assist-forget");
+    output->printf("assist remote: forgotten\n");
+}
 bool assist_remote_now(Stream *output)
 {
     called("assist-now");
@@ -970,6 +975,8 @@ static void test_pic_actions(void)
     CHECK(user_prefs_assist.remote == 0 && contains(out, "assist remote: OFF"));
     out = run("assist remote now");
     CHECK(sent.empty() && calls == "assist-now " && user_prefs_assist.remote == 0);
+    out = run("assist remote forget");
+    CHECK(sent.empty() && calls == "assist-forget " && user_prefs_assist.remote == 0);
     out = run("assist server assist.example");
     CHECK(strcmp(user_prefs_assist.server, "assist.example") == 0 &&
           contains(out, "assist server: assist.example"));

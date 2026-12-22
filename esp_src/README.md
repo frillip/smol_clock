@@ -244,7 +244,8 @@ GET https://<assist.server><assist.path>?content=ubx&gnss=gps,gal,bds,qzss,glo[&
 - **Sending:** the difference against GNSS-ORBITS in the API's order (`assist_plan.c`): every parameter set and each ephemeris whose satellite is not held, only if at least one ephemeris is missing, each valid for 10 more minutes. One CMD-ASSIST at a time (`assist_session.c`): ACK, REFUSED, EXPIRED go on; three NO_ANSWER in a row, or anything else, stop; no answer in 8 s (BEGIN, which may wait for the PIC's time aid) or 2 s, the same again up to three times. A fix ends it: the PIC answers STATE.
 - **Again:** one session per set. Still no fix 30 s after a session whose position was tzinfo's: one fetch without a position, and its difference. After the set's `expires`, a new one, at most every 5 minutes, and an hour after a failure.
 - **The hint:** once per receiver start, for one with no recorded position, tzinfo's location as CMD-POSITION-HINT, accuracy 2 × `radius_m` + 25 km (none for a pinned zone).
-- **Back-offs:** a failed automatic fetch waits an hour; a failed `assist remote now` holds nothing back.
+- **Back-offs:** a failed automatic fetch waits an hour; a failed `assist remote now` holds nothing back; `assist remote forget` clears the set and every wait.
+- **What it does not know it asks for:** the PIC sends GNSS-RECEIVER every 60 epochs and GNSS-ORBITS every 10, unaware of an ESP restart, so the ESP asks (`REQUEST_MESSAGE`, every 10 s at most) for GNSS-RECEIVER when it holds none, and for GNSS-ORBITS with remote on and a receiver identified.
 - `assist`, `assist -v` and `assist orb` show it all; each fetch and session is printed as it ends. `assist orb` asks the PIC for a quiet NAV-ORB poll when its last is over a minute old, and prints the table when the answer comes (within 15 s).
 
 ## Schedule horizon

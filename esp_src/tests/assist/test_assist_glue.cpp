@@ -174,7 +174,9 @@ static uint32_t fake_utc;
 static bool response_fresh;
 static SML_CMD_ASSIST_RESPONSE_PAYLOAD response;
 static std::vector<std::vector<uint8_t>> assist_sent;
-static std::vector<uint32_t> gnss_requests; // CMD-USER GNSS arguments
+static std::vector<uint32_t> gnss_requests;        // CMD-USER GNSS arguments
+static std::vector<uint32_t> message_requests;     // REQUEST_MESSAGE arguments
+static uint32_t receiver_received_ms = UINT32_MAX; // UINT32_MAX: always fresh
 static SML_CMD_POSITION_HINT_PAYLOAD hint;
 static int hints;
 static bool hint_answered;
@@ -189,6 +191,10 @@ bool pic_link_get(uint8_t class_id, uint8_t message_id, void *native, uint32_t m
     }
     if (message_id == SML_GNSS_RECEIVER)
     {
+        if (receiver_received_ms != UINT32_MAX && fake_millis - receiver_received_ms > max_age_ms)
+        {
+            return false;
+        }
         memcpy(native, &receiver, sizeof(receiver));
         return true;
     }
@@ -198,7 +204,10 @@ bool pic_link_get(uint8_t class_id, uint8_t message_id, void *native, uint32_t m
         {
             return false;
         }
-        memcpy(native, &orbits, sizeof(orbits));
+        if (native != NULL)
+        {
+            memcpy(native, &orbits, sizeof(orbits));
+        }
         return true;
     }
     return false;
@@ -229,6 +238,10 @@ uint16_t pic_link_request(uint16_t command, uint32_t argument, Stream *reply_to,
     if (command == SML_USER_GNSS)
     {
         gnss_requests.push_back(argument);
+    }
+    if (command == SML_USER_REQUEST_MESSAGE)
+    {
+        message_requests.push_back(argument);
     }
     return 5;
 }
@@ -385,6 +398,8 @@ static void reset_world(void)
     response_fresh = false;
     fake_utc = GENERATED + 30;
     orbits_received_ms = UINT32_MAX;
+    receiver_received_ms = UINT32_MAX;
+    message_requests.clear();
     console.out.clear();
 }
 
@@ -732,6 +747,75 @@ static void test_orb_and_manual(void)
     CHECK(job_starts == 2);
 }
 
+static void test_ask_and_forget(const std::string &body)
+{
+    Stream out;
+    const uint32_t want_receiver = (uint32_t)SML_CLASS_GNSS << 8 | SML_GNSS_RECEIVER;
+    const uint32_t want_orbits = (uint32_t)SML_CLASS_GNSS << 8 | SML_GNSS_ORBITS;
+
+    printf("asking for what the ESP does not know; assist remote forget\n");
+    // After an ESP restart: no GNSS-RECEIVER held. Asked, 10 s apart.
+    reset_world();
+    receiver_received_ms = fake_millis - 200000U;
+    orbits_received_ms = fake_millis - 200000U;
+    assist_service(true);
+    CHECK(message_requests.size() == 1 && message_requests[0] == want_receiver && job_starts == 0);
+    fake_millis += 5000;
+    assist_service(true);
+    CHECK(message_requests.size() == 1);
+    fake_millis += 5000;
+    assist_service(true);
+    CHECK(message_requests.size() == 2 && message_requests[1] == want_receiver);
+    // It came: GNSS-ORBITS next (remote on, identified).
+    receiver_received_ms = fake_millis;
+    fake_millis += 10000;
+    assist_service(true);
+    CHECK(message_requests.size() == 3 && message_requests[2] == want_orbits);
+    // Both known: nothing asked, and assistance goes on.
+    orbits_received_ms = fake_millis;
+    fake_millis += 10000;
+    assist_service(true);
+    CHECK(message_requests.size() == 3 && job_starts == 1);
+    // Remote off, or no receiver identified: GNSS-ORBITS is not asked for.
+    reset_world();
+    user_prefs_assist.remote = 0;
+    orbits_received_ms = fake_millis - 200000U;
+    assist_service(true);
+    CHECK(message_requests.empty());
+    user_prefs_assist.remote = 1;
+    receiver.flags = 0;
+    assist_service(true);
+    CHECK(message_requests.empty());
+    // In the SPL: nothing.
+    reset_world();
+    receiver_received_ms = fake_millis - 200000U;
+    in_spl = true;
+    assist_service(true);
+    CHECK(message_requests.empty());
+
+    // Forget: the used set, the hour's wait, the refetch and the hint gone.
+    reset_world();
+    assist_service(true);
+    serve(200, body);
+    CHECK(run_session_acking() == 63 && hints == 1);
+    fake_millis += 1000;
+    out.out.clear();
+    assist_remote_forget(&out);
+    CHECK(out.out.find("forgotten") != std::string::npos);
+    assist_service(true);
+    CHECK(job_starts == 2 && hints == 2); // at once, as at a start
+    out.out.clear();
+    assist_remote_forget(&out);
+    CHECK(out.out.find("a fetch is under way") != std::string::npos);
+    serve(200, body);
+    assist_service(true);
+    assist_service(true);
+    CHECK(!assist_sent.empty());
+    // Mid-session: cancelled, said so.
+    assist_remote_forget(&out);
+    CHECK(console.out.find("CANCELLED") != std::string::npos);
+}
+
 int main(void)
 {
     std::string body = read_file("fixtures/assist_pretty.json");
@@ -741,6 +825,7 @@ int main(void)
     test_polls_and_failures(body);
     test_now(body);
     test_orb_and_manual();
+    test_ask_and_forget(body);
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

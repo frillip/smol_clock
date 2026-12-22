@@ -1408,10 +1408,18 @@ static void test_aid_record(void)
     sim_set_position(516620000, -8400000, 1200);
     run_until(now + 3000);
     CHECK(take(&record) && record.horizontal_accuracy_mm == 1200U);
-    // Forgotten: handed over as none, then the next good fix recorded.
+    // Forgotten with a fix: handed over as none, and not recorded again
+    // while that fix lasts (so a reset after it starts with none); the next
+    // fix after a loss is recorded.
     CHECK(gnss_aid_command(GNSS_AID_FORGET, now) == GNSS_SETUP_OK);
     CHECK(take(&record) && !record.valid);
-    run_until(now + 2000);
+    run_until(now + 5000);
+    CHECK(!take(&record) && !g->aid.stored.valid && gnss_has_fix(now));
+    sim_set_locked(false);
+    run_until(now + 3000);
+    CHECK(!take(&record) && !gnss_has_fix(now));
+    sim_set_locked(true);
+    run_until(now + 3000);
     CHECK(take(&record) && record.valid);
     // A stored record at start is not recorded again.
     boot_configured_receiver(true);

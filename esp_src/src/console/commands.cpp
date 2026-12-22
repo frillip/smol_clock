@@ -1205,12 +1205,17 @@ static void assist_remote(Stream *output, const Entry *entry, const Value *value
     (void)entry;
     if (value->given && value->choice < 0)
     {
-        output->printf("assist remote on|off|now\n");
+        output->printf("assist remote on|off|now|forget\n");
         return;
     }
     if (value->given && value->choice == 2)
     {
         (void)assist_remote_now(output);
+        return;
+    }
+    if (value->given && value->choice == 3)
+    {
+        assist_remote_forget(output);
         return;
     }
     if (value->given)
@@ -1268,8 +1273,9 @@ static const Entry assist_entries[] = {
     // WIRE: on, off in SML_GNSS_AID_ON, _OFF order.
     {"local", VALUE_CHOICE, "on off now", 0, 0, "on|off|now",
      "The PIC's time and position at start and after a reset; now: send them now", assist_local},
-    {"remote", VALUE_CHOICE, "on off now", 0, 0, "on|off|now",
-     "Orbit data from the assistance server; now: fetch and send now", assist_remote},
+    {"remote", VALUE_CHOICE, "on off now forget", 0, 0, "on|off|now|forget",
+     "Orbit data from the server; now: fetch and send; forget: the set, the waits",
+     assist_remote},
     {"server", VALUE_TEXT, NULL, 0, 0, "<host>", "Assistance server", assist_server},
     {"path", VALUE_TEXT, NULL, 0, 0, "<path>", "Assistance path", assist_path},
     {"position", VALUE_CHOICE, "forget", 0, 0, "forget",

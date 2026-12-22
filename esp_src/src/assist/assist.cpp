@@ -27,6 +27,7 @@ extern "C"
 #define QUIET_POLL_GAP_MS   30000U
 #define SESSION_RETRY_MS    30000U // after a session the link or the PIC cut short
 #define NO_MEMORY_WAIT_S    300U
+#define ASK_GAP_MS          10000U // REQUEST_MESSAGE for what the ESP does not know
 #define ORB_ANSWER_WAIT_MS  15000U // GNSS-ORBITS goes on change, else every 10 epochs
 #define POSITION_PRECISION  1      // decimal places of the position sent (~11 km)
 
@@ -84,12 +85,44 @@ typedef struct
     uint32_t orb_asked_ms;
     // The fetch under way was asked for (assist remote now).
     bool fetch_manual;
+    uint32_t asked_ms; // the last REQUEST_MESSAGE for GNSS-RECEIVER or -ORBITS
     const char *state; // why nothing is happening, for "assist"
 } Assist;
 
 static Assist a;
 
 static void orb_answer(uint32_t now_ms);
+
+// The PIC sends GNSS-RECEIVER on change and every 60 epochs, GNSS-ORBITS on
+// change and every 10 while identified, unaware of an ESP restart: after
+// one, the ESP could know neither for a minute. What it lacks it asks for,
+// one REQUEST_MESSAGE every ASK_GAP_MS at most. GNSS-ORBITS only with remote
+// on and a receiver identified (an NTP-only clock asks for nothing more).
+static void ask_if_unknown(uint32_t now_ms)
+{
+    SML_GNSS_RECEIVER_PAYLOAD receiver;
+    uint16_t want = 0;
+
+    if (pic_link_in_spl() || (a.asked_ms != 0U && now_ms - a.asked_ms < ASK_GAP_MS))
+    {
+        return;
+    }
+    if (!pic_link_get(SML_CLASS_GNSS, SML_GNSS_RECEIVER, &receiver, RECEIVER_MAX_AGE_MS))
+    {
+        want = SML_GNSS_RECEIVER;
+    }
+    else if (user_prefs_assist.remote && (receiver.flags & SML_RECEIVER_IDENTIFIED) != 0U &&
+             !pic_link_get(SML_CLASS_GNSS, SML_GNSS_ORBITS, NULL, ORBITS_MAX_AGE_MS))
+    {
+        want = SML_GNSS_ORBITS;
+    }
+    if (want != 0U)
+    {
+        a.asked_ms = now_ms == 0U ? 1U : now_ms;
+        (void)pic_link_request(SML_USER_REQUEST_MESSAGE, (uint32_t)SML_CLASS_GNSS << 8 | want,
+                               NULL);
+    }
+}
 
 
 void assist_init(Stream *output)
@@ -510,6 +543,7 @@ void assist_service(bool network_up)
     finish_fetch(now);
     run_session(now);
     orb_answer(now);
+    ask_if_unknown(now);
     if (a.have_set && !assist_session_running(&a.session) && utc_now(&utc) &&
         utc >= a.store.expires)
     {
@@ -621,6 +655,35 @@ void assist_set_remote(bool on)
     // Off: a session under way is cancelled on the next pass; a fetch under
     // way runs on, its set kept for when remote is on again.
     user_prefs_assist.remote = on ? 1 : 0;
+}
+
+
+void assist_remote_forget(Stream *output)
+{
+    uint32_t now = millis();
+
+    if (a.fetching)
+    {
+        output->printf("assist remote: a fetch is under way, try again shortly\n");
+        return;
+    }
+    if (assist_session_running(&a.session))
+    {
+        assist_session_cancel(&a.session, 0, now);
+        session_ended(now);
+    }
+    // The set and every wait: the next chance fetches afresh, as at a start.
+    free_set();
+    a.next_fetch_ms = now;
+    a.next_session_ms = now;
+    a.fetches = 0;
+    a.failures = 0;
+    a.have_fetch = false;
+    a.have_closed = false;
+    a.refetch_done = false;
+    a.hint_sent = false;
+    a.started = false;
+    output->printf("assist remote: the set and the waits forgotten\n");
 }
 
 

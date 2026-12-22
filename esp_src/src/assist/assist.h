@@ -49,6 +49,9 @@ void assist_service(bool network_up);
 void assist_set_remote(bool on);
 void assist_set_server(const char *server);
 void assist_set_path(const char *path);
+// The set held, the back-offs, the refetch and the hint forgotten, as at a
+// start: for testing.
+void assist_remote_forget(Stream *output);
 // Fetch (if the set held is used or old) and send now, whatever was sent
 // before: for testing. False, with why printed, if it cannot start.
 bool assist_remote_now(Stream *output);

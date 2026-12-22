@@ -48,6 +48,7 @@ bool gnss_aid_forget(GnssAid *aid)
     bool had = aid->stored.valid;
 
     memset(&aid->stored, 0, sizeof(aid->stored));
+    aid->forget_hold = true;
     return had;
 }
 
@@ -407,7 +408,12 @@ bool gnss_aid_position_check(GnssAid *aid, const GnssEpoch *epoch, bool time_kno
     GnssPosition now;
     bool take;
 
-    if (!epoch->fix_ok || !epoch->has_position || epoch->position.horizontal_accuracy_mm == 0U ||
+    if (!epoch->fix_ok)
+    {
+        aid->forget_hold = false; // the fix lost: the next one is recorded
+        return false;
+    }
+    if (aid->forget_hold || !epoch->has_position || epoch->position.horizontal_accuracy_mm == 0U ||
         epoch->position.horizontal_accuracy_mm > GNSS_AID_RECORD_HACC_MAX_MM)
     {
         return false;

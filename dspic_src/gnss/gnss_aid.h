@@ -144,6 +144,7 @@ typedef struct
     // The record.
     GnssPosition stored;
     uint32_t position_records; // new records handed to main.c since start
+    bool forget_hold; // forgotten during a fix: not recorded until it is lost
 } GnssAid;
 
 // Clears everything; automatic on.
@@ -154,7 +155,10 @@ void gnss_aid_set_automatic(GnssAid *aid, bool automatic);
 // Sends at the next epoch (gnss_aid_due()), whatever the fix for a command;
 // after a reset, not before GNSS_AID_RESET_WAIT_MS.
 void gnss_aid_request(GnssAid *aid, GnssAidWhy why, uint32_t now_ms);
-// "assist position forget": the record dropped; true if there was one.
+// "assist position forget": the record dropped; true if there was one. Not
+// recorded again until the fix is lost and found again: forgotten with a fix,
+// it came straight back from the next epoch, so it could only be forgotten
+// for a start without a fix (hardware, 2026-12-22).
 bool gnss_aid_forget(GnssAid *aid);
 
 /* Each pass. identified: the receiver identified (detection confirmed).

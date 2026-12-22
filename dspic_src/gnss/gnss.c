@@ -610,7 +610,7 @@ GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms)
             if (gnss_aid_forget(&gnss.aid))
             {
                 record_changed();
-                printf("GNSS position forgotten: recorded again at the next good fix\r\n");
+                printf("GNSS position forgotten: recorded again once a fix is lost and found\r\n");
             }
             else
             {
