@@ -17,6 +17,7 @@
 #include "../../src/net/wifi_link.h"
 #include "../../src/pic/pic_boot.h"
 #include "../../src/pic/pic_link.h"
+#include "../../src/pic/pic_report.h"
 #include "../../src/settings/user_prefs.h"
 #include "../../src/timing/ntp.h"
 #include "../../src/timing/pps.h"
@@ -1891,9 +1892,47 @@ static void test_telnet_login(void)
 }
 
 
+// Every SML_USER_* code in the shared header has a name for "PIC <name>:
+// ACK" (osc k printed "PIC ?: ACK"). Read from the header itself, so a code
+// added later without a name fails here.
+static void test_command_names(void)
+{
+    FILE *header = fopen("../../src/pic/sml/sml_proto.h", "r");
+    char line[256];
+    int codes = 0;
+
+    printf("command names: every SML_USER_* code\n");
+    CHECK(header != NULL);
+    if (header == NULL)
+    {
+        return;
+    }
+    while (fgets(line, sizeof line, header) != NULL)
+    {
+        char name[64];
+        unsigned code;
+
+        if (sscanf(line, "#define SML_USER_%63s 0x%xU", name, &code) != 2 ||
+            strcmp(name, "ESP_FIRST") == 0)
+        {
+            continue;
+        }
+        codes++;
+        if (strcmp(pic_report_command_name((uint16_t)code), "?") == 0)
+        {
+            printf("  no name for SML_USER_%s (0x%04X)\n", name, code);
+            CHECK(false);
+        }
+    }
+    fclose(header);
+    CHECK(codes >= 20);
+}
+
+
 int main(void)
 {
     test_time_text();
+    test_command_names();
     pic_link_init();
     link_uart = pic_link_uart();
     collect();

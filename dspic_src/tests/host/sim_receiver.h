@@ -65,6 +65,10 @@ uint32_t sim_mga_received(int which, uint8_t payload[24]);
 void sim_set_position(int32_t lat_e7, int32_t lon_e7, uint32_t hacc_mm);
 // MGA-ACK answers "not accepted" (infoCode 2).
 void sim_set_mga_refuse(bool refuse);
+// MGA ephemeris and parameter frames received (GPS, Galileo, BeiDou, QZSS,
+// GLONASS); silent: not answered with MGA-ACK.
+uint32_t sim_mga_data_received(void);
+void sim_set_mga_data_silent(bool silent);
 // NAV-ORB, when polled: these count blocks of 6 bytes (gnssId, svId,
 // svFlag, eph, alm, otherOrb). None until set. Silent: no answer at all.
 void sim_set_orb(const uint8_t *blocks, uint8_t count);

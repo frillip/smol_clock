@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.16 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 16) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.17 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 17) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -69,9 +69,9 @@ All `*_age_ms` fields are `uint16_t` and saturate at 65535ms rather than wrappin
 
 Each validity flag covers its group of fields. Fields whose flag is clear carry no information, and are normally zero.
 
-Byte strings (the BOOT chunks) go as they are, in order.
+Byte strings (the BOOT chunks, the GNSS class's text) go as they are, in order. A 64-bit bitmap goes as two `u32`, the low half first.
 
-Every message except STAT-DEBUG has a fixed length. State messages are at least 8 bytes (`SML_MIN_STATE_BYTES`). Commands, responses and debug text may be shorter.
+Every message except STAT-DEBUG and CMD-ASSIST has a fixed length. State messages are at least 8 bytes (`SML_MIN_STATE_BYTES`). Commands, responses and debug text may be shorter.
 
 ## Receiving
 
@@ -87,7 +87,7 @@ Corrupt frames are never answered, since nothing in them can be trusted, the tok
 
 A frame with an unknown class or ID is counted and ignored, so either end can add messages without breaking the other. A known message arriving in the wrong direction is likewise counted and ignored.
 
-A known fixed-length message with the wrong length is counted and dropped. The exception is a command (class 0x80) with a good CRC and at least 6 bytes, which is answered NACK `SML_ERROR_LENGTH` using the token at payload offset 4.
+A known fixed-length message with the wrong length is counted and dropped. The exception is CMD-USER or CMD-SETTINGS with a good CRC and at least 6 bytes, answered NACK `SML_ERROR_LENGTH` using the token at payload offset 4 (2.17: only these two, where the token is there; CMD-POSITION-HINT's is not). CMD-ASSIST checks its own length (`LENGTH` in CMD-ASSIST-RESPONSE).
 
 # Link modes
 
@@ -136,9 +136,15 @@ The "V2+ PIC" column in the message catalogue and the command table records what
 | | 0x70 | STAT-OSC | PIC→ESP | 52 | ✓ Sent | Every 10 seconds, and on request (2.9) |
 | | 0x80 | STAT-UPDATE | ESP→PIC | 24 | ✓ Received and held | On change, and every 10 seconds (2.14) |
 | | 0xF0 | STAT-DEBUG | PIC→ESP | 1–240 | ✓ Sent in SML mode | As text is produced |
+| 0x40 GNSS | 0x10 | GNSS-RECEIVER | PIC→ESP | 60 | ✓ Sent | On change, every 60 seconds, and on request (2.17) |
+| | 0x20 | GNSS-ORBITS | PIC→ESP | 40 | ✓ Sent | On change, every 10 seconds while identified, and on request (2.17) |
+| | 0x30 | GNSS-RF | PIC→ESP | 32 | ✓ Sent | At each MON-RF reading, and on request (2.17) |
 | 0x80 CMD | 0x10 | CMD-USER | Both ways | 10 | ✓ Runs PIC codes, sends ESP codes | On demand |
 | | 0x20 | CMD-RESPONSE | Both ways | 12 | ✓ | One per command |
 | | 0x30 | CMD-SETTINGS | ESP→PIC | 38 | ✓ Handled | On demand |
+| | 0x40 | CMD-ASSIST | ESP→PIC | 20–108 | ✓ Written to the receiver | One at a time, during an assistance session (2.17) |
+| | 0x50 | CMD-ASSIST-RESPONSE | PIC→ESP | 20 | ✓ | One per CMD-ASSIST (2.17) |
+| | 0x60 | CMD-POSITION-HINT | ESP→PIC | 16 | ✓ Sent to the receiver | On demand, answered with CMD-RESPONSE (2.17) |
 | 0xF0 BOOT | 0x01 | BOOT-STATUS | PIC→ESP | 56 | ✓ SPL and application | SPL: on entry and every second while idle. Both: before the ACK to STATUS |
 | | 0x10 | BOOT-COMMAND | ESP→PIC | 32 | ✓ | On demand, one at a time |
 | | 0x20 | BOOT-RESPONSE | PIC→ESP | 12 | ✓ | One per command, two when ACCEPTED |
@@ -620,6 +626,7 @@ STAT-NET carries the network and service status for the PIC's menu and status di
 | 11 | `UPDATE_AVAILABLE` | |
 | 12 | `UPDATE_IN_PROGRESS` | The PIC can show it, and expect the ESP to restart |
 | 13 | `SD_PRESENT` | V3 |
+| 14 | `ASSIST_ENABLED` | Remote GNSS assistance on (2.17): the PIC's AId menu shows it |
 
 The ESP's IPv6 addresses are not carried: `ipv4` and `IP_VALID` are the IPv4 address only, which is all the PIC uses so far.
 
@@ -729,6 +736,100 @@ The reference temperature is the V2+ PIC's, 30.00 °C, with its oscillator's coe
 
 The NTP figures are the oscillator's ticks between the ESP's PPS edges, while the ESP says its NTP time is good and has not just changed its reference (TIME-NTP, TIME-ESP); the V2+ PIC's `osc` shows them and why seconds were left out. The PIC sends STAT-OSC every epoch numbered 3 more than a multiple of 10, and on `REQUEST_MESSAGE`. The ESP shows it in its status: `Osc:      NTP -2.349 ppm over 6.0 h, estimate -2.326 ppm at T_ref (3 windows), HOLDING; stored -1.891 ppm (GNSS)`.
 
+# GNSS class (0x40)
+
+_The receiver as the PIC knows it. 2.17._ A GNSS-class message is information: sent unasked (on change, on a period, on `REQUEST_MESSAGE`) and never answered, as the STAT class. Anything that asks for something and is answered is a CMD (CMD-ASSIST, CMD-POSITION-HINT, CMD-USER GNSS). TIME-GNSS stays in the TIME class, with the epoch it belongs to.
+
+## GNSS-RECEIVER (0x10)
+
+_What the receiver is, the aiding position record, and local aiding. PIC→ESP, 60 bytes. On change, every epoch numbered 17 more than a multiple of 60, and on `REQUEST_MESSAGE`._
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | flags | u16 | See below |
+| 2 | family | u8 | `SML_GNSS_FAMILY_*`: 0 `UNKNOWN`, 1 `M9`, 2 `F10`, 3 `F9` (reserved). The PIC's verdict from MON-VER, a relabelled M9 without `MOD=` included |
+| 3 | protver_major | u8 | `PROTVER=` before the point (32 for 32.01), 0 if not given |
+| 4 | protver_minor | u8 | After the point |
+| 5 | reserved | u8 | 0 |
+| 6 | model | u8[16] | `MOD=` (`NEO-M9N`), NUL-padded, cut at 16 |
+| 22 | firmware | u8[16] | `FWVER=` (`SPG 4.04`), NUL-padded |
+| 38 | hardware | u8[10] | MON-VER hwVersion (`00190000`), NUL-padded |
+| 48 | latitude_e7 | i32 | The position record, 10⁻⁷ degrees (`POSITION_RECORDED`) |
+| 52 | longitude_e7 | i32 | 10⁻⁷ degrees |
+| 56 | position_accuracy_m | u16 | As the PIC sends it to the receiver (the record's accuracy and its margin), m, saturating |
+| 58 | reserved | u16 | 0 |
+
+| Bit | Flag | Meaning |
+| --- | --- | --- |
+| 0 | `IDENTIFIED` | MON-VER read since the receiver last started. Without it, `family` to `hardware` are zero |
+| 1 | `NAMED` | MON-VER had a `MOD=` line |
+| 2 | `ACK_AIDING` | CFG-NAVSPG-ACKAIDING read or set on since the receiver last started |
+| 3 | `POSITION_RECORDED` | The aiding position record is held |
+| 4 | `AID_LOCAL` | The PIC's own aiding at start and after a reset is on (CMD-USER GNSS `AID_ON`/`AID_OFF`) |
+
+## GNSS-ORBITS (0x20)
+
+_What the receiver holds (UBX-NAV-ORB), and whether the ESP may assist now. PIC→ESP, 40 bytes. On change (flags, counts or bitmaps, at most once an epoch: the ages counting up are not a change), every epoch numbered 7 more than a multiple of 10 while a receiver is identified, and on `REQUEST_MESSAGE`._
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | flags | u16 | See below |
+| 2 | visible | u8 | Satellites above the horizon, as the receiver sees them |
+| 3 | held | u8 | Of those, with a bit set below |
+| 4 | aided | u8 | Of all set bits, from aiding |
+| 5 | predicted | u8 | Satellites with AssistNow Autonomous orbits still usable (no bit set for these) |
+| 6 | age_s | u16 | Since the poll, s, saturating |
+| 8 | no_fix_s | u32 | Without a fix since it was lost, or since the receiver was identified, s. 0 with a fix |
+| 12 | gps | u32 | Bit n−1: svId n has a broadcast ephemeris with at least 30 minutes left |
+| 16 | galileo_low | u32 | Galileo svId 1–32, as GPS |
+| 20 | galileo_high | u32 | svId 33–36 in bits 0–3 |
+| 24 | beidou_low | u32 | BeiDou svId 1–32 |
+| 28 | beidou_high | u32 | svId 33–63 in bits 0–30 |
+| 32 | glonass | u32 | GLONASS slots 1–32 |
+| 36 | qzss | u16 | QZSS svId 1–10 |
+| 38 | reserved | u16 | 0 |
+
+| Bit | Flag | Meaning |
+| --- | --- | --- |
+| 0 | `CURRENT` | The bits are from a poll without a fix, after a time aid was accepted, with ACK-aiding on and a family the ESP can assist: the ESP may send what is missing. Clear with a fix, after a reset or the receiver's loss |
+| 1 | `VALID` | The counts and bits are from a poll since the receiver last started. Without it they are zero |
+| 2 | `FALLBACK` | NAV-ORB could not be had: the bits are empty, so the ESP sends everything in view |
+| 3 | `FIX` | The receiver has a fix now |
+| 4 | `TIME_TRUSTED` | The PIC would send its time to the receiver now, so CMD-ASSIST is not refused `TIME` |
+| 5 | `BUSY` | An assistance session is open, or a setup, configuration or reset is under way |
+
+The PIC polls NAV-ORB about 1 s after a time aid is accepted if there is no fix, 5 s after a fix is lost and every 60 s while there is none, 2 s after an assistance session closes, and on CMD-USER GNSS `ORB` or `ORB_QUIET`. Never by itself while there is a fix. An ephemeris counts as held at 30 minutes or more left (ephUsability 3 to 30); unknown and expired do not.
+
+## GNSS-RF (0x30)
+
+_The receiver's RF front end (UBX-MON-RF), as numbers. PIC→ESP, 32 bytes. At each MON-RF reading (every 10 epochs once the receiver is set up), and on `REQUEST_MESSAGE` once one is held._
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | flags | u16 | Bit 0 `SML_RF_VALID`: a reading is held. Others zero |
+| 2 | block_count | u8 | Blocks in the reading; the first two are sent |
+| 3 | reserved | u8 | 0 |
+| 4 | age_s | u16 | Since the reading, s, saturating |
+| 6 | reserved | u16 | 0 |
+| 8 | blocks[0] | 12 bytes | Below |
+| 20 | blocks[1] | 12 bytes | Below; zero with one block |
+
+Each block:
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | block_id | u8 | 0 L1, 1 L2 or L5 |
+| 1 | jamming | u8 | 0 unknown, 1 OK, 2 warning (fix OK), 3 critical (no fix) |
+| 2 | antenna_status | u8 | 0 init, 1 unknown, 2 OK, 3 short, 4 open |
+| 3 | antenna_power | u8 | 0 off, 1 on, 2 unknown |
+| 4 | noise_per_ms | u16 | As MON-RF |
+| 6 | agc_permille | u16 | AGC, ‰ of the maximum gain |
+| 8 | cw | u8 | CW interference, 0–255 |
+| 9 | reserved | u8 | 0 |
+| 10 | reserved | u16 | 0 |
+
+Room is left in the class for more of the receiver's view as numbers (the spectrum, later).
+
 # CMD class (0x80)
 
 ## CMD-USER (0x10)
@@ -751,7 +852,7 @@ Commands run by the PIC:
 | Code | Command | Argument | V2+ PIC |
 | --- | --- | --- | --- |
 | 0x0001 | `SHOW` | `SML_SHOW_*` topic, \| `SML_SHOW_VERBOSE` (0x0100) | ✓ Prints the topic as STAT-DEBUG, then ACK: what each module is doing, in words, or with `SML_SHOW_VERBOSE` its counters and internals too. An unknown topic, or another bit set, is NACK `ARGUMENT` |
-| 0x0002 | `REQUEST_MESSAGE` | class << 8 \| ID (upper 16 bits zero) | ✓ For TIME-AUTH, TIME-PIC, TIME-CTRL, TIME-MEAS, TIME-GNSS, STAT-UI, STAT-ENV, STAT-SOURCES, STAT-SETTINGS, STAT-SYS and STAT-OSC: the message, then ACK. Others: NACK UNSUPPORTED |
+| 0x0002 | `REQUEST_MESSAGE` | class << 8 \| ID (upper 16 bits zero) | ✓ For TIME-AUTH, TIME-PIC, TIME-CTRL, TIME-MEAS, TIME-GNSS, STAT-UI, STAT-ENV, STAT-SOURCES, STAT-SETTINGS, STAT-SYS, STAT-OSC, GNSS-RECEIVER, GNSS-ORBITS and GNSS-RF (2.17; GNSS-RF only once MON-RF has been read): the message, then ACK. Others: NACK UNSUPPORTED |
 | 0x0010 | `SAVE` | — | ✓ ACCEPTED, then ACK once the settings (and the debug mask, and the oscillator) are stored, within a second or so, or NACK `STORAGE` / `VERIFY`. NACK `BUSY` while one is under way |
 | 0x0011 | `DEFAULTS` | — | ✓ Applies the factory settings, and the debug mask none, to the running settings, then ACK. Nothing is stored until `SAVE` |
 | 0x0020 | `SET_RTC` | UTC seconds | ✓ Writes the PCF8563 to the nearest second (2000 onwards; else NACK ARGUMENT), ACK once started; NACK STATE with no RTC, BUSY while the RTC source is searching or setting it. The RTC is printed once read back and its second found again. The clock's own time is not changed, but while it is synchronised its next check (every 6 hours) sets the RTC back to the clock's time |
@@ -790,6 +891,7 @@ Commands run by the PIC:
 | 8 | `SML_GNSS_AID_OFF` | (2.13) No aiding but on command: to time a start without it |
 | 9 | `SML_GNSS_POSITION_FORGET` | (2.13) Drops the recorded position (a clock moved far); recorded again at the next good fix |
 | 10 | `SML_GNSS_ORB` | (2.16) Polls the receiver's UBX-NAV-ORB and prints what it holds: per system, the satellites known, above the horizon, with an ephemeris of at least 30 min left (and which), from aiding, and of unknown usability. ACK once polled, the report when it answers |
+| 11 | `SML_GNSS_ORB_QUIET` | (2.17) As `SML_GNSS_ORB`, printing nothing: the ESP's poll before it works out what to send. The result in the next GNSS-ORBITS |
 
 Running settings, written by CMD-SETTINGS or from the menu, take effect at once and are kept over a reset only once saved (`SAVE`, or CMD-SETTINGS with `SML_WRITE_PERSIST`). STAT-SETTINGS shows `DIRTY` until then. The debug mask (`SET_DEBUG`) is saved with them, though it is not in the settings body and does not change the revision.
 
@@ -811,6 +913,7 @@ Commands run by the ESP:
 | 0x8070 | `ESP_UPDATE_CHECK` | 0/1 | Check for a firmware update. `SML_UPDATE_CHECK_ONLY` 0: what is offered (as before 2.14). `SML_UPDATE_CHECK_AUTO` 1: as the daily check, installing what is due while daily updates are on. NACK `BUSY` while one runs |
 | 0x8071 | `ESP_UPDATE_AUTO` | 0/1 | Daily updates off or on, the hour kept (running, until `ESP_SAVE`; 2.14) |
 | 0x8072 | `ESP_UPDATE_INSTALL` | — | Everything due, as `update install`. NACK `BUSY` while one runs (2.14) |
+| 0x8080 | `ESP_ASSIST_REMOTE` | 0/1 | Remote GNSS assistance off or on (running, until `ESP_SAVE`; 2.17). STAT-NET `ASSIST_ENABLED` shows it |
 
 The V2+ PIC sends these with `esp_link_request()`, which numbers the tokens itself (never 0), and keeps the ESP's latest CMD-RESPONSE for `esp_link_response()`. Nothing is sent in TEXT mode, where the ESP would not understand it.
 
@@ -823,7 +926,7 @@ _The answer. Both ways, 12 bytes._
 | 0 | status | u16 | `SML_RESULT_ACK` 0, `NACK` 1, `ACCEPTED` 2 |
 | 2 | detail | u16 | `SML_ERROR_*`, see [Results and errors](#results-and-errors) |
 | 4 | token | u16 | The request's token |
-| 6 | command | u16 | The request's command, or `SML_OPERATION_SETTINGS_WRITE` (0x0100) for CMD-SETTINGS |
+| 6 | command | u16 | The request's command, `SML_OPERATION_SETTINGS_WRITE` (0x0100) for CMD-SETTINGS, or `SML_OPERATION_POSITION_HINT` (0x0200) for CMD-POSITION-HINT (2.17) |
 | 8 | settings_revision | u32 | PIC answering: the current settings revision, rejections included. ESP answering: 0 |
 
 ACK means the command has completed. ACCEPTED means it has been queued, and a final ACK or NACK with the same token follows later; tokens must not be reused while their command is pending. Unknown command codes get NACK `UNSUPPORTED`.
@@ -845,6 +948,76 @@ The PIC validates every field, then applies them all together and increments the
 When the flash is written is up to the PIC, and periodic snapshots never drive it. The V2+ PIC checks every field: offsets within ±86399s, the oscillator baseline within 1000ppm of 40MHz, the alarm below 86400s, brightness 0–4000, and a selectable display mode (anything else is `ARGUMENT`). A reserved bit or field set is `ARGUMENT`, another schema `SCHEMA`. The alarm sounds at its local time while the switch arms it. On `SML_WRITE_PERSIST` it writes its flash at the next quiet moment, within a second or so. The ACK does not wait for that write.
 
 The ESP keeps the latest STAT-SETTINGS, and changes one setting by writing that body back with the one field changed. A change made while its previous write is unanswered is folded into the same body and sent once that answer arrives, with the new revision it carries, so a burst of changes never meets `STALE_REVISION`. After a NACK, or no answer, the ESP asks for STAT-SETTINGS again (`REQUEST_MESSAGE`) and drops any change still waiting.
+
+## CMD-ASSIST (0x40)
+
+_One assistance frame for the receiver. ESP→PIC, 12 bytes plus the frame (20–108 bytes). 2.17._
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | flags | u16 | Bit 0 `SML_ASSIST_BEGIN`: the first frame of a session. Bit 1 `SML_ASSIST_END`: the last. Others zero |
+| 2 | token | u16 | The session's, the same in each message of it |
+| 4 | sequence | u16 | 0 with `BEGIN`, then one more each frame |
+| 6 | reserved | u16 | 0 |
+| 8 | valid_until | u32 | Unix seconds: the frame's window, from the assistance service |
+| 12 | frame | u8[8–96] | One complete UBX frame, sync characters to checksum |
+
+The only message whose length varies with its content: 12 + 8 + the frame's UBX length. The UBX length is at most 88 (MGA-BDS-EPH, `SML_ASSIST_FRAME_MAX` 96 for the whole frame).
+
+The PIC checks, in this order, the first failure answered at once and nothing written:
+
+1. The header and the frame's length: reserved bits or field set, or a frame over 96 bytes, `ARGUMENT`. The UBX length field disagreeing with the payload, `LENGTH`. A payload shorter than the header is not answered at all.
+2. The frame: the sync characters (`ARGUMENT`), the UBX checksum (`CRC`), class 0x13 and an ID among 0x00 GPS, 0x02 Galileo, 0x03 BeiDou, 0x05 QZSS, 0x06 GLONASS (`ARGUMENT`). MGA-INI, MGA-ACK, MGA-DBD and anything outside class 0x13 never reach the receiver: this path adds orbit and parameter data, and cannot configure, reset or retime it. The PIC sends its own time and position.
+3. The session: `BEGIN` with sequence 0 (`ARGUMENT` otherwise), and no other token's session open (`BUSY`). Without `BEGIN`, this token's session open and the next sequence (`STATE`).
+4. The receiver: identified, without a fix, CFG-NAVSPG-ACKAIDING on (`STATE`); no setup, configuration or reset under way (`BUSY`).
+5. The time: the PIC would send its own time to the receiver now (GNSS-ORBITS `TIME_TRUSTED`), else `TIME`.
+6. The window: the PIC's UTC + 60 s before `valid_until`, else `EXPIRED`. The PIC's UTC is the authority.
+
+5 and 6 count as skipped and move the sequence on. The others leave the session as it was.
+
+**The same token and sequence again** (the answer was lost) gets the same answer, and nothing is written twice. While a frame is in hand, another message is answered `BUSY`, and the same one again is ignored.
+
+**`BEGIN` and the time.** A receiver refuses ephemerides it cannot place in time, so the time goes first. If no time aid has been accepted since the receiver last started, the PIC sends its recorded position (if it has one) and its time at the next epoch, as CMD-USER GNSS `SML_GNSS_AID` does, and writes the frame once both are answered. Whatever their answers, the session goes on. The answer to `BEGIN` says what was sent and how it went (`time_aid`, `position_aid`).
+
+**Writing.** One frame at a time, whole, between the PIC's own messages to the receiver, never while its aiding is due. The answer comes once the receiver's MGA-ACK-DATA0 for it arrives (the message ID and the first four payload bytes match), or `NO_ANSWER` after `GNSS_SESSION_ACK_WAIT_MS` (1 s). A frame that cannot be written within `GNSS_SESSION_HOLD_MS` (6 s: the receiver went, or its time aid did not finish) is answered `NO_ANSWER` too.
+
+**Closing.** After `END`'s frame, after 10 s without a message, or at once when the receiver gets a fix: once it has one it is left to gather the rest by itself. The PIC prints the session's totals as STAT-DEBUG text, and polls NAV-ORB 2 s later, so the next GNSS-ORBITS shows what took.
+
+**The ESP**, for each answer: `ACK`, `REFUSED`, `EXPIRED`, the next frame. `NO_ANSWER`, the next, stopping after three in a row. `CRC`, the same frame once more, then stop. `STATE`, `BUSY`, `TIME`, `ARGUMENT`, `LENGTH`, `UNSUPPORTED`: stop (`STATE` once the receiver has a fix is how a session that worked usually ends). No answer within 8 s for `BEGIN` or 2 s otherwise: the same message again, up to three times, then stop.
+
+## CMD-ASSIST-RESPONSE (0x50)
+
+_The answer to CMD-ASSIST. PIC→ESP, 20 bytes. 2.17._
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | status | u16 | `SML_RESULT_ACK`: the receiver accepted the frame. `NACK` otherwise. Never `ACCEPTED` |
+| 2 | detail | u16 | `SML_ERROR_*` |
+| 4 | token | u16 | The request's |
+| 6 | sequence | u16 | The request's |
+| 8 | info_code | u8 | With `REFUSED`, MGA-ACK's infoCode: 1 no time, 2 version not supported, 3 size mismatch, 4 database store failed, 5 not ready, 6 type unknown. Else 0 |
+| 9 | time_aid | u8 | With `BEGIN`: `SML_AID_*`, 0 `NOT_SENT`, 1 `ACCEPTED`, 2 `REFUSED`, 3 `NO_ANSWER`. Else 0 |
+| 10 | position_aid | u8 | With `BEGIN`: as `time_aid` |
+| 11 | reserved | u8 | 0 |
+| 12 | accepted | u16 | This session so far: accepted by the receiver |
+| 14 | refused | u16 | Refused by the receiver |
+| 16 | unanswered | u16 | No MGA-ACK in time |
+| 18 | skipped | u16 | Not written (`EXPIRED`, `TIME`) |
+
+## CMD-POSITION-HINT (0x60)
+
+_A coarse position for a receiver with none. ESP→PIC, 16 bytes, answered with CMD-RESPONSE, `command` `SML_OPERATION_POSITION_HINT` (0x0200). 2.17._
+
+| Offset | Field | Type | Unit / values |
+| --- | --- | --- | --- |
+| 0 | latitude_e7 | i32 | 10⁻⁷ degrees, ±90° |
+| 4 | longitude_e7 | i32 | 10⁻⁷ degrees, ±180° |
+| 8 | accuracy_m | u32 | How far the receiver may be from it, m: tzinfo's `radius_m` with the ESP's margin |
+| 12 | token | u16 | As CMD-USER |
+| 14 | source | u8 | `SML_HINT_GEOIP` 1: tzinfo's GeoIP estimate. `SML_HINT_GNSS` 2: tzinfo's answer for an earlier GNSS position |
+| 15 | reserved | u8 | 0 |
+
+The PIC takes it only while it holds no position record and the receiver has no fix: it sends MGA-INI-POS_LLH at once (the accuracy with the record's margin added) and answers ACK when the receiver accepts it, NACK `REFUSED` or `NO_ANSWER` (3 s) otherwise. With a record or a fix, or no receiver identified, NACK `STATE`; while one is awaited or setup is under way, `BUSY`; a source or reserved field or position out of range, `ARGUMENT`. The hint is never stored: the record still comes only from the receiver's own fixes. A pinned time zone has no location, so no hint.
 
 # BOOT class (0xF0)
 
@@ -973,7 +1146,8 @@ Each message has an entry in a table with its class, ID, fixed length (0 for STA
 | `settings/settings.c`, `.h` | The settings body, its checks and revision, STAT-SETTINGS, CMD-SETTINGS; saving them and the TZ-STATE schedule |
 | `settings/store.c`, `.h`, `drivers/flash.c` | The flash journal the settings and the schedule are kept in, in two pages reserved apart from the application |
 | `sync/sync.c` | `sync_set_leap()` (TIME-LEAP) and `sync_uncertainty()` (the TIME-AUTH bound) |
-| `menu/menu.c`, `.h` | STAT-UI `menu_state`; ESP commands from the menu (`ESP_TZ_REMOTE`, `ESP_SAVE`, `ESP_DEFAULTS`, `ESP_WIFI_FORGET`) and its remote time zone setting from STAT-NET |
+| `menu/menu.c`, `.h` | STAT-UI `menu_state`; ESP commands from the menu (`ESP_TZ_REMOTE`, `ESP_ASSIST_REMOTE`, `ESP_SAVE`, `ESP_DEFAULTS`, `ESP_WIFI_FORGET`) and its remote settings from STAT-NET |
+| `gnss/gnss_session.c`, `.h` | CMD-ASSIST's checks, sessions and answers, and CMD-POSITION-HINT's answer; `gnss/gnss.c` moves the bytes and builds the GNSS class |
 | `sync/source_rtc.c`, `.h` | TIME-RTC's values: the RTC's time, when it was last read and set, its anchor and bound |
 | `console/console.c` | `console_set_sink()`: routes printf into STAT-DEBUG in SML mode |
 
@@ -1020,6 +1194,11 @@ A TIME-MEAS record plus the TIME-CTRL fields worth keeping comes to about 60 byt
 | STAT-SOURCES | PIC | On change (at most once an epoch), every 10 seconds, and before the ACK to a `REQUEST_MESSAGE` for it |
 | STAT-SYS | PIC | Every epoch in SML mode, after STAT-SOURCES |
 | STAT-OSC | PIC | Every epoch numbered 3 more than a multiple of 10, before STAT-SETTINGS and STAT-SYS, and before the ACK to a `REQUEST_MESSAGE` for it (2.9) |
+| GNSS-ORBITS | PIC | On change (at most once an epoch), every epoch numbered 7 more than a multiple of 10 while a receiver is identified, and before the ACK to a `REQUEST_MESSAGE` for it (2.17) |
+| GNSS-RECEIVER | PIC | On change, every epoch numbered 17 more than a multiple of 60, and before the ACK to a `REQUEST_MESSAGE` for it (2.17) |
+| GNSS-RF | PIC | At each new MON-RF reading, and before the ACK to a `REQUEST_MESSAGE` for it (2.17) |
+| CMD-ASSIST-RESPONSE | PIC | One per CMD-ASSIST (2.17) |
+| CMD-ASSIST, CMD-POSITION-HINT | ESP | During an assistance session, one CMD-ASSIST at a time; the hint once, for a receiver with no position (2.17) |
 | CMD-RESPONSE | Both | One per CMD-USER or CMD-SETTINGS received, plus a final one for each ACCEPTED |
 | CMD-USER (ESP codes) | PIC | On demand, from the menu |
 | STAT-NET | ESP | On change, and every 10 seconds |
@@ -1158,7 +1337,7 @@ The button states are `SML_BUTTON_NONE` 0, `SHORT` 1, `LONG` 2 and `HOLD` 3. `me
 
 | Value | `SML_MENU_*` | Items |
 | --- | --- | --- |
-| 0x10 | TOP | MENU, tZ, dSt, ALrM, bEEP, dISP, nEt, UPd, tIME, rSt, EXIt |
+| 0x10 | TOP | MENU, tZ, dSt, ALrM, bEEP, dISP, nEt, AId, UPd, tIME, rSt, EXIt |
 | 0x20 | TZ | AUtO/MAN, offset, remote, bACK |
 | 0x30 | DST | AUtO/MAN, ON/OFF, offset, bACK |
 | 0x40 | ALARM | ON/OFF, time, bACK |
@@ -1167,8 +1346,9 @@ The button states are `SML_BUTTON_NONE` 0, `SHORT` 1, `LONG` 2 and `HOLD` 3. `me
 | 0x70 | RESET | WIFI, SEt, ALL, bACK |
 | 0x80 | NET | IP, SIG, WIFI, SEtP, bACK (2.14) |
 | 0x90 | UPDATE | AUtO, ChEC, inSt, bACK (2.14) |
+| 0xA0 | AID | local (L ON/LOFF), remote (r ON/rOFF), bACK (2.17) |
 
-So 0x18 is tIME on the top level, and 0x21 with `MENU_EDITING` the time zone's offset being edited.
+So 0x19 is tIME on the top level, and 0x21 with `MENU_EDITING` the time zone's offset being edited.
 
 ## WiFi state
 
@@ -1246,6 +1426,10 @@ So 0x18 is tIME on the top level, and 0x21 with `MENU_EDITING` the time zone's o
 | | | | `SML_ERROR_STATE` | 9 |
 | | | | `SML_ERROR_CRC` | 10 |
 | | | | `SML_ERROR_NOT_BLANK` | 11 |
+| | | | `SML_ERROR_REFUSED` | 12 (2.17) |
+| | | | `SML_ERROR_NO_ANSWER` | 13 (2.17) |
+| | | | `SML_ERROR_EXPIRED` | 14 (2.17) |
+| | | | `SML_ERROR_TIME` | 15 (2.17) |
 
 # Golden frames
 
@@ -1309,6 +1493,9 @@ The timezone architecture document should follow the model described under [TZ-S
 
 | Date | Change |
 | --- | --- |
+| 2026-12-22 (2.17) | GNSS assistance. Class 0x40 GNSS, the receiver as the PIC knows it, sent unasked: GNSS-RECEIVER (0x10, 60 bytes), GNSS-ORBITS (0x20, 40 bytes) and GNSS-RF (0x30, 32 bytes), all in `REQUEST_MESSAGE`. CMD-ASSIST (0x40, ESP→PIC, 20–108 bytes, the one variable-length message besides STAT-DEBUG) and CMD-ASSIST-RESPONSE (0x50, PIC→ESP, 20 bytes); CMD-POSITION-HINT (0x60, ESP→PIC, 16 bytes) answered with CMD-RESPONSE `SML_OPERATION_POSITION_HINT` (0x0200). Detail codes `REFUSED` 12, `NO_ANSWER` 13, `EXPIRED` 14, `TIME` 15. CMD-USER GNSS `SML_GNSS_ORB_QUIET` (11), `ESP_ASSIST_REMOTE` (0x8080), STAT-NET bit 14 `ASSIST_ENABLED`, menu section `AID` 0xA0 (the top level's items after nEt move one place on). No other layout change |
+| 2026-12-21 (2.16) | CMD-USER GNSS `SML_GNSS_ORB` (10): the PIC polls the receiver's NAV-ORB and prints what it holds. No layout change |
+| 2026-12-21 (2.15) | CMD-USER `OSC_K` (0x0050): the PIC oscillator's temperature coefficient set or forgotten. No layout change |
 | 2026-12-17 (2.14) | STAT-UPDATE (0x80, ESP→PIC, 24 bytes): the ESP's updates for the PIC's UPd menu. TIME-ESP flag bit 5 `SPLIT`. CMD-USER `ESP_WIFI_ENABLE` (0x8062), `ESP_UPDATE_AUTO` (0x8071), `ESP_UPDATE_INSTALL` (0x8072), and `ESP_UPDATE_CHECK`'s argument (`SML_UPDATE_CHECK_ONLY` 0, `SML_UPDATE_CHECK_AUTO` 1). STAT-NET `wifi_state` `OFF` used. STAT-UI `menu_state`: the section in bits 4–7 (`NET` 0x80, `UPDATE` 0x90); editing moves to STAT-UI flag bit 14 `MENU_EDITING`, and `SML_MENU_EDITING` is gone. No other layout change |
 | 2026-12-10 (2.10) | `SML_CAUSE_DISAGREE` (10): the V2+ PIC checks holdover against NTP at each NTP update and, after 3 in a row further apart than the two bounds and a margin with the ESP's NTP confirmed by TIME-ESP (two or more usable servers, a majority), drops holdover and takes NTP up. An older ESP shows the cause as unknown. No layout change |
 | 2026-12-03 (2.9) | TIME-ESP (0x31, ESP→PIC, 32 bytes), after each TIME-NTP: the servers the ESP follows, combines and can use, its reference changes (count, latest cause and UTC: `SML_ESP_CHANGE_*`) and its crystal's frequency with the temperature compensation's part, coefficient, reference and source. The V2+ PIC leaves 10 minutes after a change out of its oscillator's measurement against NTP, and shows the rest in `osc`. STAT-OSC (0x70, PIC→ESP, 52 bytes), every 10 seconds and on request: the PIC's oscillator as the loop, the flash and NTP over hours have it, with temperatures, `SML_OSC_*` flags; the stored value and the NTP estimate at the PIC's reference temperature, which stored entry (GNSS or NTP), and whether the loop holds the NTP mean (NTP holdover). For statistics only, both ways: each chip works out its own. No existing layout changes |

@@ -95,6 +95,13 @@ typedef char sml_gnss_matches_resets[(SML_GNSS_RESET_WARM - SML_GNSS_RESET_HOT =
                                          : -1];
 
 // STAT-SOURCES: what was last sent, to send again on a change.
+// GNSS class (2.17): what was last sent, to send on change.
+static bool have_orbits;
+static SML_GNSS_ORBITS_PAYLOAD last_orbits; // age and no-fix time zeroed
+static bool have_receiver;
+static SML_GNSS_RECEIVER_PAYLOAD last_receiver;
+static uint32_t rf_sent_received_ms;
+static bool have_rf_sent;
 static bool have_sources;
 static SML_STAT_SOURCES_PAYLOAD last_sources;
 static uint32_t sources_sent_epoch;
@@ -214,6 +221,9 @@ static bool send_message(uint8_t class_id, uint8_t message_id, uint32_t now_ms)
         SML_STAT_SETTINGS_PAYLOAD settings;
         SML_STAT_ENV_PAYLOAD env;
         SML_STAT_OSC_PAYLOAD osc;
+        SML_GNSS_RECEIVER_PAYLOAD receiver;
+        SML_GNSS_ORBITS_PAYLOAD orbits;
+        SML_GNSS_RF_PAYLOAD rf;
     } payload;
 
     if (class_id == SML_CLASS_TIME && message_id == SML_TIME_AUTH)
@@ -262,6 +272,29 @@ static bool send_message(uint8_t class_id, uint8_t message_id, uint32_t now_ms)
     else if (class_id == SML_CLASS_STAT && message_id == SML_STAT_OSC)
     {
         esp_report_stat_osc(last_snapshot.timer.sequence, &payload.osc);
+    }
+    else if (class_id == SML_CLASS_GNSS && message_id == SML_GNSS_RECEIVER)
+    {
+        gnss_report_receiver(&payload.receiver);
+        last_receiver = payload.receiver;
+        have_receiver = true;
+    }
+    else if (class_id == SML_CLASS_GNSS && message_id == SML_GNSS_ORBITS)
+    {
+        gnss_report_orbits(now_ms, &payload.orbits);
+        last_orbits = payload.orbits;
+        last_orbits.age_s = 0;
+        last_orbits.no_fix_s = 0;
+        have_orbits = true;
+    }
+    else if (class_id == SML_CLASS_GNSS && message_id == SML_GNSS_RF)
+    {
+        if (!gnss_report_rf(now_ms, &payload.rf))
+        {
+            return false;
+        }
+        rf_sent_received_ms = gnss_state()->rf_received_ms;
+        have_rf_sent = true;
     }
     else if (class_id == SML_CLASS_STAT && message_id == SML_STAT_SETTINGS)
     {
@@ -319,6 +352,35 @@ static void send_sources_if_due(void)
 }
 
 
+// The GNSS class: on change, and on their periods.
+static void send_gnss_if_due(uint32_t now_ms)
+{
+    SML_GNSS_ORBITS_PAYLOAD orbits;
+    SML_GNSS_RECEIVER_PAYLOAD receiver;
+    uint32_t sequence = last_snapshot.timer.sequence;
+    const GnssState *gnss = gnss_state();
+
+    gnss_report_orbits(now_ms, &orbits);
+    orbits.age_s = 0;
+    orbits.no_fix_s = 0;
+    if (!have_orbits || memcmp(&orbits, &last_orbits, sizeof(orbits)) != 0 ||
+        (gnss->assist_identified && sequence % ESP_LINK_ORBITS_EPOCHS == ESP_LINK_ORBITS_PHASE))
+    {
+        (void)send_message(SML_CLASS_GNSS, SML_GNSS_ORBITS, now_ms);
+    }
+    gnss_report_receiver(&receiver);
+    if (!have_receiver || memcmp(&receiver, &last_receiver, sizeof(receiver)) != 0 ||
+        sequence % ESP_LINK_RECEIVER_EPOCHS == ESP_LINK_RECEIVER_PHASE)
+    {
+        (void)send_message(SML_CLASS_GNSS, SML_GNSS_RECEIVER, now_ms);
+    }
+    if (gnss->has_rf && (!have_rf_sent || gnss->rf_received_ms != rf_sent_received_ms))
+    {
+        (void)send_message(SML_CLASS_GNSS, SML_GNSS_RF, now_ms);
+    }
+}
+
+
 void esp_link_epoch(const TimingSnapshot *snapshot, const SyncUpdate *update, uint32_t now_ms)
 {
     last_snapshot = *snapshot;
@@ -338,6 +400,7 @@ void esp_link_epoch(const TimingSnapshot *snapshot, const SyncUpdate *update, ui
     (void)send_message(SML_CLASS_TIME, SML_TIME_RTC, now_ms);
     (void)send_message(SML_CLASS_STAT, SML_STAT_UI, now_ms);
     send_sources_if_due();
+    send_gnss_if_due(now_ms);
     if (last_snapshot.timer.sequence % ESP_LINK_ENV_EPOCHS == 0U)
     {
         (void)send_message(SML_CLASS_STAT, SML_STAT_ENV, now_ms);
@@ -414,7 +477,13 @@ static uint8_t start_gnss(const SML_CMD_USER_PAYLOAD *command, uint32_t now_ms, 
         {
             return SML_ERROR_BUSY;
         }
-        return gnss_result_error(gnss_orb_command(now_ms));
+        return gnss_result_error(gnss_orb_command(false, now_ms));
+    }
+    if (command->argument == SML_GNSS_ORB_QUIET)
+    {
+        // The ESP's, before it works out what to send: the result in
+        // GNSS-ORBITS, nothing printed. Allowed beside any other answer.
+        return gnss_result_error(gnss_orb_command(true, now_ms));
     }
     if (command->argument >= SML_GNSS_RESET_HOT && command->argument <= SML_GNSS_RESET_COLD)
     {
@@ -763,10 +832,11 @@ static void handle_frame(const SmlFrame *frame, uint32_t now_ms)
         stats.wrong_direction++;
         return;
     }
-    if (frame->length != message->length)
+    if (message->length != 0U && frame->length != message->length)
     {
         stats.wrong_length++;
-        if (frame->class_id == SML_CLASS_CMD && frame->length >= 6U)
+        if (frame->class_id == SML_CLASS_CMD && frame->length >= 6U &&
+            (frame->message_id == SML_CMD_USER || frame->message_id == SML_CMD_SETTINGS))
         {
             // CRC good, so the token can be trusted.
             respond(sml_get_u16(&frame->payload[4]),
@@ -829,7 +899,50 @@ static void handle_frame(const SmlFrame *frame, uint32_t now_ms)
     {
         handle_settings(frame);
     }
+    else if (frame->class_id == SML_CLASS_CMD && frame->message_id == SML_CMD_ASSIST)
+    {
+        // Variable length: the header and the frame checked in gnss_session.
+        stats.assist_frames++;
+        gnss_cmd_assist(frame->payload, frame->length, now_ms);
+    }
+    else if (frame->class_id == SML_CLASS_CMD && frame->message_id == SML_CMD_POSITION_HINT)
+    {
+        SML_CMD_POSITION_HINT_PAYLOAD hint;
+        uint8_t error;
+
+        (void)sml_decode(message->layout, frame->payload, &hint);
+        error = gnss_position_hint(&hint, now_ms);
+        if (error != SML_ERROR_NONE)
+        {
+            respond(hint.token, SML_OPERATION_POSITION_HINT, SML_RESULT_NACK, error);
+        }
+    }
     stats.handled++;
+}
+
+
+// Assistance answers, when gnss has them: CMD-ASSIST-RESPONSE, and the
+// position hint's CMD-RESPONSE.
+static void service_assist(uint32_t now_ms)
+{
+    SML_CMD_ASSIST_RESPONSE_PAYLOAD response;
+    uint16_t token;
+    uint8_t status;
+    uint8_t detail;
+
+    (void)now_ms;
+    if (gnss_take_assist_response(&response))
+    {
+        if (response.status == SML_RESULT_NACK)
+        {
+            stats.nacks++;
+        }
+        esp_link_send(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, &response);
+    }
+    if (gnss_take_hint_answer(&token, &status, &detail))
+    {
+        respond(token, SML_OPERATION_POSITION_HINT, status, detail);
+    }
 }
 
 
@@ -845,6 +958,9 @@ void esp_link_init(void)
     have_update = false;
     have_response = false;
     have_settings = false;
+    have_orbits = false;
+    have_receiver = false;
+    have_rf_sent = false;
     save_answer_due = false;
     gnss_answer = GNSS_ANSWER_NONE;
     next_token = 0;
@@ -895,6 +1011,7 @@ void esp_link_service(uint32_t now_ms)
                 error == SML_ERROR_NONE ? SML_RESULT_ACK : SML_RESULT_NACK, error);
     }
     service_gnss_answer(now_ms);
+    service_assist(now_ms);
     flush_text();
 }
 

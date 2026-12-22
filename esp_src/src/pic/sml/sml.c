@@ -75,6 +75,14 @@ static const uint8_t layout_boot_data[] = {4, 1, 3, 4, SML_BOOT_CHUNK_BYTES, 0};
 static const uint8_t layout_boot_data_response[] = {2, 2, 4, 4, 0};
 static const uint8_t layout_boot_verify[] = {4, 4, 0};
 static const uint8_t layout_boot_verify_response[] = {2, 2, 4, 4, SML_BOOT_CHUNK_BYTES, 0};
+#define RF_BLOCK_FIELDS 1, 1, 1, 1, 2, 2, 1, 1, 2
+static const uint8_t layout_gnss_receiver[] = {2, 1, 1, 1, 1, 16, 16, 10, 4, 4, 2, 2, 0};
+static const uint8_t layout_gnss_orbits[] = {2, 1, 1, 1, 1, 2, 4, 4, 4, 4, 4, 4, 4, 2, 2, 0};
+static const uint8_t layout_gnss_rf[] = {2, 1, 1, 2, 2, RF_BLOCK_FIELDS, RF_BLOCK_FIELDS, 0};
+// CMD-ASSIST is variable: this is its header, the UBX frame follows as bytes.
+static const uint8_t layout_cmd_assist[] = {2, 2, 2, 2, 4, 0};
+static const uint8_t layout_cmd_assist_response[] = {2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2, 0};
+static const uint8_t layout_cmd_position_hint[] = {4, 4, 4, 2, 1, 1, 0};
 static const uint8_t layout_text[] = {0};
 
 #define PIC SML_FROM_PIC
@@ -107,11 +115,21 @@ static const SmlMessage messages[] = {
     {SML_CLASS_STAT, SML_STAT_SYS, SML_STAT_SYS_BYTES, PIC, layout_stat_sys, "STAT-SYS"},
     {SML_CLASS_STAT, SML_STAT_OSC, SML_STAT_OSC_BYTES, PIC, layout_stat_osc, "STAT-OSC"},
     {SML_CLASS_STAT, SML_STAT_DEBUG, 0U, PIC, layout_text, "STAT-DEBUG"},
+    {SML_CLASS_GNSS, SML_GNSS_RECEIVER, SML_GNSS_RECEIVER_BYTES, PIC, layout_gnss_receiver,
+     "GNSS-RECEIVER"},
+    {SML_CLASS_GNSS, SML_GNSS_ORBITS, SML_GNSS_ORBITS_BYTES, PIC, layout_gnss_orbits,
+     "GNSS-ORBITS"},
+    {SML_CLASS_GNSS, SML_GNSS_RF, SML_GNSS_RF_BYTES, PIC, layout_gnss_rf, "GNSS-RF"},
     {SML_CLASS_CMD, SML_CMD_USER, SML_CMD_USER_BYTES, PIC | ESP, layout_cmd_user, "CMD-USER"},
     {SML_CLASS_CMD, SML_CMD_RESPONSE, SML_CMD_RESPONSE_BYTES, PIC | ESP, layout_cmd_response,
      "CMD-RESPONSE"},
     {SML_CLASS_CMD, SML_CMD_SETTINGS, SML_CMD_SETTINGS_BYTES, ESP, layout_cmd_settings,
      "CMD-SETTINGS"},
+    {SML_CLASS_CMD, SML_CMD_ASSIST, 0U, ESP, layout_cmd_assist, "CMD-ASSIST"},
+    {SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, SML_CMD_ASSIST_RESPONSE_BYTES, PIC,
+     layout_cmd_assist_response, "CMD-ASSIST-RESPONSE"},
+    {SML_CLASS_CMD, SML_CMD_POSITION_HINT, SML_CMD_POSITION_HINT_BYTES, ESP,
+     layout_cmd_position_hint, "CMD-POSITION-HINT"},
     {SML_CLASS_BOOT, SML_BOOT_STATUS, SML_BOOT_STATUS_BYTES, PIC, layout_boot_status,
      "BOOT-STATUS"},
     {SML_CLASS_BOOT, SML_BOOT_COMMAND, SML_BOOT_COMMAND_BYTES, ESP, layout_boot_command,

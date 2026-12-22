@@ -6,6 +6,15 @@
  * 2026-12-21 (2.16): CMD-USER GNSS argument SML_GNSS_ORB: the PIC polls
  * the receiver's UBX-NAV-ORB (what ephemerides it holds) and prints it.
  * ACK once polled. No layout changes.
+ * 2026-12-22 (2.17): GNSS assistance. Class 0x40 GNSS, the receiver as the
+ * PIC knows it, sent unasked: GNSS-RECEIVER (identity, the position record,
+ * local aiding), GNSS-ORBITS (what it holds, per satellite, and whether the
+ * ESP may assist) and GNSS-RF (MON-RF as numbers). Interactions stay CMD:
+ * CMD-ASSIST (one UBX-MGA frame for the receiver, variable length) and its
+ * CMD-ASSIST-RESPONSE, CMD-POSITION-HINT (a coarse position, answered with
+ * CMD-RESPONSE). Detail codes 12-15. CMD-USER GNSS argument
+ * SML_GNSS_ORB_QUIET, ESP command SML_USER_ESP_ASSIST_REMOTE, STAT-NET flag
+ * SML_NET_ASSIST_ENABLED, menu section SML_MENU_AID.
  * 2026-12-21 (2.15): CMD-USER SML_USER_OSC_K (arg SML_OSC_K_SET << 16 | k
  * in 0.1 ppb/C, or SML_OSC_K_FORGET << 16): the PIC oscillator's
  * temperature coefficient, learnt per board on GNSS, set by hand or
@@ -112,11 +121,12 @@
 #define SML_TZ_TRANSITION_MAX 8U
 #define SML_SETTINGS_SCHEMA   1U
 #define SML_PROTOCOL_MAJOR    2U
-#define SML_PROTOCOL_MINOR    16U
+#define SML_PROTOCOL_MINOR    17U
 
 #define SML_CLASS_TIME 0x10U
 #define SML_CLASS_TZ   0x20U
 #define SML_CLASS_STAT 0x30U
+#define SML_CLASS_GNSS 0x40U // the receiver, as the PIC knows it (2.17)
 #define SML_CLASS_CMD  0x80U
 #define SML_CLASS_BOOT 0xF0U
 
@@ -145,6 +155,12 @@
 #define SML_CMD_USER      0x10U // SML-CMD-USER
 #define SML_CMD_RESPONSE  0x20U // SML-CMD-RESPONSE
 #define SML_CMD_SETTINGS  0x30U // SML-CMD-SETTINGS
+#define SML_CMD_ASSIST    0x40U // SML-CMD-ASSIST: one MGA frame for the receiver (2.17)
+#define SML_CMD_ASSIST_RESPONSE 0x50U // SML-CMD-ASSIST-RESPONSE (2.17)
+#define SML_CMD_POSITION_HINT   0x60U // SML-CMD-POSITION-HINT (2.17)
+#define SML_GNSS_RECEIVER 0x10U // SML-GNSS-RECEIVER (2.17)
+#define SML_GNSS_ORBITS   0x20U // SML-GNSS-ORBITS (2.17)
+#define SML_GNSS_RF       0x30U // SML-GNSS-RF (2.17)
 #define SML_BOOT_STATUS          0x01U // SML-BOOT-STATUS
 #define SML_BOOT_COMMAND         0x10U // SML-BOOT-COMMAND
 #define SML_BOOT_RESPONSE        0x20U // SML-BOOT-RESPONSE
@@ -239,7 +255,7 @@
 // lists them, hidden ones included). While a value is edited, STAT-UI's
 // SML_UI_MENU_EDITING is set (2.14; was bit 7 of menu_state).
 #define SML_MENU_NONE         0U
-#define SML_MENU_TOP          0x10U // MENU tZ dSt ALrM bEEP dISP nEt UPd tIME rSt EXIt
+#define SML_MENU_TOP          0x10U // MENU tZ dSt ALrM bEEP dISP nEt AId UPd tIME rSt EXIt
 #define SML_MENU_TZ           0x20U // AUtO/MAN, offset, remote, bACK
 #define SML_MENU_DST          0x30U // AUtO/MAN, ON/OFF, offset, bACK
 #define SML_MENU_ALARM        0x40U // ON/OFF, time, bACK
@@ -248,6 +264,7 @@
 #define SML_MENU_RESET        0x70U // WIFI, SEt, ALL, bACK
 #define SML_MENU_NET          0x80U // IP, SIG, wIFi, SEtP, bACK (2.14)
 #define SML_MENU_UPDATE       0x90U // AUtO, ChEC, inSt, bACK (2.14)
+#define SML_MENU_AID          0xA0U // local, remote, bACK (2.17)
 #define SML_MENU_SECTION_MASK 0xF0U
 #define SML_MENU_ITEM_MASK    0x0FU
 // STAT-SOURCES verdict: the PIC's judgement of a source's latest report, GOOD
@@ -414,6 +431,7 @@
 #define SML_NET_UPDATE_AVAILABLE     0x0800U
 #define SML_NET_UPDATE_IN_PROGRESS   0x1000U
 #define SML_NET_SD_PRESENT           0x2000U
+#define SML_NET_ASSIST_ENABLED       0x4000U // remote GNSS assistance (2.17)
 #define SML_WIFI_UNKNOWN             0U
 #define SML_WIFI_OFF                 1U
 #define SML_WIFI_NOT_CONFIGURED      2U
@@ -465,6 +483,14 @@
 #define SML_CMD_USER_BYTES      10U
 #define SML_CMD_RESPONSE_BYTES  12U
 #define SML_CMD_SETTINGS_BYTES  38U
+#define SML_GNSS_RECEIVER_BYTES 60U
+#define SML_GNSS_ORBITS_BYTES   40U
+#define SML_GNSS_RF_BLOCK_BYTES 12U
+#define SML_GNSS_RF_BYTES       32U
+#define SML_CMD_ASSIST_HEADER_BYTES   12U // then the UBX frame
+#define SML_ASSIST_FRAME_MAX          96U // MGA-BDS-EPH, the longest: 8 + 88
+#define SML_CMD_ASSIST_RESPONSE_BYTES 20U
+#define SML_CMD_POSITION_HINT_BYTES   16U
 #define SML_BOOT_STATUS_BYTES          56U
 #define SML_BOOT_COMMAND_BYTES         32U
 #define SML_BOOT_RESPONSE_BYTES        12U
@@ -963,6 +989,7 @@ typedef struct
      * bit 11: SML_NET_UPDATE_AVAILABLE
      * bit 12: SML_NET_UPDATE_IN_PROGRESS
      * bit 13: SML_NET_SD_PRESENT (V3)
+     * bit 14: SML_NET_ASSIST_ENABLED (remote GNSS assistance, 2.17)
      * All other bits reserved; transmit zero. */
     uint16_t flags;
     uint8_t wifi_state; // SML_WIFI_*
@@ -1181,6 +1208,100 @@ typedef struct
 #define SML_ERROR_STATE          9U
 #define SML_ERROR_CRC            10U // BOOT-DATA: the chunk's CRC-32 is wrong; send it again
 #define SML_ERROR_NOT_BLANK      11U // BOOT-DATA: flash neither erased nor identical
+#define SML_ERROR_REFUSED        12U // CMD-ASSIST: the receiver said "not used" (2.17)
+#define SML_ERROR_NO_ANSWER      13U // CMD-ASSIST: no MGA-ACK in time; the frame was written
+#define SML_ERROR_EXPIRED        14U // CMD-ASSIST: outside its window by the PIC's UTC
+#define SML_ERROR_TIME           15U // CMD-ASSIST: the PIC's time is not trusted
+
+/* ---- Class 0x40 GNSS (2.17) ----------------------------------------------
+ * The receiver as the PIC knows it. Sent unasked (on change, on a period and
+ * on REQUEST_MESSAGE), never answered. Interactions with it are CMD. */
+
+// SML-GNSS-RECEIVER, PIC -> ESP, 60 bytes: what the receiver is, the aiding
+// position record, and local aiding. On change, every epoch numbered
+// ESP_LINK_RECEIVER_PHASE more than a multiple of 60, and on request.
+#define SML_RECEIVER_IDENTIFIED        0x0001U // MON-VER read since the receiver last started
+#define SML_RECEIVER_NAMED             0x0002U // MON-VER had a MOD= line
+#define SML_RECEIVER_ACK_AIDING        0x0004U // CFG-NAVSPG-ACKAIDING read or set on
+#define SML_RECEIVER_POSITION_RECORDED 0x0008U // the aiding position record is held
+#define SML_RECEIVER_AID_LOCAL         0x0010U // local aiding on ("assist local on")
+#define SML_GNSS_FAMILY_UNKNOWN 0U
+#define SML_GNSS_FAMILY_M9      1U // NEO-M9N, SPG 4.xx, MOD= or not
+#define SML_GNSS_FAMILY_F10     2U // NEO-F10N/T
+#define SML_GNSS_FAMILY_F9      3U // reserved: no clock has one
+#define SML_RECEIVER_MODEL_BYTES    16U
+#define SML_RECEIVER_FIRMWARE_BYTES 16U
+#define SML_RECEIVER_HARDWARE_BYTES 10U
+typedef struct
+{
+    uint16_t flags; // SML_RECEIVER_*
+    uint8_t family; // SML_GNSS_FAMILY_*: the PIC's verdict from MON-VER
+    uint8_t protver_major;
+    uint8_t protver_minor;
+    uint8_t reserved0;
+    char model[SML_RECEIVER_MODEL_BYTES];       // MOD=, NUL-padded, cut
+    char firmware[SML_RECEIVER_FIRMWARE_BYTES]; // FWVER=, NUL-padded
+    char hardware[SML_RECEIVER_HARDWARE_BYTES]; // MON-VER hwVersion, NUL-padded
+    int32_t latitude_e7;                        // the record, 1e-7 degrees
+    int32_t longitude_e7;
+    uint16_t position_accuracy_m; // as sent in MGA-INI-POS_LLH, saturating
+    uint16_t reserved1;
+} SML_GNSS_RECEIVER_PAYLOAD;
+
+// SML-GNSS-ORBITS, PIC -> ESP, 40 bytes: what the receiver holds (NAV-ORB),
+// and whether the ESP may assist now. A bit per satellite: an ephemeris with
+// at least 30 min left (bit n-1 for svId n, GLONASS: slot n). On change, every
+// epoch numbered 7 more than a multiple of 10 while identified, and on request.
+#define SML_ORBITS_CURRENT      0x0001U // from a poll without a fix, after an accepted time aid
+#define SML_ORBITS_VALID        0x0002U // the counts and bits are from a poll since the start
+#define SML_ORBITS_FALLBACK     0x0004U // NAV-ORB could not be had: bits empty by default
+#define SML_ORBITS_FIX          0x0008U // the receiver has a fix now
+#define SML_ORBITS_TIME_TRUSTED 0x0010U // the PIC would send its time now: ephemerides taken
+#define SML_ORBITS_BUSY         0x0020U // a session open, or setup, config or a reset under way
+typedef struct
+{
+    uint16_t flags;    // SML_ORBITS_*
+    uint8_t visible;   // above the horizon, as the receiver sees it
+    uint8_t held;      // of those, a bit set
+    uint8_t aided;     // of all set bits, from aiding
+    uint8_t predicted; // AssistNow Autonomous orbits still usable
+    uint16_t age_s;    // since that poll, saturating
+    uint32_t no_fix_s; // since the fix was lost or the receiver identified; 0 with a fix
+    uint32_t gps;
+    uint32_t galileo_low;  // svId 1-32
+    uint32_t galileo_high; // svId 33-36
+    uint32_t beidou_low;   // svId 1-32
+    uint32_t beidou_high;  // svId 33-63
+    uint32_t glonass;
+    uint16_t qzss;
+    uint16_t reserved;
+} SML_GNSS_ORBITS_PAYLOAD;
+
+// SML-GNSS-RF, PIC -> ESP, 32 bytes: MON-RF, as numbers, each time it is
+// read and on request. Up to two blocks (L1, and L5 on a dual-band receiver).
+#define SML_RF_VALID       0x0001U // a MON-RF reading is held
+#define SML_RF_BLOCKS      2U
+typedef struct
+{
+    uint8_t block_id;       // 0 L1, 1 L2 or L5
+    uint8_t jamming;        // 0 unknown, 1 OK, 2 warning (fix OK), 3 critical (no fix)
+    uint8_t antenna_status; // 0 init, 1 don't know, 2 OK, 3 short, 4 open
+    uint8_t antenna_power;  // 0 off, 1 on, 2 don't know
+    uint16_t noise_per_ms;
+    uint16_t agc_permille; // of the maximum gain
+    uint8_t cw;            // CW interference suppression, 0-255
+    uint8_t reserved0;
+    uint16_t reserved1;
+} SML_GNSS_RF_BLOCK;
+typedef struct
+{
+    uint16_t flags;      // SML_RF_*
+    uint8_t block_count; // as sent; blocks[] holds the first SML_RF_BLOCKS
+    uint8_t reserved0;
+    uint16_t age_s; // since the reading, saturating
+    uint16_t reserved1;
+    SML_GNSS_RF_BLOCK blocks[SML_RF_BLOCKS];
+} SML_GNSS_RF_PAYLOAD;
 
 // SML-CMD-USER, both ways. Codes below 0x8000 run on the PIC (sent by the ESP),
 // 0x8000 and up on the ESP (sent by the PIC, e.g. from its menu). The wrong
@@ -1228,6 +1349,7 @@ typedef struct
 #define SML_USER_ESP_UPDATE_CHECK  0x8070U // arg: SML_UPDATE_CHECK_* (2.14; was none: 0)
 #define SML_USER_ESP_UPDATE_AUTO   0x8071U // arg: 0/1, daily updates (2.14); not saved
 #define SML_USER_ESP_UPDATE_INSTALL 0x8072U // everything due, as "update install" (2.14)
+#define SML_USER_ESP_ASSIST_REMOTE 0x8080U // arg: 0/1, remote GNSS assistance (2.17)
 #define SML_UPDATE_CHECK_ONLY      0U // what is offered, nothing installed
 #define SML_UPDATE_CHECK_AUTO      1U // as the automatic check: installs if auto is on
 
@@ -1245,6 +1367,7 @@ typedef struct
 #define SML_GNSS_AID_OFF         8U // ... not: for timing a start without it
 #define SML_GNSS_POSITION_FORGET 9U // drop the recorded position
 #define SML_GNSS_ORB             10U // poll NAV-ORB, print what it holds (2.16)
+#define SML_GNSS_ORB_QUIET       11U // poll NAV-ORB for GNSS-ORBITS, print nothing (2.17)
 
 // SML_USER_SHOW topics: what the PIC prints.
 #define SML_SHOW_ALL     0U // every module (the ESP sends this at start)
@@ -1283,6 +1406,63 @@ typedef struct
     uint32_t expected_revision;
     SML_SETTINGS_BODY settings;
 } SML_CMD_SETTINGS_PAYLOAD;
+
+/* SML-CMD-ASSIST, ESP -> PIC (2.17): one UBX-MGA frame for the receiver,
+ * after a 12-byte header, so 20 to 108 bytes. The payload length must be 12 +
+ * 8 + the frame's UBX length. Only MGA GPS, Galileo, BeiDou, QZSS and GLONASS
+ * messages are written; anything else is refused (ARGUMENT). One at a time:
+ * the answer is CMD-ASSIST-RESPONSE once the receiver has answered (MGA-ACK),
+ * or after GNSS_SESSION_ACK_WAIT_MS (gnss_session.h). The same token and sequence again gets the
+ * same answer, nothing written twice. */
+#define SML_ASSIST_BEGIN 0x0001U // the first of a session
+#define SML_ASSIST_END   0x0002U // the last
+typedef struct
+{
+    uint16_t flags; // SML_ASSIST_*
+    uint16_t token; // the session's
+    uint16_t sequence; // 0 with BEGIN, then one more each frame
+    uint16_t reserved;
+    uint32_t valid_until; // Unix seconds, the frame's window from the service
+} SML_CMD_ASSIST_HEADER;
+
+// SML-CMD-ASSIST-RESPONSE, PIC -> ESP, 20 bytes.
+#define SML_AID_NOT_SENT  0U
+#define SML_AID_ACCEPTED  1U
+#define SML_AID_REFUSED   2U
+#define SML_AID_NO_ANSWER 3U
+typedef struct
+{
+    uint16_t status; // ACK: the receiver accepted the frame; NACK otherwise
+    uint16_t detail; // SML_ERROR_*
+    uint16_t token;
+    uint16_t sequence;
+    uint8_t info_code;    // MGA-ACK infoCode with REFUSED
+    uint8_t time_aid;     // BEGIN: SML_AID_*, the time sent first if it had to be
+    uint8_t position_aid; // BEGIN: SML_AID_*
+    uint8_t reserved;
+    uint16_t accepted; // this session, so far
+    uint16_t refused;
+    uint16_t unanswered;
+    uint16_t skipped; // not written: EXPIRED, TIME
+} SML_CMD_ASSIST_RESPONSE_PAYLOAD;
+
+/* SML-CMD-POSITION-HINT, ESP -> PIC (2.17), 16 bytes: a coarse position for a
+ * receiver with no position record and no fix, sent at once as
+ * MGA-INI-POS_LLH and never stored. Answered with CMD-RESPONSE, command
+ * SML_OPERATION_POSITION_HINT: ACK accepted, NACK REFUSED or NO_ANSWER, NACK
+ * STATE with a record or a fix. */
+#define SML_OPERATION_POSITION_HINT 0x0200U
+#define SML_HINT_GEOIP 1U // tzinfo's GeoIP estimate
+#define SML_HINT_GNSS  2U // tzinfo's answer for an earlier GNSS position
+typedef struct
+{
+    int32_t latitude_e7;
+    int32_t longitude_e7;
+    uint32_t accuracy_m; // radius_m plus the ESP's margin
+    uint16_t token;
+    uint8_t source; // SML_HINT_*
+    uint8_t reserved;
+} SML_CMD_POSITION_HINT_PAYLOAD;
 
 /* ---- Class 0xF0 BOOT (2.5) ------------------------------------------------
  * The bootloader messages
@@ -1472,5 +1652,12 @@ SML_SIZE_CHECK(SML_BOOT_DATA_PAYLOAD, SML_BOOT_DATA_BYTES);
 SML_SIZE_CHECK(SML_BOOT_DATA_RESPONSE_PAYLOAD, SML_BOOT_DATA_RESPONSE_BYTES);
 SML_SIZE_CHECK(SML_BOOT_VERIFY_PAYLOAD, SML_BOOT_VERIFY_BYTES);
 SML_SIZE_CHECK(SML_BOOT_VERIFY_RESPONSE_PAYLOAD, SML_BOOT_VERIFY_RESPONSE_BYTES);
+SML_SIZE_CHECK(SML_GNSS_RECEIVER_PAYLOAD, SML_GNSS_RECEIVER_BYTES);
+SML_SIZE_CHECK(SML_GNSS_ORBITS_PAYLOAD, SML_GNSS_ORBITS_BYTES);
+SML_SIZE_CHECK(SML_GNSS_RF_BLOCK, SML_GNSS_RF_BLOCK_BYTES);
+SML_SIZE_CHECK(SML_GNSS_RF_PAYLOAD, SML_GNSS_RF_BYTES);
+SML_SIZE_CHECK(SML_CMD_ASSIST_HEADER, SML_CMD_ASSIST_HEADER_BYTES);
+SML_SIZE_CHECK(SML_CMD_ASSIST_RESPONSE_PAYLOAD, SML_CMD_ASSIST_RESPONSE_BYTES);
+SML_SIZE_CHECK(SML_CMD_POSITION_HINT_PAYLOAD, SML_CMD_POSITION_HINT_BYTES);
 #undef SML_SIZE_CHECK
 #endif

@@ -1,7 +1,7 @@
 /*
  * The menu on the tubes, worked with the one button, as V2's:
  *
- *   MENU  tZ  dSt  ALrM  bEEP  dISP  [nEt]  [UPd]  [tIME]  rSt  EXIt
+ *   MENU  tZ  dSt  ALrM  bEEP  dISP  [nEt]  [AId]  [UPd]  [tIME]  rSt  EXIt
  *
  * A long press on the clock opens it. Moving through it, a short press goes
  * to the next item and a long press (MENU_LONG_MS, acted on while held)
@@ -40,6 +40,12 @@
  * IP, SIG and WIFI show their name for MENU_LABEL_MS, then their value, in
  * turn every MENU_ALTERNATE_MS.
  *
+ * AId (while main.c gives MenuGnss, or the ESP reports STAT-NET): the
+ * receiver's assistance. "L ON"/"LOFF", the PIC's own aiding at start and
+ * after a reset (its time and recorded position, "gnss aid on|off", kept in
+ * flash at once); "r ON"/"rOFF" (while the ESP reports STAT-NET), the ESP's
+ * orbit data from the assistance server, saved with the ESP's settings.
+ *
  * UPd (while the ESP reports STAT-UPDATE): AUtO ON/OFF (daily updates);
  * ChEC, a long press checks as the daily check does (installing what is due
  * if AUtO is on), then shows "----" while it runs and "nonE", " nEW",
@@ -51,7 +57,7 @@
  * saved) and ALL (both, the ESP's saved too), each NO unless changed to YES.
  *
  * Above the settings, below the ESP link: the ESP is reached through
- * MenuEsp, given by main.c.
+ * MenuEsp, the receiver's aiding through MenuGnss, both given by main.c.
  */
 #ifndef MENU_H
 #define MENU_H
@@ -85,6 +91,14 @@ typedef struct
     bool (*linked)(void); // the ESP speaks SML
 } MenuEsp;
 
+// The receiver's aiding, for AId: automatic aiding at start and after a
+// reset, read and changed.
+typedef struct
+{
+    bool (*aid_automatic)(void);
+    void (*set_aid_automatic)(bool on);
+} MenuGnss;
+
 typedef struct
 {
     uint32_t opened;
@@ -96,6 +110,8 @@ typedef struct
 
 // Closed. esp is kept.
 void menu_init(const MenuEsp *esp);
+// After menu_init; NULL: no AId local item.
+void menu_set_gnss(const MenuGnss *gnss);
 
 // A long press on the clock: the menu opens on MENU, the press that opened
 // it ignored until released.

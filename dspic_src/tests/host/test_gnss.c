@@ -1620,6 +1620,12 @@ static void test_orb_decode(void)
     orb_block(blocks, &count, 6, 24, 3, 3, 1);  // GLONASS slot 24
     orb_block(blocks, &count, 1, 131, 2, 30, 1); // SBAS: another system
     orb_block(blocks, &count, 6, 255, 2, 30, 1); // GLONASS, slot unknown
+    // otherOrb: AssistNow Autonomous orbits on GPS 9 and 32 (10 days, unknown
+    // days); none left on GPS 3; days but no type on GPS 5.
+    blocks[3 * 6 + 5] = (uint8_t)(2U << 5 | 10U);
+    blocks[4 * 6 + 5] = (uint8_t)(2U << 5 | 31U);
+    blocks[0 * 6 + 5] = (uint8_t)(2U << 5 | 0U);
+    blocks[1 * 6 + 5] = 10U;
     length = orb_payload(payload, blocks, count);
     CHECK(gnss_orb_decode(payload, length, &s));
     CHECK(s.valid && s.sv_count == 12 && s.others == 2);
@@ -1637,6 +1643,7 @@ static void test_orb_decode(void)
     gnss_orb_totals(&s, &totals);
     CHECK(totals.known == 10 && totals.held == 7 && totals.aided == 2 && totals.unknown == 1 &&
           totals.visible == 8);
+    CHECK(s.systems[GNSS_ORB_GPS].predicted == 2 && totals.predicted == 2);
     // Wrong length, wrong version, nothing at all: refused.
     CHECK(!gnss_orb_decode(payload, (uint16_t)(length - 1U), &s));
     payload[4] = 2U;
@@ -1663,12 +1670,12 @@ static void test_ackaid(void)
     // Pure: what it sends, and that setup waits while it runs.
     gnss_assist_init(&pure);
     CHECK(!gnss_assist_busy(&pure) && gnss_assist_ackaid_frame(&pure, frame) == 0U);
-    gnss_assist_identified(&pure, GNSS_FAMILY_M9);
+    gnss_assist_identified(&pure, GNSS_FAMILY_M9, 0);
     CHECK(gnss_assist_busy(&pure));
     CHECK(gnss_assist_ackaid_frame(&pure, frame) == 16U && memcmp(frame, valget, 14) == 0);
     pure.ackaid = GNSS_ACKAID_SETTING;
     CHECK(gnss_assist_ackaid_frame(&pure, frame) == 17U && memcmp(frame, valset, 15) == 0);
-    gnss_assist_identified(&pure, GNSS_FAMILY_F10);
+    gnss_assist_identified(&pure, GNSS_FAMILY_F10, 0);
     CHECK(pure.ackaid == GNSS_ACKAID_UNSUPPORTED && !gnss_assist_busy(&pure));
 
     // A field receiver, ACKAIDING off: set in RAM at identification, read
@@ -1744,18 +1751,24 @@ static void test_orb_polling(void)
     CHECK(sim_orb_polls() == 1U);
     run_epochs(now + 6000U, &utc, 106);
     CHECK(sim_orb_polls() == 2U && g->assist.orb.why == GNSS_ORB_WHY_PERIOD);
+    // "gnss orb" meanwhile: answered, and the minute polls carry on from it.
+    CHECK(gnss_orb_command(false, now) == GNSS_SETUP_OK);
+    run_epochs(now + 2000U, &utc, 106);
+    CHECK(sim_orb_polls() == 3U && g->assist.orb.why == GNSS_ORB_WHY_COMMAND);
+    run_epochs(now + GNSS_ORB_PERIOD_MS, &utc, 106);
+    CHECK(sim_orb_polls() == 4U && g->assist.orb.why == GNSS_ORB_WHY_PERIOD);
 
     // A fix: no more polls by themselves.
     sim_set_locked(true);
     run_epochs(now + GNSS_ORB_PERIOD_MS + 10000U, &utc, 106);
-    CHECK(gnss_has_fix(now) && sim_orb_polls() == 2U);
+    CHECK(gnss_has_fix(now) && sim_orb_polls() == 4U);
     // Lost: polled GNSS_ORB_AFTER_LOSS_MS later.
     sim_set_locked(false);
     run_epochs(now + 4000U, &utc, 106);
     polls = sim_orb_polls();
-    CHECK(polls == 2U);
+    CHECK(polls == 4U);
     run_epochs(now + GNSS_ORB_AFTER_LOSS_MS + 1000U, &utc, 106);
-    CHECK(sim_orb_polls() == 3U && g->assist.orb.why == GNSS_ORB_WHY_LOSS);
+    CHECK(sim_orb_polls() == 5U && g->assist.orb.why == GNSS_ORB_WHY_LOSS);
 
     // On command, with a fix: polled, the full report.
     sim_set_locked(true);
@@ -1764,15 +1777,15 @@ static void test_orb_polling(void)
     orb_block(blocks, &count, 0, 3, 2, 30, 1);
     orb_block(blocks, &count, 2, 11, 2, 5, 2);
     sim_set_orb(blocks, count);
-    CHECK(gnss_orb_command(now) == GNSS_SETUP_OK);
+    CHECK(gnss_orb_command(false, now) == GNSS_SETUP_OK);
     run_until(now + 500);
-    CHECK(sim_orb_polls() == 4U && g->assist.orb.why == GNSS_ORB_WHY_COMMAND &&
+    CHECK(sim_orb_polls() == 6U && g->assist.orb.why == GNSS_ORB_WHY_COMMAND &&
           g->assist.orb.with_fix && g->assist.orb.systems[GNSS_ORB_GALILEO].aided == 1);
     // No answer: tried GNSS_ORB_TRIES times, then given up, said so.
     sim_set_orb_silent(true);
-    CHECK(gnss_orb_command(now) == GNSS_SETUP_OK);
+    CHECK(gnss_orb_command(false, now) == GNSS_SETUP_OK);
     run_until(now + 3000);
-    CHECK(sim_orb_polls() == 4U + GNSS_ORB_TRIES && g->assist.orb_failed &&
+    CHECK(sim_orb_polls() == 6U + GNSS_ORB_TRIES && g->assist.orb_failed &&
           g->assist.orb_unanswered == GNSS_ORB_TRIES);
     // The last summary is kept.
     CHECK(g->assist.orb.valid && g->assist.orb.systems[GNSS_ORB_GPS].held == 1);
@@ -1781,7 +1794,7 @@ static void test_orb_polling(void)
     // No receiver identified: refused.
     host_uart2_reset();
     gnss_init(40000000UL, now);
-    CHECK(gnss_orb_command(now) == GNSS_SETUP_NO_RECEIVER);
+    CHECK(gnss_orb_command(false, now) == GNSS_SETUP_NO_RECEIVER);
 }
 
 
@@ -1851,6 +1864,445 @@ static void test_aid_time_later(void)
 }
 
 
+// ---- Assistance from the ESP (CMD-ASSIST, 2.17) -------------------------
+// An MGA frame: the type first, then the satellite, the rest a pattern.
+static uint16_t mga_frame(uint8_t id, uint8_t type, uint8_t sv, uint16_t payload_length,
+                          uint8_t *frame)
+{
+    uint8_t payload[96];
+
+    for (uint16_t i = 0; i < payload_length; i++)
+        payload[i] = (uint8_t)(i * 7U + sv);
+    payload[0] = type;
+    payload[1] = 0;
+    payload[2] = sv;
+    return ubx_encode_frame(UBX_CLASS_MGA, id, payload, payload_length, frame, 128);
+}
+
+// CMD-ASSIST's payload: the header, big-endian, then the frame.
+static uint16_t assist_payload(uint16_t flags, uint16_t token, uint16_t sequence,
+                               uint32_t valid_until, const uint8_t *frame, uint16_t length,
+                               uint8_t *out)
+{
+    out[0] = (uint8_t)(flags >> 8);
+    out[1] = (uint8_t)flags;
+    out[2] = (uint8_t)(token >> 8);
+    out[3] = (uint8_t)token;
+    out[4] = (uint8_t)(sequence >> 8);
+    out[5] = (uint8_t)sequence;
+    out[6] = 0;
+    out[7] = 0;
+    out[8] = (uint8_t)(valid_until >> 24);
+    out[9] = (uint8_t)(valid_until >> 16);
+    out[10] = (uint8_t)(valid_until >> 8);
+    out[11] = (uint8_t)valid_until;
+    memcpy(out + SML_CMD_ASSIST_HEADER_BYTES, frame, length);
+    return (uint16_t)(SML_CMD_ASSIST_HEADER_BYTES + length);
+}
+
+static void test_session_checks(void)
+{
+    uint8_t frame[128];
+    uint16_t length;
+    GnssSessionKind kind = GNSS_SESSION_KINDS;
+
+    printf("assistance: the checks on a frame\n");
+    length = mga_frame(0x00, 1, 5, 68, frame);
+    CHECK(length == 76U && gnss_session_check_frame(frame, length, &kind) == SML_ERROR_NONE &&
+          kind == GNSS_SESSION_GPS);
+    length = mga_frame(0x03, 1, 5, 88, frame); // MGA-BDS-EPH: the longest
+    CHECK(length == SML_ASSIST_FRAME_MAX &&
+          gnss_session_check_frame(frame, length, &kind) == SML_ERROR_NONE &&
+          kind == GNSS_SESSION_BEIDOU);
+    length = mga_frame(0x02, 1, 5, 76, frame);
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_NONE &&
+          kind == GNSS_SESSION_GALILEO);
+    length = mga_frame(0x05, 1, 1, 68, frame);
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_NONE &&
+          kind == GNSS_SESSION_QZSS);
+    length = mga_frame(0x06, 1, 1, 48, frame);
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_NONE &&
+          kind == GNSS_SESSION_GLONASS);
+    length = mga_frame(0x00, 5, 0, 20, frame); // MGA-GPS-UTC
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_NONE &&
+          kind == GNSS_SESSION_PARAMETERS);
+    // TRUST: MGA-INI, MGA-ACK, MGA-DBD, CFG: never.
+    length = mga_frame(UBX_ID_MGA_INI, 0x10, 0, 24, frame);
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+    length = mga_frame(UBX_ID_MGA_ACK, 1, 0, 8, frame);
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+    length = mga_frame(0x80, 1, 0, 12, frame);
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+    {
+        uint8_t payload[4] = {0, 0, 0, 0};
+        length = ubx_encode_frame(UBX_CLASS_CFG, 0x04, payload, 4, frame, 128); // CFG-RST
+        CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+        // Another class with an MGA ID (CFG-PRT is 0x06 0x00): never.
+        length = ubx_encode_frame(UBX_CLASS_CFG, 0x00, payload, 4, frame, 128);
+        CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+        length = ubx_encode_frame(UBX_CLASS_MGA, 0x00, payload, 0, frame, 128); // empty
+        CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+    }
+    // Framing: the checksum, the declared length, the sync, too short or long.
+    length = mga_frame(0x00, 1, 5, 68, frame);
+    frame[20] ^= 1U;
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_CRC);
+    frame[20] ^= 1U;
+    CHECK(gnss_session_check_frame(frame, (uint16_t)(length - 1U), &kind) == SML_ERROR_LENGTH);
+    frame[0] = 0xB6;
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+    CHECK(gnss_session_check_frame(frame, 5, &kind) == SML_ERROR_LENGTH);
+    length = mga_frame(0x03, 1, 5, 89, frame);
+    CHECK(gnss_session_check_frame(frame, length, &kind) == SML_ERROR_ARGUMENT);
+}
+
+// The MGA-ACK for a frame: accepted or not.
+static uint16_t ack_for(const uint8_t *frame, bool accepted, uint8_t *ack)
+{
+    ack[0] = accepted ? 1U : 0U;
+    ack[1] = 0;
+    ack[2] = accepted ? 0U : 2U;
+    ack[3] = frame[3];
+    memcpy(ack + 4, frame + UBX_HEADER_LENGTH, 4);
+    return UBX_MGA_ACK_LENGTH;
+}
+
+static void test_session_logic(void)
+{
+    static GnssSession s;
+    GnssSessionContext ready = {true, false, false, true, true, true, 1791900000UL};
+    GnssSessionContext context;
+    SML_CMD_ASSIST_RESPONSE_PAYLOAD r;
+    uint8_t frame[128];
+    uint8_t payload[160];
+    uint8_t ack[8];
+    uint16_t frame_length;
+    uint16_t length;
+    uint16_t due_length = 0;
+    uint32_t until = 1791900000UL + 3600UL;
+    uint32_t t = 5000;
+
+    printf("assistance: a session\n");
+    gnss_session_init(&s);
+    frame_length = mga_frame(0x00, 1, 3, 68, frame);
+
+    // Outside a session: STATE. Sequence other than 0 on BEGIN: ARGUMENT.
+    length = assist_payload(0, 1, 0, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t);
+    CHECK(gnss_session_take_response(&s, &r) && r.status == SML_RESULT_NACK &&
+          r.detail == SML_ERROR_STATE && r.token == 1 && !gnss_session_busy(&s));
+    length = assist_payload(SML_ASSIST_BEGIN, 1, 1, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_ARGUMENT);
+    // Unknown flags, and a header alone: refused, and nothing at all.
+    length = assist_payload(0x0100, 1, 0, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_ARGUMENT);
+    gnss_session_frame(&s, payload, 11, &ready, t);
+    CHECK(!gnss_session_take_response(&s, &r));
+
+    // The receiver: each state refused.
+    context = ready;
+    context.fix = true;
+    length = assist_payload(SML_ASSIST_BEGIN, 2, 0, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &context, t);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_STATE && !s.open);
+    context = ready;
+    context.ack_aiding = false;
+    gnss_session_frame(&s, payload, length, &context, t);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_STATE);
+    context = ready;
+    context.identified = false;
+    gnss_session_frame(&s, payload, length, &context, t);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_STATE);
+    context = ready;
+    context.busy = true;
+    gnss_session_frame(&s, payload, length, &context, t);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_BUSY && !s.open);
+
+    // BEGIN, the time aided already: written, accepted.
+    gnss_session_frame(&s, payload, length, &ready, t);
+    CHECK(!gnss_session_take_response(&s, &r) && s.open && gnss_session_busy(&s));
+    CHECK(gnss_session_frame_due(&s, &due_length) != NULL && due_length == frame_length);
+    gnss_session_written(&s, t);
+    CHECK(gnss_session_frame_due(&s, &due_length) == NULL);
+    ack_for(frame, true, ack);
+    ack[5] ^= 1U; // another frame's answer: not ours
+    CHECK(!gnss_session_ack(&s, ack, 8, t + 50));
+    ack[5] ^= 1U;
+    CHECK(gnss_session_ack(&s, ack, 8, t + 50));
+    CHECK(gnss_session_take_response(&s, &r) && r.status == SML_RESULT_ACK && r.token == 2 &&
+          r.sequence == 0 && r.accepted == 1 && r.time_aid == SML_AID_NOT_SENT);
+    // The same again (its answer lost): the same answer, nothing written.
+    gnss_session_frame(&s, payload, length, &ready, t + 60);
+    CHECK(gnss_session_take_response(&s, &r) && r.status == SML_RESULT_ACK && r.sequence == 0 &&
+          gnss_session_frame_due(&s, &due_length) == NULL && s.accepted == 1);
+    // Another BEGIN, another token, meanwhile: BUSY.
+    length = assist_payload(SML_ASSIST_BEGIN, 3, 0, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t + 70);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_BUSY && r.token == 3 &&
+          s.token == 2);
+    // Out of order: STATE.
+    length = assist_payload(0, 2, 2, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t + 80);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_STATE);
+
+    // Sequence 1, refused by the receiver: counted, its infoCode passed on.
+    frame_length = mga_frame(0x02, 1, 11, 76, frame);
+    length = assist_payload(0, 2, 1, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t + 100);
+    // While in hand: the next is BUSY, a repeat of this one ignored.
+    gnss_session_frame(&s, payload, length, &ready, t + 105);
+    CHECK(!gnss_session_take_response(&s, &r));
+    {
+        uint8_t other[160];
+        uint16_t other_length = assist_payload(0, 2, 2, until, frame, frame_length, other);
+        gnss_session_frame(&s, other, other_length, &ready, t + 106);
+        CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_BUSY && r.sequence == 2);
+    }
+    gnss_session_frame_due(&s, &due_length);
+    gnss_session_written(&s, t + 110);
+    ack_for(frame, false, ack);
+    CHECK(gnss_session_ack(&s, ack, 8, t + 150));
+    CHECK(gnss_session_take_response(&s, &r) && r.status == SML_RESULT_NACK &&
+          r.detail == SML_ERROR_REFUSED && r.info_code == 2 && r.refused == 1);
+
+    // Sequence 2, never answered: NO_ANSWER after GNSS_SESSION_ACK_WAIT_MS.
+    frame_length = mga_frame(0x06, 1, 4, 48, frame);
+    length = assist_payload(0, 2, 2, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t + 200);
+    gnss_session_written(&s, t + 210);
+    gnss_session_service(&s, false, t + 210 + GNSS_SESSION_ACK_WAIT_MS - 1U);
+    CHECK(!gnss_session_take_response(&s, &r));
+    gnss_session_service(&s, false, t + 210 + GNSS_SESSION_ACK_WAIT_MS);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_NO_ANSWER &&
+          r.unanswered == 1);
+
+    // Sequence 3, expiring within the margin: skipped; 4 with no trusted time.
+    length = assist_payload(0, 2, 3, 1791900000UL + GNSS_SESSION_EXPIRY_MARGIN, frame,
+                            frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t + 1300);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_EXPIRED && r.skipped == 1);
+    context = ready;
+    context.time_trusted = false;
+    length = assist_payload(0, 2, 4, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &context, t + 1310);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_TIME && r.skipped == 2);
+
+    // Sequence 5, END: accepted, closed, the summary once.
+    frame_length = mga_frame(0x00, 5, 0, 20, frame);
+    length = assist_payload(SML_ASSIST_END, 2, 5, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t + 1400);
+    gnss_session_written(&s, t + 1400);
+    ack_for(frame, true, ack);
+    CHECK(gnss_session_ack(&s, ack, 8, t + 1450));
+    CHECK(gnss_session_take_response(&s, &r) && r.status == SML_RESULT_ACK && r.accepted == 2 &&
+          r.refused == 1 && r.unanswered == 1 && r.skipped == 2);
+    CHECK(!s.open && !gnss_session_busy(&s) && s.kinds[GNSS_SESSION_GPS] == 1 &&
+          s.kinds[GNSS_SESSION_PARAMETERS] == 1 && s.kinds[GNSS_SESSION_GALILEO] == 0);
+    CHECK(gnss_session_take_closed(&s, t + 1450) && !gnss_session_take_closed(&s, t + 1460));
+    // END repeated, its answer lost: the same answer, still closed.
+    gnss_session_frame(&s, payload, length, &ready, t + 1500);
+    CHECK(gnss_session_take_response(&s, &r) && r.status == SML_RESULT_ACK && r.sequence == 5 &&
+          !s.open && s.previous_accepted == 2);
+    gnss_session_print(&s, t + 1600);
+
+    // BEGIN with no time aid yet: the aid first, whatever its answer (S-4).
+    t += 10000;
+    frame_length = mga_frame(0x00, 1, 7, 68, frame);
+    context = ready;
+    context.time_aided = false;
+    length = assist_payload(SML_ASSIST_BEGIN, 9, 0, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &context, t);
+    CHECK(s.step == GNSS_SESSION_NEEDS_AID && gnss_session_frame_due(&s, &due_length) == NULL &&
+          s.accepted == 0 && s.skipped == 0);
+    s.step = GNSS_SESSION_AIDING; // as gnss.c does once it has asked
+    gnss_session_aided(&s, SML_AID_REFUSED, SML_AID_NOT_SENT);
+    CHECK(gnss_session_frame_due(&s, &due_length) != NULL);
+    gnss_session_written(&s, t + 900);
+    CHECK(gnss_session_ack(&s, ack_for(frame, true, ack) ? ack : ack, 8, t + 950));
+    CHECK(gnss_session_take_response(&s, &r) && r.status == SML_RESULT_ACK &&
+          r.time_aid == SML_AID_REFUSED && r.position_aid == SML_AID_NOT_SENT);
+    // Idle GNSS_SESSION_IDLE_MS: closed.
+    gnss_session_service(&s, false, t + 950 + GNSS_SESSION_IDLE_MS - 1U);
+    CHECK(s.open);
+    gnss_session_service(&s, false, t + 950 + GNSS_SESSION_IDLE_MS);
+    CHECK(!s.open && gnss_session_take_closed(&s, t + 950 + GNSS_SESSION_IDLE_MS));
+
+    // A fix: the session closed at once (S-6), the next frame refused.
+    t += 20000;
+    length = assist_payload(SML_ASSIST_BEGIN, 10, 0, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &ready, t);
+    gnss_session_written(&s, t);
+    gnss_session_ack(&s, ack, 8, t + 10);
+    gnss_session_take_response(&s, &r);
+    gnss_session_service(&s, true, t + 20);
+    CHECK(!s.open && gnss_session_take_closed(&s, t + 20));
+    context = ready;
+    context.fix = true;
+    length = assist_payload(0, 10, 1, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &context, t + 30);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_STATE);
+
+    // A frame held, never written (its aid never finished): given up.
+    t += 20000;
+    context = ready;
+    context.time_aided = false;
+    length = assist_payload(SML_ASSIST_BEGIN, 11, 0, until, frame, frame_length, payload);
+    gnss_session_frame(&s, payload, length, &context, t);
+    s.step = GNSS_SESSION_AIDING;
+    gnss_session_service(&s, false, t + GNSS_SESSION_HOLD_MS - 1U);
+    CHECK(!gnss_session_take_response(&s, &r));
+    gnss_session_service(&s, false, t + GNSS_SESSION_HOLD_MS);
+    CHECK(gnss_session_take_response(&s, &r) && r.detail == SML_ERROR_NO_ANSWER &&
+          s.step == GNSS_SESSION_IDLE && s.open);
+
+    // The hint: its MGA-INI POS_LLH answer, or none in GNSS_HINT_ACK_WAIT_MS.
+    {
+        uint8_t hint_ack[8] = {1, 0, 0, UBX_ID_MGA_INI, 0x01, 0, 0, 0};
+        uint16_t token = 0;
+        uint8_t status = 0;
+        uint8_t detail = 0;
+
+        gnss_session_init(&s);
+        CHECK(!gnss_session_ack(&s, hint_ack, 8, t));
+        gnss_session_hint_sent(&s, 77, SML_HINT_GEOIP, 47000, t);
+        CHECK(!gnss_session_take_hint_answer(&s, &token, &status, &detail));
+        CHECK(gnss_session_ack(&s, hint_ack, 8, t + 100));
+        CHECK(gnss_session_take_hint_answer(&s, &token, &status, &detail) && token == 77 &&
+              status == SML_RESULT_ACK && detail == SML_ERROR_NONE);
+        gnss_session_hint_sent(&s, 78, SML_HINT_GNSS, 47000, t + 200);
+        gnss_session_service(&s, false, t + 200 + GNSS_HINT_ACK_WAIT_MS);
+        CHECK(gnss_session_take_hint_answer(&s, &token, &status, &detail) && token == 78 &&
+              status == SML_RESULT_NACK && detail == SML_ERROR_NO_ANSWER);
+        // The time aid's answer is not the hint's.
+        gnss_session_hint_sent(&s, 79, SML_HINT_GEOIP, 47000, t + 300);
+        hint_ack[4] = 0x10;
+        CHECK(!gnss_session_ack(&s, hint_ack, 8, t + 310));
+    }
+}
+
+// Through gnss.c against the simulated receiver: BEGIN sends the time first,
+// frames reach the receiver, answers come back; the hint likewise.
+static void test_session_live(void)
+{
+    const GnssState *g = gnss_state();
+    SML_CMD_ASSIST_RESPONSE_PAYLOAD r;
+    SML_CMD_POSITION_HINT_PAYLOAD hint;
+    uint8_t frame[128];
+    uint8_t payload[160];
+    uint16_t frame_length;
+    uint16_t length;
+    uint32_t utc = 1791900100UL;
+    uint32_t until;
+    uint32_t times;
+
+    printf("assistance: through gnss.c\n");
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    sim_set_mga_data_silent(false);
+    // No time yet: TIME (the ESP waits for the clock).
+    run_epochs(now + 3000U, &utc, 106);
+    run_until(now + 500);
+    until = utc + 3600U;
+    frame_length = mga_frame(0x00, 1, 3, 68, frame);
+    length = assist_payload(SML_ASSIST_BEGIN, 21, 0, until, frame, frame_length, payload);
+    CHECK(g->assist.ackaid == GNSS_ACKAID_ON);
+    CHECK(!g->assist.time_aided); // no aid yet: GNSS_AID_START_WAIT_MS not over
+    times = sim_mga_received(1, NULL);
+    gnss_cmd_assist(payload, length, now);
+    // The time aid first (none accepted since start), then the frame.
+    CHECK(g->session.step == GNSS_SESSION_NEEDS_AID || g->session.step == GNSS_SESSION_AIDING);
+    run_epochs(now + 3000U, &utc, 106);
+    CHECK(gnss_take_assist_response(&r) && r.status == SML_RESULT_ACK && r.token == 21 &&
+          r.time_aid == SML_AID_ACCEPTED && r.position_aid == SML_AID_NOT_SENT &&
+          sim_mga_data_received() == 1U);
+    CHECK(sim_mga_received(1, NULL) == times + 1U && g->assist.time_aided);
+    // Refused by the receiver; then one it never answers.
+    sim_set_mga_refuse(true);
+    frame_length = mga_frame(0x02, 1, 9, 76, frame);
+    length = assist_payload(0, 21, 1, until, frame, frame_length, payload);
+    gnss_cmd_assist(payload, length, now);
+    run_epochs(now + 1000U, &utc, 106);
+    CHECK(gnss_take_assist_response(&r) && r.detail == SML_ERROR_REFUSED && r.info_code == 2);
+    sim_set_mga_refuse(false);
+    sim_set_mga_data_silent(true);
+    length = assist_payload(0, 21, 2, until, frame, frame_length, payload);
+    gnss_cmd_assist(payload, length, now);
+    run_epochs(now + GNSS_SESSION_ACK_WAIT_MS + 1000U, &utc, 106);
+    CHECK(gnss_take_assist_response(&r) && r.detail == SML_ERROR_NO_ANSWER &&
+          sim_mga_data_received() == 3U);
+    sim_set_mga_data_silent(false);
+    // END: closed, the summary printed, NAV-ORB polled after.
+    {
+        uint32_t polls = sim_orb_polls();
+        length = assist_payload(SML_ASSIST_END, 21, 3, until, frame, frame_length, payload);
+        gnss_cmd_assist(payload, length, now);
+        run_epochs(now + 1000U, &utc, 106);
+        CHECK(gnss_take_assist_response(&r) && r.status == SML_RESULT_ACK && r.accepted == 2 &&
+              r.refused == 1 && r.unanswered == 1 && !g->session.open);
+        run_epochs(now + GNSS_ORB_AFTER_SESSION_MS + 1000U, &utc, 106);
+        CHECK(sim_orb_polls() == polls + 1U && g->assist.orb.why == GNSS_ORB_WHY_SESSION);
+    }
+    gnss_print(now, true);
+
+    // The hint: no record, no fix: sent, answered. A record: STATE.
+    memset(&hint, 0, sizeof hint);
+    hint.latitude_e7 = 525000000;
+    hint.longitude_e7 = -12000000;
+    hint.accuracy_m = 47000;
+    hint.token = 31;
+    hint.source = SML_HINT_GEOIP;
+    {
+        uint16_t token = 0;
+        uint8_t status = 0;
+        uint8_t detail = 0;
+        uint8_t ini[24];
+        uint32_t positions = sim_mga_received(0, NULL);
+
+        CHECK(gnss_position_hint(&hint, now) == SML_ERROR_NONE);
+        CHECK(gnss_position_hint(&hint, now) == SML_ERROR_BUSY); // one at a time
+        run_until(now + 300);
+        CHECK(gnss_take_hint_answer(&token, &status, &detail) && token == 31 &&
+              status == SML_RESULT_ACK);
+        CHECK(sim_mga_received(0, ini) == positions + 1U);
+        // WIRE: MGA-INI-POS_LLH: lat at 4, lon at 8, accuracy (cm) at 16.
+        CHECK((int32_t)(ini[4] | ini[5] << 8 | ini[6] << 16 | (uint32_t)ini[7] << 24) == 525000000 &&
+              (int32_t)(ini[8] | ini[9] << 8 | ini[10] << 16 | (uint32_t)ini[11] << 24) == -12000000 &&
+              (ini[16] | ini[17] << 8 | ini[18] << 16 | (uint32_t)ini[19] << 24) ==
+                  4700000UL + GNSS_AID_MOVE_M * 100UL); // the record's margin as well
+        hint.source = 3;
+        CHECK(gnss_position_hint(&hint, now) == SML_ERROR_ARGUMENT);
+        hint.source = SML_HINT_GEOIP;
+        hint.latitude_e7 = 900000001L;
+        CHECK(gnss_position_hint(&hint, now) == SML_ERROR_ARGUMENT);
+        hint.latitude_e7 = 525000000;
+        {
+            GnssPosition stored = position_of(516600000, -8400000);
+            set_stored(&stored, true);
+        }
+        CHECK(gnss_position_hint(&hint, now) == SML_ERROR_STATE);
+    }
+    // A fix: nothing taken at all.
+    sim_set_locked(true);
+    run_epochs(now + 3000U, &utc, 106);
+    length = assist_payload(SML_ASSIST_BEGIN, 22, 0, utc + 3600U, frame, frame_length, payload);
+    gnss_cmd_assist(payload, length, now);
+    CHECK(gnss_take_assist_response(&r) && r.detail == SML_ERROR_STATE);
+
+    // GNSS-ORBITS and GNSS-RECEIVER as built for the ESP.
+    {
+        SML_GNSS_RECEIVER_PAYLOAD receiver;
+        SML_GNSS_ORBITS_PAYLOAD orbits;
+        gnss_report_receiver(&receiver);
+        CHECK((receiver.flags & SML_RECEIVER_IDENTIFIED) != 0U &&
+              (receiver.flags & SML_RECEIVER_ACK_AIDING) != 0U &&
+              (receiver.flags & SML_RECEIVER_POSITION_RECORDED) != 0U && receiver.model[0] != 0);
+        gnss_report_orbits(now, &orbits);
+        CHECK((orbits.flags & SML_ORBITS_FIX) != 0U && (orbits.flags & SML_ORBITS_CURRENT) == 0U);
+    }
+}
+
 int main(void)
 {
     test_parser();
@@ -1872,6 +2324,9 @@ int main(void)
     test_ackaid();
     test_orb_polling();
     test_aid_time_later();
+    test_session_checks();
+    test_session_logic();
+    test_session_live();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

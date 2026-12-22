@@ -68,6 +68,8 @@ static int32_t position_lat_e7 = 516600000;
 static int32_t position_lon_e7 = -8400000;
 static uint32_t position_hacc_mm = 2500;
 static bool mga_refuse;
+static uint32_t mga_data_count; // MGA-GPS and the rest
+static bool mga_data_silent;
 // NAV-ORB: the database's blocks as the test sets them, sent when polled.
 static uint8_t orb_blocks[170 * 6];
 static uint8_t orb_count;
@@ -379,6 +381,19 @@ static void on_frame(uint8_t class_id, uint8_t message_id, const uint8_t *payloa
             emit(UBX_CLASS_NAV, UBX_ID_NAV_ORB, orb, (uint16_t)(8U + orb_count * 6U));
         }
     }
+    else if (class_id == UBX_CLASS_MGA && length >= 4U &&
+             (message_id == 0x00U || message_id == 0x02U || message_id == 0x03U ||
+              message_id == 0x05U || message_id == 0x06U))
+    {
+        // MGA ephemeris and parameters: counted, answered as MGA-INI is.
+        mga_data_count++;
+        if (value_of(UBX_CFG_NAVSPG_ACKAIDING) && !mga_data_silent)
+        {
+            uint8_t answer[8] = {mga_refuse ? 0U : 1U, 0U, mga_refuse ? 2U : 0U, message_id,
+                                 payload[0], payload[1], payload[2], payload[3]};
+            emit(UBX_CLASS_MGA, UBX_ID_MGA_ACK, answer, 8);
+        }
+    }
     else if (class_id == UBX_CLASS_MGA && message_id == UBX_ID_MGA_INI &&
              (length == 20U || length == 24U))
     {
@@ -532,6 +547,8 @@ void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
     position_lon_e7 = -8400000;
     position_hacc_mm = 2500;
     mga_refuse = false;
+    mga_data_count = 0;
+    mga_data_silent = false;
     orb_count = 0;
     orb_silent = false;
     orb_polls = 0;
@@ -886,6 +903,18 @@ void sim_set_position(int32_t lat_e7, int32_t lon_e7, uint32_t hacc_mm)
     position_lat_e7 = lat_e7;
     position_lon_e7 = lon_e7;
     position_hacc_mm = hacc_mm;
+}
+
+
+uint32_t sim_mga_data_received(void)
+{
+    return mga_data_count;
+}
+
+
+void sim_set_mga_data_silent(bool silent)
+{
+    mga_data_silent = silent;
 }
 
 

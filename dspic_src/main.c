@@ -187,6 +187,21 @@ static void report_alarm(void)
 static const MenuEsp menu_esp = {esp_link_request, esp_link_net, esp_link_update,
                                  esp_link_is_sml};
 
+// The receiver's aiding, for the menu's AId.
+static bool menu_aid_automatic(void)
+{
+    return gnss_state()->aid.automatic;
+}
+
+
+static void menu_set_aid_automatic(bool on)
+{
+    (void)gnss_aid_command(on ? GNSS_AID_ON : GNSS_AID_OFF, scheduler_now_ms());
+}
+
+
+static const MenuGnss menu_gnss = {menu_aid_automatic, menu_set_aid_automatic};
+
 /* The button and the switch, debounced. The switch arms the alarm, and a
  * press while it sounds stops it and does nothing else. In the menu, the
  * menu times the presses itself. On the clock, a click for each press; a
@@ -547,6 +562,7 @@ int main(void)
     beeps_init();
     alarm_init();
     menu_init(&menu_esp);
+    menu_set_gnss(&menu_gnss);
     // The settings and the time zone schedule kept in flash, applied to the
     // modules above. Erases and writes are timed on the capture timebase,
     // and the epoch timer's slots put right after each.

@@ -195,6 +195,7 @@ static uint16_t request(uint16_t command, uint32_t argument)
 // and the address as set here.
 static bool remote_known = true;
 static bool remote_on = true;
+static bool assist_on = false; // SML_NET_ASSIST_ENABLED
 static uint8_t wifi_state = SML_WIFI_CONNECTED;
 static bool ip_valid = true;
 static int8_t rssi = -61;
@@ -204,6 +205,7 @@ static bool net(uint32_t now_ms, SML_STAT_NET_PAYLOAD *payload)
     memset(payload, 0, sizeof(*payload));
     payload->wifi_state = wifi_state;
     payload->flags = (uint16_t)((remote_on ? SML_NET_TZINFO_ENABLED : 0U) |
+                                (assist_on ? SML_NET_ASSIST_ENABLED : 0U) |
                                 (ip_valid ? SML_NET_IP_VALID | SML_NET_RSSI_VALID : 0U));
     payload->ipv4 = 0xC0A8036BUL; // 192.168.3.107
     payload->rssi_dbm = rssi;
@@ -229,6 +231,20 @@ static bool linked(void)
 
 
 static const MenuEsp esp = {request, net, update, linked};
+
+// The receiver's automatic aiding, as gnss keeps it.
+static bool aid_automatic = true;
+static int aid_sets;
+static bool get_aid(void)
+{
+    return aid_automatic;
+}
+static void set_aid(bool on)
+{
+    aid_automatic = on;
+    aid_sets++;
+}
+static const MenuGnss gnss = {get_aid, set_aid};
 
 // ---- The button --------------------------------------------------------------
 
@@ -332,18 +348,18 @@ static void go_top(int n)
 
 static void test_moving(void)
 {
-    static const char *const top[] = {"MENU", "  tZ", " dSt", "ALrM", "bEEP",
-                                      "dISP", " nEt", "tIME", " rSt", "EXIt"};
+    static const char *const top[] = {"MENU", "  tZ", " dSt", "ALrM", "bEEP", "dISP",
+                                      " nEt", " AId", "tIME", " rSt", "EXIt"};
     printf("moving through\n");
 
     open_menu();
     CHECK(menu_is_open() && shows("MENU", 0) && menu_state() == SML_MENU_TOP);
-    for (int i = 1; i <= 10; i++)
+    for (int i = 1; i <= 11; i++)
     {
         tap();
-        CHECK(shows(top[i % 10], 0));
+        CHECK(shows(top[i % 11], 0));
     }
-    CHECK(clicks >= 10);
+    CHECK(clicks >= 11);
     // A long press on MENU closes; nothing changed, nothing saved.
     press(600);
     CHECK(!menu_is_open() && !overlay_on && saves == 0);
@@ -360,7 +376,7 @@ static void test_moving(void)
     press(600); // back to tZ
     CHECK(shows("  tZ", 0) && menu_state() == (SML_MENU_TOP | 1U));
     // EXIt closes.
-    go_top(8);
+    go_top(9);
     CHECK(shows("EXIt", 0));
     press(600);
     CHECK(!menu_is_open());
@@ -563,7 +579,7 @@ static void test_time(void)
     status.time.utc_seconds = 1793221140UL; // 2026-10-28T20:59:00Z
     zone_offset = 3600;
     open_menu();
-    go_top(7);
+    go_top(8);
     CHECK(shows("tIME", 0));
     press(600);
     CHECK(shows("2026", 0));
@@ -632,7 +648,7 @@ static void test_resets(void)
     // rSt: WIFI NO by default; ALL YES: the PIC's defaults saved, the ESP's
     // defaults, saved, then its network forgotten.
     open_menu();
-    go_top(7); // tIME gone: rSt is seventh
+    go_top(8); // tIME gone: rSt is eighth
     CHECK(shows(" rSt", 0));
     press(600);
     CHECK(shows("WIFI", 0));
@@ -745,7 +761,9 @@ static void test_net_update(void)
     tap();
     press(600); // bACK
     CHECK(shows(" nEt", 0) && menu_state() == (SML_MENU_TOP | 6U));
-    // UPd hidden while the ESP reports no STAT-UPDATE.
+    // AId, then UPd hidden while the ESP reports no STAT-UPDATE.
+    tap();
+    CHECK(shows(" AId", 0));
     tap();
     CHECK(shows(" rSt", 0)); // tIME gone since test_time
     run(MENU_TIMEOUT_MS + 100U, false);
@@ -761,7 +779,7 @@ static void test_net_update(void)
     fake_update.result = SML_UPDATE_RESULT_CURRENT;
     request_count = 0;
     open_menu();
-    go_top(7);
+    go_top(8);
     CHECK(shows(" UPd", 0));
     press(600);
     CHECK(shows("AUtO", 0) && menu_state() == SML_MENU_UPDATE);
@@ -797,7 +815,7 @@ static void test_net_update(void)
 
     // Under way and the outcomes.
     open_menu();
-    go_top(7);
+    go_top(8);
     press(600);
     tap();
     CHECK(shows("ChEC", 0)); // not asked for since the menu opened
@@ -822,10 +840,66 @@ static void test_net_update(void)
 }
 
 
+// AId: the PIC's aiding (L ON/LOFF, at once, nothing saved by the menu),
+// the ESP's remote assistance (r ON/rOFF, the ESP saved on closing).
+static void test_aid(void)
+{
+    printf("AId\n");
+    request_count = 0;
+    saves = 0;
+    open_menu();
+    go_top(7);
+    CHECK(shows(" AId", 0) && menu_state() == (SML_MENU_TOP | 7U));
+    press(600);
+    CHECK(shows("L ON", 0) && menu_state() == SML_MENU_AID);
+    press(600); // edit
+    tap();
+    hold();
+    CHECK(!aid_automatic && aid_sets == 1 && request_count == 0);
+    CHECK(shows("LOFF", 0));
+    tap();
+    CHECK(shows("rOFF", 0) && menu_state() == (SML_MENU_AID | 1U));
+    press(600);
+    tap();
+    hold();
+    CHECK(request_count == 1 && requests[0] == SML_USER_ESP_ASSIST_REMOTE &&
+          request_arguments[0] == 1U);
+    CHECK(shows("rOFF", 0)); // what the ESP reports, until it reports the change
+    assist_on = true;
+    run(20, false);
+    CHECK(shows("r ON", 0));
+    tap();
+    CHECK(shows("bACK", 0));
+    run(MENU_TIMEOUT_MS + 100U, false);
+    CHECK(!menu_is_open() && request_count == 2 && requests[1] == SML_USER_ESP_SAVE &&
+          saves == 0);
+
+    // No STAT-NET: AId with L only. No MenuGnss either: AId gone.
+    remote_known = false;
+    open_menu();
+    go_top(6);
+    CHECK(shows(" AId", 0)); // nEt hidden
+    press(600);
+    CHECK(shows("LOFF", 0));
+    tap();
+    CHECK(shows("bACK", 0));
+    run(MENU_TIMEOUT_MS + 100U, false);
+    menu_set_gnss(NULL);
+    open_menu();
+    go_top(6);
+    CHECK(!shows(" AId", 0));
+    run(MENU_TIMEOUT_MS + 100U, false);
+    menu_set_gnss(&gnss);
+    remote_known = true;
+    aid_automatic = true;
+}
+
+
 int main(void)
 {
     defaults(&settings);
     menu_init(&esp);
+    menu_set_gnss(&gnss);
     CHECK(!menu_is_open() && menu_state() == SML_MENU_NONE && menu_time_settable());
     test_moving();
     test_editing();
@@ -836,6 +910,7 @@ int main(void)
     test_time();
     test_resets();
     test_net_update();
+    test_aid();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

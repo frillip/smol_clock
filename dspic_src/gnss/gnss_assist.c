@@ -20,9 +20,11 @@ void gnss_assist_init(GnssAssist *assist)
 }
 
 
-void gnss_assist_identified(GnssAssist *assist, GnssFamily family)
+void gnss_assist_identified(GnssAssist *assist, GnssFamily family, uint32_t now_ms)
 {
     assist->family = family;
+    assist->time_aided = false;
+    assist->no_fix_since_ms = now_ms;
     assist->ackaid_was_off = false;
     assist->ackaid_failure = GNSS_SETUP_OK;
     assist->ackaid_awaiting = 0U;
@@ -48,7 +50,21 @@ void gnss_assist_lost(GnssAssist *assist)
     assist->orb_scheduled = false;
     assist->orb_awaiting = false;
     assist->orb_print_full = false;
+    assist->orb_quiet = false;
     assist->had_fix = false;
+    assist->time_aided = false;
+}
+
+
+void gnss_assist_receiver_reset(GnssAssist *assist)
+{
+    assist->time_aided = false;
+}
+
+
+uint32_t gnss_assist_no_fix_s(const GnssAssist *assist, bool fix, uint32_t now_ms)
+{
+    return fix ? 0U : time_ms_elapsed(now_ms, assist->no_fix_since_ms) / 1000UL;
 }
 
 
@@ -87,10 +103,11 @@ void gnss_assist_service(GnssAssist *assist, bool identified, bool fix, uint32_t
         else
         {
             assist->orb_failed = true;
-            assist->orb_report = true;
+            assist->orb_report = !assist->orb_quiet;
+            assist->orb_quiet = false;
             assist->orb_report_full = false;
             assist->orb_print_full = false;
-            if (!fix && assist->orb_why != GNSS_ORB_WHY_COMMAND)
+            if (!fix) // a command's poll too: the minute polls carry on
             {
                 schedule(assist, GNSS_ORB_WHY_PERIOD, now_ms + GNSS_ORB_PERIOD_MS);
             }
@@ -106,6 +123,7 @@ void gnss_assist_service(GnssAssist *assist, bool identified, bool fix, uint32_t
     if (time_accepts != assist->time_accepts_seen)
     {
         assist->time_accepts_seen = time_accepts;
+        assist->time_aided = true;
         if (!fix)
         {
             schedule(assist, GNSS_ORB_WHY_TIME, now_ms + GNSS_ORB_AFTER_TIME_MS);
@@ -114,6 +132,7 @@ void gnss_assist_service(GnssAssist *assist, bool identified, bool fix, uint32_t
     if (assist->had_fix && !fix)
     {
         schedule(assist, GNSS_ORB_WHY_LOSS, now_ms + GNSS_ORB_AFTER_LOSS_MS);
+        assist->no_fix_since_ms = now_ms;
     }
     if (fix && assist->orb_scheduled && assist->orb_why != GNSS_ORB_WHY_COMMAND)
     {
@@ -123,10 +142,20 @@ void gnss_assist_service(GnssAssist *assist, bool identified, bool fix, uint32_t
 }
 
 
-void gnss_assist_orb_command(GnssAssist *assist, uint32_t now_ms)
+void gnss_assist_orb_command(GnssAssist *assist, bool quiet, uint32_t now_ms)
 {
     schedule(assist, GNSS_ORB_WHY_COMMAND, now_ms);
-    assist->orb_print_full = true;
+    assist->orb_print_full = !quiet;
+    assist->orb_quiet = quiet;
+}
+
+
+void gnss_assist_session_closed(GnssAssist *assist, bool fix, uint32_t now_ms)
+{
+    if (!fix)
+    {
+        schedule(assist, GNSS_ORB_WHY_SESSION, now_ms + GNSS_ORB_AFTER_SESSION_MS);
+    }
 }
 
 
@@ -339,6 +368,8 @@ bool gnss_orb_decode(const uint8_t *payload, uint16_t length, GnssOrbSummary *su
             (uint8_t)((block[2] & UBX_ORB_VISIBILITY_MASK) >> UBX_ORB_VISIBILITY_SHIFT);
         uint8_t usability = (uint8_t)(block[3] & UBX_ORB_USABILITY_MASK);
         uint8_t source = (uint8_t)(block[3] >> UBX_ORB_SOURCE_SHIFT);
+        uint8_t other_usability = (uint8_t)(block[5] & UBX_ORB_OTHER_USABILITY_MASK);
+        uint8_t other_type = (uint8_t)(block[5] >> UBX_ORB_OTHER_TYPE_SHIFT);
         GnssOrbCounts *counts;
         bool visible;
 
@@ -353,6 +384,10 @@ bool gnss_orb_decode(const uint8_t *payload, uint16_t length, GnssOrbSummary *su
         if (visible)
         {
             counts->visible++;
+        }
+        if (other_type != 0U && other_usability != 0U)
+        {
+            counts->predicted++;
         }
         if (usability == UBX_ORB_USABILITY_UNKNOWN)
         {
@@ -387,6 +422,7 @@ void gnss_orb_totals(const GnssOrbSummary *summary, GnssOrbCounts *totals)
         totals->held += counts->held;
         totals->aided += counts->aided;
         totals->unknown += counts->unknown;
+        totals->predicted += counts->predicted;
     }
 }
 
@@ -403,7 +439,7 @@ static bool counts_changed(const GnssOrbSummary *a, const GnssOrbSummary *b)
     gnss_orb_totals(a, &x);
     gnss_orb_totals(b, &y);
     return x.visible != y.visible || x.held != y.held || x.aided != y.aided ||
-           x.unknown != y.unknown;
+           x.unknown != y.unknown || x.predicted != y.predicted;
 }
 
 
@@ -435,10 +471,12 @@ bool gnss_assist_handle(GnssAssist *assist, uint8_t class_id, uint8_t message_id
     {
         assist->orb_awaiting = false;
         assist->orb_report =
-            summary.why != GNSS_ORB_WHY_PERIOD || counts_changed(&assist->orb, &assist->orb_before);
+            !assist->orb_quiet && (summary.why != GNSS_ORB_WHY_PERIOD ||
+                                   counts_changed(&assist->orb, &assist->orb_before));
+        assist->orb_quiet = false;
         assist->orb_report_full = assist->orb_print_full;
         assist->orb_print_full = false;
-        if (!fix && summary.why != GNSS_ORB_WHY_COMMAND)
+        if (!fix) // a command's poll too: the minute polls carry on
         {
             schedule(assist, GNSS_ORB_WHY_PERIOD, now_ms + GNSS_ORB_PERIOD_MS);
         }
@@ -458,7 +496,8 @@ const char *gnss_orb_system_name(GnssOrbSystem system)
 static const char *why_name(GnssOrbWhy why)
 {
     static const char *const names[GNSS_ORB_WHY_COUNT] = {
-        "after the time aid", "after the fix was lost", "still no fix", "on command"};
+        "after the time aid", "after the fix was lost", "still no fix", "on command",
+        "after assistance"};
     return why < GNSS_ORB_WHY_COUNT ? names[why] : "?";
 }
 
@@ -496,8 +535,8 @@ static void print_orb_line(const GnssOrbSummary *summary)
     uint8_t system;
 
     gnss_orb_totals(summary, &totals);
-    printf("%u visible, %u held (%u aided), %u unknown, %u known:", totals.visible, totals.held,
-           totals.aided, totals.unknown, totals.known);
+    printf("%u visible, %u held (%u aided), %u unknown, %u predicted, %u known:", totals.visible,
+           totals.held, totals.aided, totals.unknown, totals.predicted, totals.known);
     for (system = 0; system < GNSS_ORB_SYSTEMS; system++)
     {
         const GnssOrbCounts *counts = &summary->systems[system];
@@ -538,14 +577,14 @@ static void print_orb_full(const GnssOrbSummary *summary)
     {
         const GnssOrbCounts *counts = &summary->systems[system];
 
-        printf("  %-7s known %u, visible %u, held %u (aided %u), unknown %u; held:",
+        printf("  %-7s known %u, visible %u, held %u (aided %u), unknown %u, predicted %u; held:",
                gnss_orb_system_name((GnssOrbSystem)system), counts->known, counts->visible,
-               counts->held, counts->aided, counts->unknown);
+               counts->held, counts->aided, counts->unknown, counts->predicted);
         print_held(counts);
         printf("\r\n");
     }
-    printf("  (held: ephemeris with at least 30 min left; visible: above the horizon as the "
-           "receiver sees it%s)\r\n",
+    printf("  (held: ephemeris with at least 30 min left; predicted: AssistNow Autonomous "
+           "orbits still usable; visible: above the horizon as the receiver sees it%s)\r\n",
            summary->with_fix ? "; the receiver had a fix" : "");
 }
 

@@ -79,6 +79,13 @@
 // STAT-OSC every this many epochs, at ESP_LINK_OSC_PHASE (between STAT-ENVs).
 #define ESP_LINK_OSC_EPOCHS 10UL
 #define ESP_LINK_OSC_PHASE  3UL
+// GNSS-ORBITS every this many epochs while a receiver is identified, and on
+// change; GNSS-RECEIVER every ESP_LINK_RECEIVER_EPOCHS, and on change;
+// GNSS-RF at each MON-RF reading.
+#define ESP_LINK_ORBITS_EPOCHS   10UL
+#define ESP_LINK_ORBITS_PHASE    7UL
+#define ESP_LINK_RECEIVER_EPOCHS 60UL
+#define ESP_LINK_RECEIVER_PHASE  17UL
 
 typedef struct
 {
@@ -97,6 +104,7 @@ typedef struct
     uint32_t responses; // ... answers received
     uint32_t commands;
     uint32_t settings_writes; // CMD-SETTINGS
+    uint32_t assist_frames;   // CMD-ASSIST (2.17)
     uint32_t nacks;
     uint32_t sent;        // frames sent, debug text included
     uint32_t text_frames; // STAT-DEBUG frames

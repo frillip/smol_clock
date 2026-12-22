@@ -149,6 +149,7 @@
         <itemPath>gnss/gnss_reset.c</itemPath>
         <itemPath>gnss/gnss_aid.c</itemPath>
         <itemPath>gnss/gnss_assist.c</itemPath>
+        <itemPath>gnss/gnss_session.c</itemPath>
       </logicalFolder>
       <logicalFolder name="menu" displayName="menu" projectFiles="true">
         <itemPath>menu/menu.c</itemPath>

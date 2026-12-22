@@ -333,15 +333,109 @@ static GnssResetKind reset_kind;
 // "gnss orb": what the stand-in answers, and how often it was asked.
 static GnssSetupResult orb_refuse = GNSS_SETUP_OK;
 static int orb_polls;
-GnssSetupResult gnss_orb_command(uint32_t now_ms)
+static int orb_quiet_polls;
+GnssSetupResult gnss_orb_command(bool quiet, uint32_t now_ms)
 {
     (void)now_ms;
     if (orb_refuse != GNSS_SETUP_OK)
     {
         return orb_refuse;
     }
-    orb_polls++;
+    if (quiet)
+    {
+        orb_quiet_polls++;
+    }
+    else
+    {
+        orb_polls++;
+    }
     return GNSS_SETUP_OK;
+}
+
+// ---- Stand-in GNSS class reports and assistance (2.17) --------------------
+static GnssState fake_gnss;
+const GnssState *gnss_state(void)
+{
+    return &fake_gnss;
+}
+static uint8_t orbits_held = 0; // what GNSS-ORBITS reports as held
+static int receiver_reports;
+void gnss_report_receiver(SML_GNSS_RECEIVER_PAYLOAD *payload)
+{
+    memset(payload, 0, sizeof(*payload));
+    payload->flags = SML_RECEIVER_IDENTIFIED;
+    payload->family = SML_GNSS_FAMILY_M9;
+    receiver_reports++;
+}
+void gnss_report_orbits(uint32_t now_ms, SML_GNSS_ORBITS_PAYLOAD *payload)
+{
+    memset(payload, 0, sizeof(*payload));
+    payload->held = orbits_held;
+    payload->age_s = (uint16_t)(now_ms / 1000U); // changes all the time: not a change
+}
+bool gnss_report_rf(uint32_t now_ms, SML_GNSS_RF_PAYLOAD *payload)
+{
+    (void)now_ms;
+    memset(payload, 0, sizeof(*payload));
+    if (!fake_gnss.has_rf)
+    {
+        return false;
+    }
+    payload->flags = SML_RF_VALID;
+    payload->blocks[0].cw = 42;
+    return true;
+}
+// CMD-ASSIST: what reached gnss, and the answer it gives (at once here).
+static uint16_t assist_length;
+static uint8_t assist_payload[SML_MAX_PAYLOAD_BYTES];
+static bool assist_answer_due;
+static SML_CMD_ASSIST_RESPONSE_PAYLOAD assist_answer;
+void gnss_cmd_assist(const uint8_t *payload, uint16_t length, uint32_t now_ms)
+{
+    (void)now_ms;
+    assist_length = length;
+    memcpy(assist_payload, payload, length);
+    memset(&assist_answer, 0, sizeof(assist_answer));
+    assist_answer.token = (uint16_t)(payload[2] << 8 | payload[3]);
+    assist_answer.sequence = (uint16_t)(payload[4] << 8 | payload[5]);
+    assist_answer.accepted = 1;
+    assist_answer_due = true;
+}
+bool gnss_take_assist_response(SML_CMD_ASSIST_RESPONSE_PAYLOAD *response)
+{
+    if (!assist_answer_due)
+    {
+        return false;
+    }
+    assist_answer_due = false;
+    *response = assist_answer;
+    return true;
+}
+static uint8_t hint_refuse = SML_ERROR_NONE;
+static SML_CMD_POSITION_HINT_PAYLOAD hint_seen;
+static bool hint_answer_due;
+uint8_t gnss_position_hint(const SML_CMD_POSITION_HINT_PAYLOAD *hint, uint32_t now_ms)
+{
+    (void)now_ms;
+    hint_seen = *hint;
+    if (hint_refuse != SML_ERROR_NONE)
+    {
+        return hint_refuse;
+    }
+    hint_answer_due = true;
+    return SML_ERROR_NONE;
+}
+bool gnss_take_hint_answer(uint16_t *token, uint8_t *status, uint8_t *detail)
+{
+    if (!hint_answer_due)
+    {
+        return false;
+    }
+    hint_answer_due = false;
+    *token = hint_seen.token;
+    *status = SML_RESULT_ACK;
+    *detail = SML_ERROR_NONE;
+    return true;
 }
 
 GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms)
@@ -768,8 +862,12 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
             {GNSS_SETUP_REFUSED, SML_RESULT_NACK, SML_ERROR_VERIFY},
         };
 
-        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_ORB + 1U, SML_RESULT_NACK,
+        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_ORB_QUIET + 1U, SML_RESULT_NACK,
                              SML_ERROR_ARGUMENT));
+        // The ESP's quiet poll (2.17).
+        CHECK(command_result(SML_USER_GNSS, 81, SML_GNSS_ORB_QUIET, SML_RESULT_ACK,
+                             SML_ERROR_NONE) &&
+              orb_quiet_polls == 1 && orb_polls == 0);
         // NAV-ORB: answered once polled (2.16).
         CHECK(command_result(SML_USER_GNSS, 66, SML_GNSS_ORB, SML_RESULT_ACK, SML_ERROR_NONE) &&
               orb_polls == 1);
@@ -984,19 +1082,25 @@ int main(void)
     }
 
     // Every epoch: AUTH, PIC, CTRL, MEAS, GNSS, RTC, UI, in that order, and
-    // STAT-SYS last; the first time, STAT-SOURCES and STAT-SETTINGS as well.
+    // STAT-SYS last; the first time, STAT-SOURCES, GNSS-ORBITS,
+    // GNSS-RECEIVER and STAT-SETTINGS as well.
     snapshot.timer.sequence = 42;
     esp_link_epoch(&snapshot, &update, now);
     collect();
-    CHECK(sent_count == 10 && sent[9].class_id == SML_CLASS_STAT &&
-          sent[9].message_id == SML_STAT_SYS && sent[9].length == SML_STAT_SYS_BYTES);
-    CHECK(sml_get_u16(&sent[9].payload[2]) == (SML_RESET_POR | SML_RESET_BOR) &&
-          sml_get_u32(&sent[9].payload[4]) == 42 && sml_get_u32(&sent[9].payload[8]) == 0x100 &&
-          sml_get_u16(&sent[9].payload[12]) == 12);
+    CHECK(sent_count == 12 && sent[11].class_id == SML_CLASS_STAT &&
+          sent[11].message_id == SML_STAT_SYS && sent[11].length == SML_STAT_SYS_BYTES);
+    CHECK(sml_get_u16(&sent[11].payload[2]) == (SML_RESET_POR | SML_RESET_BOR) &&
+          sml_get_u32(&sent[11].payload[4]) == 42 && sml_get_u32(&sent[11].payload[8]) == 0x100 &&
+          sml_get_u16(&sent[11].payload[12]) == 12);
+    CHECK(sent[8].class_id == SML_CLASS_GNSS && sent[8].message_id == SML_GNSS_ORBITS &&
+          sent[8].length == SML_GNSS_ORBITS_BYTES);
+    CHECK(sent[9].class_id == SML_CLASS_GNSS && sent[9].message_id == SML_GNSS_RECEIVER &&
+          sent[9].length == SML_GNSS_RECEIVER_BYTES && sent[9].payload[2] == SML_GNSS_FAMILY_M9);
     {
         SML_STAT_SETTINGS_PAYLOAD stat;
-        CHECK(sent[8].message_id == SML_STAT_SETTINGS && sent[8].length == SML_STAT_SETTINGS_BYTES);
-        sml_decode(sml_message(SML_CLASS_STAT, SML_STAT_SETTINGS)->layout, sent[8].payload, &stat);
+        CHECK(sent[10].message_id == SML_STAT_SETTINGS &&
+              sent[10].length == SML_STAT_SETTINGS_BYTES);
+        sml_decode(sml_message(SML_CLASS_STAT, SML_STAT_SETTINGS)->layout, sent[10].payload, &stat);
         CHECK(stat.flags == (SML_SETTINGS_VALID | SML_SETTINGS_DEFAULTS) && stat.revision == 0 &&
               stat.settings.schema_version == SML_SETTINGS_SCHEMA &&
               stat.settings.brightness == TUBES_BRIGHTNESS_DEFAULT &&
@@ -1057,6 +1161,117 @@ int main(void)
         CHECK(sent_count == 10 && sent[7].message_id == SML_STAT_SOURCES &&
               sent[8].message_id == SML_STAT_ENV && sml_get_u16(&sent[8].payload[4]) == 321 &&
               sent[9].message_id == SML_STAT_SYS);
+    }
+
+    // The GNSS class (2.17): GNSS-ORBITS on a change (not its ages) and on
+    // its period while identified, GNSS-RF at each MON-RF reading, all on
+    // REQUEST_MESSAGE.
+    {
+        int orbits_seen = 0;
+        int rf_seen = 0;
+
+        snapshot.timer.sequence = 100; // 100 % 10 != 7, 100 % 60 != 17
+        esp_link_epoch(&snapshot, &update, now += 1000);
+        collect();
+        for (int i = 0; i < sent_count; i++)
+            CHECK(sent[i].class_id != SML_CLASS_GNSS); // nothing changed
+        orbits_held = 5;
+        fake_gnss.has_rf = true;
+        fake_gnss.rf_received_ms = 123;
+        snapshot.timer.sequence = 101;
+        esp_link_epoch(&snapshot, &update, now += 1000);
+        collect();
+        for (int i = 0; i < sent_count; i++)
+        {
+            if (sent[i].class_id == SML_CLASS_GNSS && sent[i].message_id == SML_GNSS_ORBITS)
+            {
+                orbits_seen++;
+                CHECK(sent[i].payload[3] == 5);
+            }
+            if (sent[i].class_id == SML_CLASS_GNSS && sent[i].message_id == SML_GNSS_RF)
+            {
+                rf_seen++;
+                CHECK(sent[i].length == SML_GNSS_RF_BYTES && sent[i].payload[8 + 8] == 42);
+            }
+        }
+        CHECK(orbits_seen == 1 && rf_seen == 1);
+        // The same reading again: no GNSS-RF. Identified, at its phase: GNSS-ORBITS.
+        fake_gnss.assist_identified = true;
+        snapshot.timer.sequence = 107;
+        esp_link_epoch(&snapshot, &update, now += 1000);
+        collect();
+        orbits_seen = rf_seen = 0;
+        for (int i = 0; i < sent_count; i++)
+        {
+            orbits_seen += sent[i].class_id == SML_CLASS_GNSS && sent[i].message_id == SML_GNSS_ORBITS;
+            rf_seen += sent[i].class_id == SML_CLASS_GNSS && sent[i].message_id == SML_GNSS_RF;
+        }
+        CHECK(orbits_seen == 1 && rf_seen == 0);
+        fake_gnss.assist_identified = false;
+        CHECK(command_result(SML_USER_REQUEST_MESSAGE, 82,
+                             (uint32_t)SML_CLASS_GNSS << 8 | SML_GNSS_RECEIVER, SML_RESULT_ACK,
+                             SML_ERROR_NONE));
+        CHECK(sent_count >= 2 && sent[0].class_id == SML_CLASS_GNSS &&
+              sent[0].message_id == SML_GNSS_RECEIVER);
+        fake_gnss.has_rf = false;
+        CHECK(command_result(SML_USER_REQUEST_MESSAGE, 83, (uint32_t)SML_CLASS_GNSS << 8 | SML_GNSS_RF,
+                             SML_RESULT_NACK, SML_ERROR_UNSUPPORTED));
+    }
+
+    // CMD-ASSIST: variable length, handed to gnss as received; its
+    // CMD-ASSIST-RESPONSE sent when gnss has it. CMD-POSITION-HINT: refused
+    // at once, or answered later with CMD-RESPONSE.
+    {
+        uint8_t payload[SML_CMD_ASSIST_HEADER_BYTES + 20];
+        SML_CMD_ASSIST_RESPONSE_PAYLOAD answer;
+        SML_CMD_POSITION_HINT_PAYLOAD hint;
+        SML_CMD_RESPONSE_PAYLOAD r;
+        bool found = false;
+
+        memset(payload, 0, sizeof payload);
+        payload[0] = 0x00;
+        payload[1] = SML_ASSIST_BEGIN;
+        payload[2] = 0x12;
+        payload[3] = 0x34; // token
+        payload[12] = 0xB5;
+        receive(frame, sml_frame(SML_CLASS_CMD, SML_CMD_ASSIST, payload, sizeof payload, frame));
+        service();
+        CHECK(assist_length == sizeof payload && assist_payload[12] == 0xB5);
+        for (int i = 0; i < sent_count; i++)
+            if (sent[i].class_id == SML_CLASS_CMD && sent[i].message_id == SML_CMD_ASSIST_RESPONSE)
+            {
+                sml_decode(sml_message(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE)->layout,
+                           sent[i].payload, &answer);
+                found = sent[i].length == SML_CMD_ASSIST_RESPONSE_BYTES && answer.token == 0x1234 &&
+                        answer.accepted == 1;
+            }
+        CHECK(found);
+
+        memset(&hint, 0, sizeof hint);
+        hint.latitude_e7 = 525000000;
+        hint.longitude_e7 = -12000000;
+        hint.accuracy_m = 47000;
+        hint.token = 84;
+        hint.source = SML_HINT_GEOIP;
+        hint_refuse = SML_ERROR_STATE;
+        receive(frame, sml_frame_message(SML_CLASS_CMD, SML_CMD_POSITION_HINT, &hint, frame));
+        service();
+        CHECK(response(&r) && r.token == 84 && r.command == SML_OPERATION_POSITION_HINT &&
+              r.status == SML_RESULT_NACK && r.detail == SML_ERROR_STATE);
+        CHECK(hint_seen.longitude_e7 == -12000000 && hint_seen.accuracy_m == 47000);
+        hint_refuse = SML_ERROR_NONE;
+        hint.token = 85;
+        receive(frame, sml_frame_message(SML_CLASS_CMD, SML_CMD_POSITION_HINT, &hint, frame));
+        service();
+        CHECK(response(&r) && r.token == 85 && r.command == SML_OPERATION_POSITION_HINT &&
+              r.status == SML_RESULT_ACK);
+        // A hint of the wrong length: counted, not answered with a stray token.
+        {
+            uint32_t before = esp_link_stats()->wrong_length;
+            receive(frame, sml_frame(SML_CLASS_CMD, SML_CMD_POSITION_HINT, payload, 10, frame));
+            service();
+            CHECK(!response(&r) && esp_link_stats()->wrong_length == before + 1);
+        }
     }
 
     // TZ-STATE: applied to the time zone.
@@ -1335,7 +1550,8 @@ int main(void)
         receive(frame, sml_frame(0x55, 0x01, payload, 8, frame));
         service();
         CHECK(sent_count == 0 && esp_link_stats()->wrong_direction == 1 &&
-              esp_link_stats()->unknown == 1 && esp_link_stats()->wrong_length == 1);
+              esp_link_stats()->unknown == 1 &&
+              esp_link_stats()->wrong_length == 2); // one is the short hint above
     }
 
     test_settings(&snapshot, &update);

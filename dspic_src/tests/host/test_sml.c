@@ -94,6 +94,12 @@ static size_t struct_size(uint8_t class_id, uint8_t message_id)
         {SML_CLASS_CMD, SML_CMD_USER, sizeof(SML_CMD_USER_PAYLOAD)},
         {SML_CLASS_CMD, SML_CMD_RESPONSE, sizeof(SML_CMD_RESPONSE_PAYLOAD)},
         {SML_CLASS_CMD, SML_CMD_SETTINGS, sizeof(SML_CMD_SETTINGS_PAYLOAD)},
+        {SML_CLASS_CMD, SML_CMD_ASSIST, sizeof(SML_CMD_ASSIST_HEADER)}, // variable: the header
+        {SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, sizeof(SML_CMD_ASSIST_RESPONSE_PAYLOAD)},
+        {SML_CLASS_CMD, SML_CMD_POSITION_HINT, sizeof(SML_CMD_POSITION_HINT_PAYLOAD)},
+        {SML_CLASS_GNSS, SML_GNSS_RECEIVER, sizeof(SML_GNSS_RECEIVER_PAYLOAD)},
+        {SML_CLASS_GNSS, SML_GNSS_ORBITS, sizeof(SML_GNSS_ORBITS_PAYLOAD)},
+        {SML_CLASS_GNSS, SML_GNSS_RF, sizeof(SML_GNSS_RF_PAYLOAD)},
         {SML_CLASS_BOOT, SML_BOOT_STATUS, sizeof(SML_BOOT_STATUS_PAYLOAD)},
         {SML_CLASS_BOOT, SML_BOOT_COMMAND, sizeof(SML_BOOT_COMMAND_PAYLOAD)},
         {SML_CLASS_BOOT, SML_BOOT_RESPONSE, sizeof(SML_BOOT_RESPONSE_PAYLOAD)},
@@ -116,7 +122,7 @@ static void test_table(void)
     uint8_t count;
     const SmlMessage *messages = sml_messages(&count);
 
-    CHECK(count == 31);
+    CHECK(count == 37);
     for (uint8_t m = 0; m < count; m++)
     {
         const SmlMessage *message = &messages[m];
@@ -126,14 +132,18 @@ static void test_table(void)
 
         for (const uint8_t *f = message->layout; *f; f++)
         {
-            CHECK(*f == 1 || *f == 2 || *f == 4 || message->class_id == SML_CLASS_BOOT);
+            // Byte arrays: BOOT's chunks, GNSS-RECEIVER's strings.
+            CHECK(*f == 1 || *f == 2 || *f == 4 || message->class_id == SML_CLASS_BOOT ||
+                  message->class_id == SML_CLASS_GNSS);
             sum += *f;
             fields++;
         }
         if (sum != message->length || struct_size(message->class_id, message->message_id) != sum)
             printf("  %s: layout %u, table %u, struct %zu\n", message->name, sum, message->length,
                    struct_size(message->class_id, message->message_id));
-        CHECK(sum == message->length);
+        // Variable length (0): the layout is the fixed header (CMD-ASSIST), or
+        // nothing (STAT-DEBUG).
+        CHECK(sum == message->length || message->length == 0U);
         CHECK(struct_size(message->class_id, message->message_id) == sum);
         CHECK(sml_message(message->class_id, message->message_id) == message);
 

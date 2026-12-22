@@ -37,6 +37,7 @@
 #include "gnss_reset.h"
 #include "gnss_aid.h"
 #include "gnss_assist.h"
+#include "gnss_session.h"
 #include "ubx_decode.h"
 #include "ubx_parser.h"
 #include "../platform/utc.h"
@@ -129,6 +130,12 @@ typedef struct
     GnssAid aid;     // position and time aiding, and the position record
     GnssAssist assist; // ACK-aiding and what the receiver holds (NAV-ORB)
     bool assist_identified; // the identification gnss_assist was told of
+    GnssSession session;    // assistance frames and the position hint, from the ESP
+    uint32_t session_aid_sends; // gnss.aid.sends when BEGIN asked for the time first
+    uint32_t session_aid_nothing; // and its nothing_to_send
+    bool have_clock;        // the latest epoch's clock (gnss_aid_epoch)
+    GnssAidClock clock;
+    uint32_t clock_ms;
     uint32_t aid_checked_tow_ms; // the latest epoch whose position was checked
     bool aid_checked;
     bool record_pending; // a record for the store (gnss_take_aid_record)
@@ -203,16 +210,7 @@ GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms);
  * for MGA-INI-TIME_UTC: called from the epoch's work every epoch; sends
  * only when aiding is due.
  */
-typedef struct
-{
-    bool time_known;
-    bool leap_second; // the epoch is 23:59:60: no time sent
-    uint32_t utc_seconds;
-    bool bound_valid;
-    uint32_t bound_ns;
-    bool tai_known; // TAI - UTC from the ESP's TIME-LEAP
-    int16_t tai_minus_utc_s;
-} GnssAidClock;
+// GnssAidClock: gnss_aid.h.
 void gnss_aid_epoch(const GnssAidClock *clock, uint32_t now_ms);
 // The aiding record from the store, at start (main.c).
 void gnss_set_aid_record(const GnssAidRecord *record);
@@ -231,9 +229,24 @@ typedef enum
 // identified, GNSS_SETUP_BUSY while a setup operation runs.
 GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms);
 
-// "gnss orb": NAV-ORB polled now, its full report printed when answered.
-// GNSS_SETUP_NO_RECEIVER without a receiver identified.
-GnssSetupResult gnss_orb_command(uint32_t now_ms);
+// "gnss orb": NAV-ORB polled now, its full report printed when answered;
+// quiet (the ESP's, SML_GNSS_ORB_QUIET): nothing printed, GNSS-ORBITS
+// carries the result. GNSS_SETUP_NO_RECEIVER without a receiver identified.
+GnssSetupResult gnss_orb_command(bool quiet, uint32_t now_ms);
+
+// Assistance from the ESP (gnss_session.h): a CMD-ASSIST payload as
+// received; its answer later from gnss_take_assist_response.
+void gnss_cmd_assist(const uint8_t *payload, uint16_t length, uint32_t now_ms);
+bool gnss_take_assist_response(SML_CMD_ASSIST_RESPONSE_PAYLOAD *response);
+// CMD-POSITION-HINT: SML_ERROR_NONE if sent (its answer later, from
+// gnss_take_hint_answer), else why not.
+uint8_t gnss_position_hint(const SML_CMD_POSITION_HINT_PAYLOAD *hint, uint32_t now_ms);
+bool gnss_take_hint_answer(uint16_t *token, uint8_t *status, uint8_t *detail);
+// GNSS-RECEIVER, GNSS-ORBITS, GNSS-RF as they stand now.
+void gnss_report_receiver(SML_GNSS_RECEIVER_PAYLOAD *payload);
+void gnss_report_orbits(uint32_t now_ms, SML_GNSS_ORBITS_PAYLOAD *payload);
+// False without a MON-RF reading.
+bool gnss_report_rf(uint32_t now_ms, SML_GNSS_RF_PAYLOAD *payload);
 
 // The receiver, its fix and time accuracy, its position and leap seconds.
 // verbose: the link, the time pulse and mark, and the message counts too.

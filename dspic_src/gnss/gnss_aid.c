@@ -85,7 +85,10 @@ bool gnss_aid_service(GnssAid *aid, bool identified, bool fix, uint32_t now_ms)
         else if (time_ms_elapsed(now_ms, aid->identified_ms) >= GNSS_AID_START_WAIT_MS)
         {
             aid->start_considered = true;
-            if (aid->automatic)
+            // Not if aiding went, or is asked for, already (a session's
+            // time aid, "gnss aid send"): the time once is enough.
+            if (aid->automatic && !aid->requested &&
+                !(aid->sent_any && (int32_t)(aid->sent_ms - aid->identified_ms) >= 0))
             {
                 gnss_aid_request(aid, GNSS_AID_WHY_START, now_ms);
             }

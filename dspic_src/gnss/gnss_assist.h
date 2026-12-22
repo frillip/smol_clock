@@ -35,6 +35,7 @@
 #define GNSS_ORB_AFTER_LOSS_MS 5000U  // after a fix is lost
 #define GNSS_ORB_PERIOD_MS     60000U // again, while there is no fix
 #define GNSS_ORB_TRIES         2U     // polls before giving up on one
+#define GNSS_ORB_AFTER_SESSION_MS 2000U // after an assistance session closes
 
 // WIRE: UBX-NAV-ORB (UBX-21022436 3.15.8): iTOW U4, version U1, numSv U1,
 // reserved U1[2], then numSv blocks of gnssId U1, svId U1, svFlag X1, eph
@@ -46,6 +47,12 @@
 #define UBX_ORB_USABILITY_UNKNOWN 31U
 #define UBX_ORB_SOURCE_SHIFT      5U // eph bits 7..5
 #define UBX_ORB_SOURCE_AIDING     2U
+// otherOrb: bits 4..0 usability in days (0 none left, 31 unknown), bits
+// 7..5 type (0 none, 1 AssistNow Offline, 2 AssistNow Autonomous). The M9
+// runs AssistNow Autonomous by default (CFG-ANA-USE_ANA 1): a warm reset
+// clears the ephemerides but not these, and the receiver navigates on them.
+#define UBX_ORB_OTHER_USABILITY_MASK 0x1FU
+#define UBX_ORB_OTHER_TYPE_SHIFT     5U
 // Held: ephUsability 3..30, so at least (3 - 1) * 15 = 30 min left.
 #define GNSS_ORB_HELD_MIN_USABILITY 3U
 
@@ -69,6 +76,7 @@ typedef struct
     uint8_t held;       // ephemeris with at least 30 min left
     uint8_t aided;      // of those, from aiding
     uint8_t unknown;    // usability unknown: normally the receiver has no time
+    uint8_t predicted;  // other orbit data still usable (AssistNow Autonomous)
     uint64_t held_bits; // bit n - 1: svId n held (GLONASS: slot n)
 } GnssOrbCounts;
 
@@ -77,7 +85,8 @@ typedef enum
     GNSS_ORB_WHY_TIME,    // after a time aid was accepted
     GNSS_ORB_WHY_LOSS,    // after the fix was lost
     GNSS_ORB_WHY_PERIOD,  // still no fix
-    GNSS_ORB_WHY_COMMAND, // "gnss orb"
+    GNSS_ORB_WHY_COMMAND, // "gnss orb", or the ESP's quiet poll
+    GNSS_ORB_WHY_SESSION, // after an assistance session closed
     GNSS_ORB_WHY_COUNT
 } GnssOrbWhy;
 
@@ -124,6 +133,7 @@ typedef struct
     uint32_t orb_sent_ms;
     uint8_t orb_tries;
     bool orb_print_full; // "gnss orb": the full report when answered
+    bool orb_quiet;      // the ESP's poll: nothing printed
     bool orb_report;     // a result, or a failure, to print (gnss_assist_report)
     bool orb_report_full;
     bool orb_failed; // the latest poll went unanswered GNSS_ORB_TRIES times
@@ -135,11 +145,13 @@ typedef struct
     // What the service last saw.
     bool had_fix;
     uint32_t time_accepts_seen;
+    bool time_aided;         // a time aid accepted since the receiver last started
+    uint32_t no_fix_since_ms; // with no fix: since when (lost, or identified)
 } GnssAssist;
 
 void gnss_assist_init(GnssAssist *assist);
 // The receiver was identified (MON-VER), afresh: ACK-aiding is checked.
-void gnss_assist_identified(GnssAssist *assist, GnssFamily family);
+void gnss_assist_identified(GnssAssist *assist, GnssFamily family, uint32_t now_ms);
 // The receiver was lost or is being looked for again: everything forgotten
 // but the counts and the last summary.
 void gnss_assist_lost(GnssAssist *assist);
@@ -147,8 +159,15 @@ void gnss_assist_lost(GnssAssist *assist);
  * accepted time aids (GnssAid.time_accepts), to see a new one. */
 void gnss_assist_service(GnssAssist *assist, bool identified, bool fix, uint32_t time_accepts,
                          uint32_t now_ms);
-// "gnss orb": a poll now, the full report when answered.
-void gnss_assist_orb_command(GnssAssist *assist, uint32_t now_ms);
+// "gnss orb": a poll now, the full report when answered. quiet: the ESP's,
+// for GNSS-ORBITS, nothing printed.
+void gnss_assist_orb_command(GnssAssist *assist, bool quiet, uint32_t now_ms);
+// The receiver restarted ("gnss reset"): it needs the time again.
+void gnss_assist_receiver_reset(GnssAssist *assist);
+// An assistance session closed: what it left, polled GNSS_ORB_AFTER_SESSION_MS on.
+void gnss_assist_session_closed(GnssAssist *assist, bool fix, uint32_t now_ms);
+// Seconds without a fix (0 with one), saturating.
+uint32_t gnss_assist_no_fix_s(const GnssAssist *assist, bool fix, uint32_t now_ms);
 // An ACK-aiding check is under way: "gnss setup" and its kind wait (BUSY).
 bool gnss_assist_busy(const GnssAssist *assist);
 

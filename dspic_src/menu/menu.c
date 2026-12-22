@@ -57,6 +57,7 @@ typedef struct
 } MenuSection;
 
 static const MenuEsp *esp;
+static const MenuGnss *gnss;
 static MenuStats stats;
 
 static bool open;
@@ -891,6 +892,60 @@ static void setup_store(const int16_t *v)
 }
 
 
+// ---- AId ------------------------------------------------------------------
+
+static bool aid_local_known(void)
+{
+    return gnss != NULL && gnss->aid_automatic != NULL && gnss->set_aid_automatic != NULL;
+}
+
+
+static bool aid_known(void)
+{
+    return aid_local_known() || net_known();
+}
+
+
+static void aid_local_load(int16_t *v)
+{
+    v[0] = aid_local_known() && gnss->aid_automatic() ? 1 : 0;
+}
+
+
+static void aid_local_render(const int16_t *v, int8_t f, bool hide, TubesFrame *frame)
+{
+    (void)f;
+    text(frame, v[0] != 0 ? "L ON" : "LOFF", hide);
+}
+
+
+static void aid_local_store(const int16_t *v)
+{
+    if (aid_local_known())
+    {
+        gnss->set_aid_automatic(v[0] != 0); // FLASH: gnss records it, only on a change
+    }
+}
+
+
+static void aid_remote_load(int16_t *v)
+{
+    SML_STAT_NET_PAYLOAD net;
+
+    v[0] = net_state(&net) && (net.flags & SML_NET_ASSIST_ENABLED) != 0U ? 1 : 0;
+}
+
+
+static void aid_remote_store(const int16_t *v)
+{
+    if (esp != NULL && esp->request != NULL &&
+        esp->request(SML_USER_ESP_ASSIST_REMOTE, v[0] != 0 ? 1U : 0U) != 0U)
+    {
+        esp_changed = true;
+    }
+}
+
+
 // ---- UPd ------------------------------------------------------------------
 
 static bool update_known(void)
@@ -1031,6 +1086,7 @@ enum
     SECTION_BEEP,
     SECTION_DISPLAY,
     SECTION_NET,
+    SECTION_AID,
     SECTION_UPDATE,
     SECTION_RESET,
     SECTION_COUNT
@@ -1050,6 +1106,7 @@ static const MenuItem top_items[] = {
     {"bEEP", ITEM_OPEN, SECTION_BEEP, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
     {"dISP", ITEM_OPEN, SECTION_DISPLAY, 0, NULL, NULL, NULL, NULL, NULL, NULL, false, false},
     {" nEt", ITEM_OPEN, SECTION_NET, 0, net_known, NULL, NULL, NULL, NULL, NULL, false, false},
+    {" AId", ITEM_OPEN, SECTION_AID, 0, aid_known, NULL, NULL, NULL, NULL, NULL, false, false},
     {" UPd", ITEM_OPEN, SECTION_UPDATE, 0, update_known, NULL, NULL, NULL, NULL, NULL, false,
      false},
     {"tIME", ITEM_VALUE, 0, 6, time_visible, time_load, time_limits, time_render, time_store, NULL,
@@ -1105,6 +1162,12 @@ static const MenuItem net_items[] = {
     BACK,
 };
 
+static const MenuItem aid_items[] = {
+    TOGGLE(NULL, aid_local_known, aid_local_load, aid_local_render, aid_local_store),
+    TOGGLE(NULL, remote_known, aid_remote_load, remote_render, aid_remote_store),
+    BACK,
+};
+
 static const MenuItem update_items[] = {
     {"AUtO", ITEM_VALUE, 0, 1, NULL, update_auto_load, toggle_limits, on_off_render,
      update_auto_store, NULL, false, true},
@@ -1128,8 +1191,8 @@ static const MenuSection sections[SECTION_COUNT] = {
     {SML_MENU_TOP, ITEMS(top_items)},     {SML_MENU_TZ, ITEMS(tz_items)},
     {SML_MENU_DST, ITEMS(dst_items)},     {SML_MENU_ALARM, ITEMS(alarm_items)},
     {SML_MENU_BEEP, ITEMS(beep_items)},   {SML_MENU_DISPLAY, ITEMS(display_items)},
-    {SML_MENU_NET, ITEMS(net_items)},     {SML_MENU_UPDATE, ITEMS(update_items)},
-    {SML_MENU_RESET, ITEMS(reset_items)},
+    {SML_MENU_NET, ITEMS(net_items)},     {SML_MENU_AID, ITEMS(aid_items)},
+    {SML_MENU_UPDATE, ITEMS(update_items)}, {SML_MENU_RESET, ITEMS(reset_items)},
 };
 
 static const MenuItem *current(void)
@@ -1488,9 +1551,16 @@ static void write_rtc(uint32_t now_ms, uint16_t slot)
 // Interface
 // --------------------------------------------------------------------------
 
+void menu_set_gnss(const MenuGnss *receiver)
+{
+    gnss = receiver;
+}
+
+
 void menu_init(const MenuEsp *esp_link)
 {
     esp = esp_link;
+    gnss = NULL;
     open = false;
     editing = false;
     waiting_release = false;

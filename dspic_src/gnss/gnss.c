@@ -260,7 +260,11 @@ static void handle_message(uint8_t class_id, uint8_t message_id, const uint8_t *
     }
     else if (class_id == UBX_CLASS_MGA && message_id == UBX_ID_MGA_ACK)
     {
-        (void)gnss_aid_ack(&gnss.aid, payload, length);
+        // An assistance frame's or the hint's answer first, else the aiding's.
+        if (!gnss_session_ack(&gnss.session, payload, length, now_ms))
+        {
+            (void)gnss_aid_ack(&gnss.aid, payload, length);
+        }
     }
 }
 
@@ -278,6 +282,57 @@ static void service_setup(uint32_t now_ms)
 }
 
 
+static uint8_t aid_answer(GnssAidAnswer answer)
+{
+    switch (answer)
+    {
+        case GNSS_AID_ANSWER_ACCEPTED: return SML_AID_ACCEPTED;
+        case GNSS_AID_ANSWER_REFUSED: return SML_AID_REFUSED;
+        case GNSS_AID_ANSWER_NO_ANSWER: return SML_AID_NO_ANSWER;
+        default: return SML_AID_NOT_SENT;
+    }
+}
+
+
+// Assistance from the ESP: BEGIN's time and position first if the receiver
+// has not had an accepted time since it started, then the frame when the
+// TX ring takes it, never while aiding waits for its epoch; a closed
+// session's summary, and what it left polled.
+static void service_session(uint32_t now_ms)
+{
+    uint16_t length;
+    const uint8_t *frame;
+    bool fix = gnss_has_fix(now_ms);
+
+    if (gnss.session.step == GNSS_SESSION_NEEDS_AID)
+    {
+        gnss_aid_request(&gnss.aid, GNSS_AID_WHY_COMMAND, now_ms);
+        gnss.session_aid_sends = gnss.aid.sends;
+        gnss.session_aid_nothing = gnss.aid.nothing_to_send;
+        gnss.session.step = GNSS_SESSION_AIDING;
+    }
+    else if (gnss.session.step == GNSS_SESSION_AIDING && !gnss.aid.requested &&
+             (gnss.aid.sends != gnss.session_aid_sends ||
+              gnss.aid.nothing_to_send != gnss.session_aid_nothing) &&
+             gnss.aid.time.answer != GNSS_AID_ANSWER_WAITING &&
+             gnss.aid.position.answer != GNSS_AID_ANSWER_WAITING)
+    {
+        gnss_session_aided(&gnss.session, aid_answer(gnss.aid.time.answer),
+                           aid_answer(gnss.aid.position.answer));
+    }
+    frame = gnss_session_frame_due(&gnss.session, &length);
+    if (frame != NULL && !gnss.aid.requested && !gnss.setup.busy && uart2_tx_write(frame, length))
+    {
+        gnss_session_written(&gnss.session, now_ms);
+    }
+    gnss_session_service(&gnss.session, fix, now_ms);
+    if (gnss_session_take_closed(&gnss.session, now_ms))
+    {
+        gnss_assist_session_closed(&gnss.assist, fix, now_ms);
+    }
+}
+
+
 // The receiver identified afresh: ACK-aiding checked. Lost: forgotten.
 // Then the check's frame and any NAV-ORB poll due, each only if the TX ring
 // takes it whole; otherwise tried again next service.
@@ -292,7 +347,8 @@ static void service_assist(uint32_t now_ms)
     {
         gnss_assist_identified(&gnss.assist,
                                gnss_setup_family(gnss.detection.identity.module_name,
-                                                 gnss.detection.identity.firmware_version));
+                                                 gnss.detection.identity.firmware_version),
+                               now_ms);
     }
     else if (!identified && gnss.assist_identified)
     {
@@ -318,6 +374,7 @@ static void service_assist(uint32_t now_ms)
     gnss_assist_service(&gnss.assist, identified, gnss_has_fix(now_ms), gnss.aid.time_accepts,
                         now_ms);
     gnss_assist_report(&gnss.assist, now_ms);
+    service_session(now_ms);
 }
 
 
@@ -364,6 +421,7 @@ void gnss_init(uint32_t instruction_hz, uint32_t now_ms)
     gnss_reset_init(&gnss.reset);
     gnss_aid_init(&gnss.aid);
     gnss_assist_init(&gnss.assist);
+    gnss_session_init(&gnss.session);
 
     IPC7bits.U2RXIP = GNSS_INTERRUPT_PRIORITY;
     IPC7bits.U2TXIP = GNSS_INTERRUPT_PRIORITY;
@@ -453,6 +511,9 @@ void gnss_aid_epoch(const GnssAidClock *clock, uint32_t now_ms)
     int8_t gps_minus_utc = 0;
     int8_t leap;
 
+    gnss.clock = *clock;
+    gnss.clock_ms = now_ms;
+    gnss.have_clock = true;
     if (!gnss_aid_due(&gnss.aid, fix, now_ms) || gnss.setup.busy || !gnss_is_present(now_ms) ||
         gnss.detection.state != GNSS_DETECTION_CONFIRMED)
     {
@@ -606,15 +667,277 @@ GnssSetupResult gnss_setup_command(GnssSetupOperation operation, uint32_t now_ms
 }
 
 
-GnssSetupResult gnss_orb_command(uint32_t now_ms)
+GnssSetupResult gnss_orb_command(bool quiet, uint32_t now_ms)
 {
     if (!gnss_is_present(now_ms) || gnss.detection.state != GNSS_DETECTION_CONFIRMED)
     {
         return GNSS_SETUP_NO_RECEIVER;
     }
-    gnss_assist_orb_command(&gnss.assist, now_ms);
-    printf("GNSS orbits: NAV-ORB polled\r\n");
+    gnss_assist_orb_command(&gnss.assist, quiet, now_ms);
+    if (!quiet)
+    {
+        printf("GNSS orbits: NAV-ORB polled\r\n");
+    }
     return GNSS_SETUP_OK;
+}
+
+
+// The PIC's time as the aiding would send it: known, a bound within
+// GNSS_AID_TIME_BOUND_MAX_NS, not in a leap second. *utc_seconds: now.
+static bool time_trusted(uint32_t now_ms, uint32_t *utc_seconds)
+{
+    uint32_t accuracy_ns;
+
+    if (!gnss.have_clock || !gnss.clock.time_known || gnss.clock.leap_second ||
+        !gnss_aid_time_accuracy(gnss.clock.bound_valid, gnss.clock.bound_ns, &accuracy_ns) ||
+        time_ms_has_elapsed(now_ms, gnss.clock_ms, 2000U))
+    {
+        return false;
+    }
+    *utc_seconds = gnss.clock.utc_seconds + time_ms_elapsed(now_ms, gnss.clock_ms) / 1000UL;
+    return true;
+}
+
+
+static bool identified_now(uint32_t now_ms)
+{
+    return gnss_is_present(now_ms) && gnss.detection.state == GNSS_DETECTION_CONFIRMED;
+}
+
+
+void gnss_cmd_assist(const uint8_t *payload, uint16_t length, uint32_t now_ms)
+{
+    GnssSessionContext context;
+
+    memset(&context, 0, sizeof(context));
+    context.identified = identified_now(now_ms);
+    context.fix = gnss_has_fix(now_ms);
+    context.busy = gnss.setup.busy || gnss_assist_busy(&gnss.assist);
+    context.ack_aiding = gnss.assist.ackaid == GNSS_ACKAID_ON;
+    context.time_trusted = time_trusted(now_ms, &context.utc_seconds);
+    context.time_aided = gnss.assist.time_aided;
+    gnss_session_frame(&gnss.session, payload, length, &context, now_ms);
+}
+
+
+bool gnss_take_assist_response(SML_CMD_ASSIST_RESPONSE_PAYLOAD *response)
+{
+    return gnss_session_take_response(&gnss.session, response);
+}
+
+
+uint8_t gnss_position_hint(const SML_CMD_POSITION_HINT_PAYLOAD *hint, uint32_t now_ms)
+{
+    uint8_t frame[GNSS_AID_POS_FRAME_LENGTH];
+    GnssPosition position;
+
+    if ((hint->source != SML_HINT_GEOIP && hint->source != SML_HINT_GNSS) || hint->reserved != 0U ||
+        hint->latitude_e7 < -900000000L || hint->latitude_e7 > 900000000L ||
+        hint->longitude_e7 < -1800000000L || hint->longitude_e7 > 1800000000L)
+    {
+        return SML_ERROR_ARGUMENT;
+    }
+    if (!identified_now(now_ms) || gnss.aid.stored.valid || gnss_has_fix(now_ms))
+    {
+        return SML_ERROR_STATE; // a record or a fix: the hint is not wanted
+    }
+    if (gnss.setup.busy || gnss.session.hint_awaiting)
+    {
+        return SML_ERROR_BUSY;
+    }
+    memset(&position, 0, sizeof(position));
+    position.valid = true;
+    position.latitude_e7 = hint->latitude_e7;
+    position.longitude_e7 = hint->longitude_e7;
+    // mm in a u32: up to 4294 km, ample for any estimate worth sending.
+    position.horizontal_accuracy_mm =
+        hint->accuracy_m >= 4294967UL ? 4294967295UL : hint->accuracy_m * 1000UL;
+    if (gnss_aid_encode_position(&position, frame) == 0U ||
+        !uart2_tx_write(frame, GNSS_AID_POS_FRAME_LENGTH))
+    {
+        return SML_ERROR_BUSY;
+    }
+    gnss_session_hint_sent(&gnss.session, hint->token, hint->source, hint->accuracy_m, now_ms);
+    return SML_ERROR_NONE;
+}
+
+
+bool gnss_take_hint_answer(uint16_t *token, uint8_t *status, uint8_t *detail)
+{
+    return gnss_session_take_hint_answer(&gnss.session, token, status, detail);
+}
+
+
+// NUL-padded, cut to size.
+static void copy_text(char *destination, uint16_t size, const char *source)
+{
+    uint16_t index;
+
+    memset(destination, 0, size);
+    for (index = 0; index < size && source[index] != '\0'; index++)
+    {
+        destination[index] = source[index];
+    }
+}
+
+
+// "32.01" -> 32, 1.
+static void parse_protver(const char *text, uint8_t *major, uint8_t *minor)
+{
+    uint16_t value = 0;
+
+    *major = 0;
+    *minor = 0;
+    for (; *text >= '0' && *text <= '9'; text++)
+    {
+        value = (uint16_t)(value * 10U + (uint16_t)(*text - '0'));
+    }
+    *major = value > 255U ? 255U : (uint8_t)value;
+    if (*text++ != '.')
+    {
+        return;
+    }
+    for (value = 0; *text >= '0' && *text <= '9'; text++)
+    {
+        value = (uint16_t)(value * 10U + (uint16_t)(*text - '0'));
+    }
+    *minor = value > 255U ? 255U : (uint8_t)value;
+}
+
+
+static uint16_t saturate_u16(uint32_t value)
+{
+    return value > 0xFFFFU ? 0xFFFFU : (uint16_t)value;
+}
+
+
+void gnss_report_receiver(SML_GNSS_RECEIVER_PAYLOAD *payload)
+{
+    const UbxMonVer *identity = &gnss.detection.identity;
+    GnssFamily family;
+
+    memset(payload, 0, sizeof(*payload));
+    if (gnss.assist_identified)
+    {
+        payload->flags |= SML_RECEIVER_IDENTIFIED;
+        if (identity->module_name[0] != '\0')
+        {
+            payload->flags |= SML_RECEIVER_NAMED;
+        }
+        family = gnss_setup_family(identity->module_name, identity->firmware_version);
+        payload->family = family == GNSS_FAMILY_M9    ? SML_GNSS_FAMILY_M9
+                          : family == GNSS_FAMILY_F10 ? SML_GNSS_FAMILY_F10
+                                                      : SML_GNSS_FAMILY_UNKNOWN;
+        parse_protver(identity->protocol_version, &payload->protver_major,
+                      &payload->protver_minor);
+        copy_text(payload->model, SML_RECEIVER_MODEL_BYTES, identity->module_name);
+        copy_text(payload->firmware, SML_RECEIVER_FIRMWARE_BYTES, identity->firmware_version);
+        copy_text(payload->hardware, SML_RECEIVER_HARDWARE_BYTES, identity->hardware_version);
+    }
+    if (gnss.assist.ackaid == GNSS_ACKAID_ON)
+    {
+        payload->flags |= SML_RECEIVER_ACK_AIDING;
+    }
+    if (gnss.aid.automatic)
+    {
+        payload->flags |= SML_RECEIVER_AID_LOCAL;
+    }
+    if (gnss.aid.stored.valid)
+    {
+        payload->flags |= SML_RECEIVER_POSITION_RECORDED;
+        payload->latitude_e7 = gnss.aid.stored.latitude_e7;
+        payload->longitude_e7 = gnss.aid.stored.longitude_e7;
+        payload->position_accuracy_m = saturate_u16(
+            (gnss.aid.stored.horizontal_accuracy_mm + 999UL) / 1000UL + GNSS_AID_MOVE_M);
+    }
+}
+
+
+void gnss_report_orbits(uint32_t now_ms, SML_GNSS_ORBITS_PAYLOAD *payload)
+{
+    const GnssOrbSummary *orb = &gnss.assist.orb;
+    GnssOrbCounts totals;
+    bool fix = gnss_has_fix(now_ms);
+    uint32_t utc;
+    bool assistable = gnss.assist_identified && !fix && gnss.assist.time_aided &&
+                      gnss.assist.ackaid == GNSS_ACKAID_ON && gnss.assist.family == GNSS_FAMILY_M9;
+
+    memset(payload, 0, sizeof(*payload));
+    if (fix)
+    {
+        payload->flags |= SML_ORBITS_FIX;
+    }
+    if (time_trusted(now_ms, &utc))
+    {
+        payload->flags |= SML_ORBITS_TIME_TRUSTED;
+    }
+    if (gnss.setup.busy || gnss_session_busy(&gnss.session) || gnss_assist_busy(&gnss.assist))
+    {
+        payload->flags |= SML_ORBITS_BUSY;
+    }
+    payload->no_fix_s = gnss_assist_no_fix_s(&gnss.assist, fix, now_ms);
+    if (!gnss.assist_identified)
+    {
+        return;
+    }
+    if (orb->valid)
+    {
+        payload->flags |= SML_ORBITS_VALID;
+        if (assistable && !orb->with_fix)
+        {
+            payload->flags |= SML_ORBITS_CURRENT;
+        }
+        gnss_orb_totals(orb, &totals);
+        payload->visible = totals.visible;
+        payload->held = totals.held;
+        payload->aided = totals.aided;
+        payload->predicted = totals.predicted;
+        payload->age_s = saturate_u16(time_ms_elapsed(now_ms, orb->received_ms) / 1000UL);
+        payload->gps = (uint32_t)orb->systems[GNSS_ORB_GPS].held_bits;
+        payload->galileo_low = (uint32_t)orb->systems[GNSS_ORB_GALILEO].held_bits;
+        payload->galileo_high = (uint32_t)(orb->systems[GNSS_ORB_GALILEO].held_bits >> 32);
+        payload->beidou_low = (uint32_t)orb->systems[GNSS_ORB_BEIDOU].held_bits;
+        payload->beidou_high = (uint32_t)(orb->systems[GNSS_ORB_BEIDOU].held_bits >> 32);
+        payload->qzss = (uint16_t)orb->systems[GNSS_ORB_QZSS].held_bits;
+        payload->glonass = (uint32_t)orb->systems[GNSS_ORB_GLONASS].held_bits;
+    }
+    else if (gnss.assist.orb_failed && assistable)
+    {
+        payload->flags |= SML_ORBITS_CURRENT | SML_ORBITS_FALLBACK; // all in view, then
+    }
+}
+
+
+bool gnss_report_rf(uint32_t now_ms, SML_GNSS_RF_PAYLOAD *payload)
+{
+    uint8_t index;
+
+    memset(payload, 0, sizeof(*payload));
+    if (!gnss.has_rf)
+    {
+        return false;
+    }
+    payload->flags = SML_RF_VALID;
+    payload->block_count = gnss.rf.block_count;
+    payload->age_s = saturate_u16(time_ms_elapsed(now_ms, gnss.rf_received_ms) / 1000UL);
+    for (index = 0; index < gnss.rf.block_count && index < SML_RF_BLOCKS &&
+                    index < UBX_MON_RF_MAX_BLOCKS;
+         index++)
+    {
+        const UbxMonRfBlock *block = &gnss.rf.blocks[index];
+        SML_GNSS_RF_BLOCK *out = &payload->blocks[index];
+
+        out->block_id = block->block_id;
+        out->jamming = block->jamming;
+        out->antenna_status = block->antenna_status;
+        out->antenna_power = block->antenna_power;
+        out->noise_per_ms = block->noise_per_ms;
+        out->agc_permille = (uint16_t)(((uint32_t)block->agc_count * 1000UL +
+                                        UBX_RF_AGC_FULL_SCALE / 2U) /
+                                       UBX_RF_AGC_FULL_SCALE);
+        out->cw = block->cw_suppression;
+    }
+    return true;
 }
 
 
@@ -639,6 +962,7 @@ GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms)
         return GNSS_SETUP_BUSY;
     }
     gnss_reset_sent(&gnss.reset, kind, now_ms);
+    gnss_assist_receiver_reset(&gnss.assist);
     printf("GNSS reset %s: sent (CFG-RST, GNSS only); the fix is watched\r\n",
            gnss_reset_kind_name(kind));
     if (gnss.aid.automatic)
@@ -1030,6 +1354,7 @@ void gnss_print(uint32_t now_ms, bool verbose)
     gnss_reset_print(&gnss.reset, now_ms);
     gnss_aid_print(&gnss.aid, now_ms);
     gnss_assist_print(&gnss.assist, now_ms);
+    gnss_session_print(&gnss.session, now_ms);
     print_rf(now_ms);
     if (gnss.detection.state == GNSS_DETECTION_CONFIRMED)
     {

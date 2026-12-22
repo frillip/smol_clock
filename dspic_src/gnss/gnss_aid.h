@@ -210,4 +210,16 @@ void gnss_aid_print(const GnssAid *aid, uint32_t now_ms);
 // The answers, one line: "GNSS aiding after a reset: position accepted, ...".
 void gnss_aid_print_answers(const GnssAid *aid);
 
+// The clock at our epoch just passed (gnss_aid_epoch, gnss.h).
+typedef struct
+{
+    bool time_known;
+    bool leap_second; // the epoch is 23:59:60: no time sent
+    uint32_t utc_seconds;
+    bool bound_valid;
+    uint32_t bound_ns;
+    bool tai_known; // TAI - UTC from the ESP's TIME-LEAP
+    int16_t tai_minus_utc_s;
+} GnssAidClock;
+
 #endif // GNSS_AID_H
