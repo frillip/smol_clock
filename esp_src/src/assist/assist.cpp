@@ -27,7 +27,8 @@ extern "C"
 #define QUIET_POLL_GAP_MS   30000U
 #define SESSION_RETRY_MS    30000U // after a session the link or the PIC cut short
 #define NO_MEMORY_WAIT_S    300U
-#define POSITION_PRECISION  1 // decimal places of the position sent (~11 km)
+#define ORB_ANSWER_WAIT_MS  15000U // GNSS-ORBITS goes on change, else every 10 epochs
+#define POSITION_PRECISION  1      // decimal places of the position sent (~11 km)
 
 typedef enum
 {
@@ -62,6 +63,7 @@ typedef struct
     uint32_t body_bytes;
     uint32_t heap_before; // free heap before the store was taken
     uint32_t heap_after;  // ... once the fetch was done
+    bool no_memory;       // the sink could not take the store
     // Sessions.
     AssistSession session;
     uint16_t next_token;
@@ -78,10 +80,17 @@ typedef struct
     uint32_t hint_sent_ms;
     SML_CMD_POSITION_HINT_PAYLOAD hint;
     uint32_t last_quiet_ms;
+    // assist orb, waiting for the receiver's NAV-ORB.
+    bool orb_waiting;
+    uint32_t orb_asked_ms;
+    // The fetch under way was asked for (assist remote now).
+    bool fetch_manual;
     const char *state; // why nothing is happening, for "assist"
 } Assist;
 
 static Assist a;
+
+static void orb_answer(uint32_t now_ms);
 
 
 void assist_init(Stream *output)
@@ -158,9 +167,27 @@ static void format_e7(char *text, size_t size, int32_t e7)
 
 // Runs in the network task: the body into the store. TRUST: the store
 // checks every frame; nothing else in loop() reads it meanwhile.
+//
+// The store is taken here, at the first body bytes, not before connecting:
+// taken first (~17 KB), it left mbedTLS too little contiguous heap to verify
+// the certificate (TLS -0x2700 on hardware, 2026-12-22, largest block
+// 38900 B), as net_task.cpp found for a body job's buffer. loop() reads
+// a.items only after net_task_take().
 static bool sink(void *context, const uint8_t *data, size_t length)
 {
-    return assist_store_feed((AssistStore *)context, (const char *)data, length);
+    AssistStore *store = (AssistStore *)context;
+
+    if (store->items == NULL)
+    {
+        a.items = (AssistItem *)malloc(ASSIST_STORE_CAPACITY * sizeof(AssistItem));
+        if (a.items == NULL)
+        {
+            a.no_memory = true;
+            return false; // the job ends NET_GET_SINK
+        }
+        store->items = a.items;
+    }
+    return assist_store_feed(store, (const char *)data, length);
 }
 
 
@@ -237,22 +264,12 @@ static bool start_fetch(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_
         }
         return false;
     }
-    // The old set goes first: only one is ever held (~17 KB).
+    // The old set goes first: only one is ever held (~17 KB). The new one
+    // is taken by the sink once connected.
     free_set();
     a.heap_before = ESP.getFreeHeap();
-    a.items = (AssistItem *)malloc(ASSIST_STORE_CAPACITY * sizeof(AssistItem));
-    if (a.items == NULL)
-    {
-        snprintf(a.last_fetch, sizeof(a.last_fetch), "no memory for the frames");
-        a.next_fetch_ms = now_ms + NO_MEMORY_WAIT_S * 1000U;
-        a.state = "no memory for the frames";
-        if (output != NULL)
-        {
-            output->printf("assist: no memory for the frames\n");
-        }
-        return false;
-    }
-    assist_store_start(&a.store, a.items, ASSIST_STORE_CAPACITY, receiver->family);
+    a.no_memory = false;
+    assist_store_start(&a.store, NULL, ASSIST_STORE_CAPACITY, receiver->family);
     memset(&job, 0, sizeof(job));
     snprintf(job.url, sizeof(job.url), "%s", a.url);
     job.ca = root_ca_pem;
@@ -271,6 +288,7 @@ static bool start_fetch(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_
         return false;
     }
     a.fetching = true;
+    a.fetch_manual = output != NULL; // only assist remote now passes one
     a.fetching_position = source;
     a.fetched_without_position = without_position;
     a.fetches++;
@@ -307,7 +325,11 @@ static void finish_fetch(uint32_t now_ms)
     (void)utc_now(&utc);
     parsed = assist_store_finish(&a.store, utc);
     a.heap_after = ESP.getFreeHeap();
-    if (done.get.result != NET_GET_OK && done.get.result != NET_GET_SINK)
+    if (a.no_memory)
+    {
+        snprintf(a.last_fetch, sizeof(a.last_fetch), "failed: no memory for the frames");
+    }
+    else if (done.get.result != NET_GET_OK && done.get.result != NET_GET_SINK)
     {
         char why[64];
 
@@ -347,8 +369,15 @@ static void finish_fetch(uint32_t now_ms)
     a.last_fetch_ok = false;
     a.failures++;
     free_set();
-    a.next_fetch_ms = now_ms + ASSIST_FAILURE_WAIT_S * 1000U;
-    console_printf("GNSS assistance: fetch %s; next in 1 h\n", a.last_fetch);
+    if (a.fetch_manual)
+    {
+        // Asked for by hand: the automatic fetches keep their own timing.
+        console_printf("GNSS assistance: fetch %s\n", a.last_fetch);
+        return;
+    }
+    a.next_fetch_ms = now_ms + (a.no_memory ? NO_MEMORY_WAIT_S : ASSIST_FAILURE_WAIT_S) * 1000U;
+    console_printf("GNSS assistance: fetch %s; next in %s\n", a.last_fetch,
+                   a.no_memory ? "5 min" : "1 h");
 }
 
 
@@ -494,6 +523,7 @@ void assist_service(bool network_up)
 
     finish_fetch(now);
     run_session(now);
+    orb_answer(now);
     if (a.have_set && !assist_session_running(&a.session) && utc_now(&utc) &&
         utc >= a.store.expires)
     {
@@ -709,11 +739,17 @@ void assist_print(Stream *output, bool verbose)
     uint32_t utc = 0;
 
     (void)utc_now(&utc);
-    output->printf("Assistance: local %s, remote %s: %s\n",
+    output->printf("Assistance: local %s, remote %s",
                    !have_receiver                                    ? "?"
                    : (receiver.flags & SML_RECEIVER_AID_LOCAL) != 0U ? "ON"
                                                                      : "OFF",
-                   user_prefs_assist.remote ? "ON" : "OFF", a.state);
+                   user_prefs_assist.remote ? "ON" : "OFF");
+    // Why nothing is happening; with remote off, that says it already.
+    if (user_prefs_assist.remote)
+    {
+        output->printf(": %s", a.state);
+    }
+    output->printf("\n");
     if (have_receiver && (receiver.flags & SML_RECEIVER_IDENTIFIED) != 0U)
     {
         output->printf("Receiver: %s %.16s %.16s, ACK-aiding %s, position %s",
@@ -844,23 +880,22 @@ void assist_print(Stream *output, bool verbose)
 }
 
 
-void assist_print_orb(Stream *output)
+// The table, from what is known: orbits NULL when the receiver's holdings
+// are not.
+static void print_orb_table(Stream *output, const SML_GNSS_ORBITS_PAYLOAD *orbits)
 {
-    SML_GNSS_ORBITS_PAYLOAD orbits;
     AssistPlanCounts counts;
     static uint16_t order[ASSIST_STORE_CAPACITY];
     uint32_t utc = 0;
-    bool have_orbits = pic_link_get(SML_CLASS_GNSS, SML_GNSS_ORBITS, &orbits, ORBITS_MAX_AGE_MS) &&
-                       (orbits.flags & SML_ORBITS_VALID) != 0U;
     uint16_t count;
 
-    if (have_orbits)
+    if (orbits != NULL)
     {
-        print_orbits(output, &orbits);
+        print_orbits(output, orbits);
     }
     else
     {
-        output->printf("Receiver holds: not known (no GNSS-ORBITS from the PIC)\n");
+        output->printf("Receiver holds: not known\n");
     }
     if (a.fetching || !a.have_set)
     {
@@ -868,8 +903,7 @@ void assist_print_orb(Stream *output)
         return;
     }
     (void)utc_now(&utc);
-    count = assist_plan(&a.store, have_orbits ? &orbits : NULL, utc, order, ASSIST_STORE_CAPACITY,
-                        &counts);
+    count = assist_plan(&a.store, orbits, utc, order, ASSIST_STORE_CAPACITY, &counts);
     output->printf("%-8s %5s %5s %5s\n", "", "held", "have", "send");
     for (uint8_t system = 0; system < ASSIST_SYSTEMS; system++)
     {
@@ -878,4 +912,67 @@ void assist_print_orb(Stream *output)
     }
     output->printf("%u frames to send (%u parameter sets); %u in the set no longer usable\n", count,
                    count != 0U ? counts.parameters : 0U, counts.expired);
+}
+
+
+// GNSS-ORBITS from a NAV-ORB poll in the last ASSIST_ORBITS_OLD_S.
+static bool orbits_recent(SML_GNSS_ORBITS_PAYLOAD *orbits)
+{
+    return pic_link_get(SML_CLASS_GNSS, SML_GNSS_ORBITS, orbits, ORBITS_MAX_AGE_MS) &&
+           (orbits->flags & SML_ORBITS_VALID) != 0U && orbits->age_s <= ASSIST_ORBITS_OLD_S;
+}
+
+
+// assist orb's answer: GNSS-ORBITS received since the poll was asked for,
+// from a poll made since. Printed on every console (the asker may be gone).
+static void orb_answer(uint32_t now_ms)
+{
+    SML_GNSS_ORBITS_PAYLOAD orbits;
+    uint32_t since;
+
+    if (!a.orb_waiting)
+    {
+        return;
+    }
+    since = now_ms - a.orb_asked_ms;
+    if (pic_link_get(SML_CLASS_GNSS, SML_GNSS_ORBITS, &orbits, since) &&
+        (orbits.flags & SML_ORBITS_VALID) != 0U && (uint32_t)orbits.age_s * 1000U <= since + 1000U)
+    {
+        a.orb_waiting = false;
+        print_orb_table(console_stream(), &orbits);
+    }
+    else if (since >= ORB_ANSWER_WAIT_MS)
+    {
+        a.orb_waiting = false;
+        console_printf("assist orb: no NAV-ORB from the receiver\n");
+        print_orb_table(console_stream(), NULL);
+    }
+}
+
+
+void assist_print_orb(Stream *output)
+{
+    SML_GNSS_ORBITS_PAYLOAD orbits;
+
+    if (orbits_recent(&orbits))
+    {
+        print_orb_table(output, &orbits);
+        return;
+    }
+    if (a.orb_waiting)
+    {
+        output->printf("assist orb: waiting for the receiver's NAV-ORB\n");
+        return;
+    }
+    // Not known lately (the PIC polls by itself only without a fix): asked
+    // now, quietly; the table follows when the answer comes.
+    if (pic_link_request(SML_USER_GNSS, SML_GNSS_ORB_QUIET, NULL) == 0U)
+    {
+        output->printf("assist orb: the PIC cannot be asked now\n");
+        print_orb_table(output, NULL);
+        return;
+    }
+    a.orb_waiting = true;
+    a.orb_asked_ms = millis();
+    output->printf("assist orb: asking the receiver (NAV-ORB)\n");
 }

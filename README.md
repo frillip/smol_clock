@@ -253,7 +253,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `assist remote on\|off\|now` | Orbit data from the assistance server (smol_assist), off by default for now: fetched once the receiver has the time and still no fix, and only what it lacks sent, one frame at a time. Needs local on. `now` fetches and sends at once, for testing. Also the menu's `AId` `r ON`/`rOFF` |
 | `assist server <host>`, `assist path <path>` | Where the orbit data comes from |
 | `assist position forget` | Forgets the recorded position, for a clock moved a long way; the next good fix is recorded again. `gnss -v` and `assist -v` show the position recorded |
-| `assist orb` | Per system: the satellites whose ephemeris the receiver holds, those the ESP holds, and those it would send |
+| `assist orb` | Per system: the satellites whose ephemeris the receiver holds, those the ESP holds, and those it would send. If the receiver has not been asked in the last minute (it is not, by itself, while it has a fix), it is asked now and the table follows when it answers |
 | `gnss orb` | What ephemerides the receiver holds (UBX-NAV-ORB): per system, the satellites known, above the horizon, with at least 30 min of ephemeris left (listed), from aiding, of unknown usability, and with AssistNow Autonomous orbits ("predicted"). The PIC also reads it by itself after a time aid and while there is no fix; `gnss -v` shows the latest, and whether ACK-aiding is on |
 | `sensors` | The light sensor and the BME280: lux, the board's temperature, pressure and humidity |
 | `sources [-v]` | The PIC's time sources, ranked |

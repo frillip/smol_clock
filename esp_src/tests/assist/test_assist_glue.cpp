@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../../src/assist/assist.h"
+#include "../../src/assist/assist_store.h"
 #include "../../src/console/console.h"
 #include "../../src/net/net_task.h"
 #include "../../src/pic/pic_link.h"
@@ -166,6 +167,7 @@ static void fail_job(NetGetResult result)
 
 static SML_GNSS_RECEIVER_PAYLOAD receiver;
 static SML_GNSS_ORBITS_PAYLOAD orbits;
+static uint32_t orbits_received_ms = UINT32_MAX; // UINT32_MAX: always fresh
 static bool have_pic = true;
 static bool in_spl;
 static uint32_t fake_utc;
@@ -192,6 +194,10 @@ bool pic_link_get(uint8_t class_id, uint8_t message_id, void *native, uint32_t m
     }
     if (message_id == SML_GNSS_ORBITS)
     {
+        if (orbits_received_ms != UINT32_MAX && fake_millis - orbits_received_ms > max_age_ms)
+        {
+            return false;
+        }
         memcpy(native, &orbits, sizeof(orbits));
         return true;
     }
@@ -378,6 +384,7 @@ static void reset_world(void)
     hint_answered = false;
     response_fresh = false;
     fake_utc = GENERATED + 30;
+    orbits_received_ms = UINT32_MAX;
     console.out.clear();
 }
 
@@ -391,12 +398,19 @@ static void test_cold_start(const std::string &body)
     user_prefs_assist.remote = 0;
     assist_service(true);
     CHECK(job_starts == 0 && hints == 0);
+    out.out.clear();
+    assist_print(&out, false);
+    CHECK(out.out.find("Assistance: local ON, remote OFF\n") != std::string::npos); // said once
+    out.out.clear();
     user_prefs_assist.remote = 1;
     assist_service(true);
     // The hint (no record, tzinfo's location), and the fetch.
     CHECK(hints == 1 && hint.latitude_e7 == 525000000 && hint.longitude_e7 == -12000000 &&
           hint.accuracy_m == 2U * 6509U + 25000U && hint.source == SML_HINT_GEOIP);
     CHECK(job_starts == 1 && job.max_body == 0 && job.sink != NULL);
+    // The store is not taken before connecting: mbedTLS needs the heap to
+    // verify the certificate (TLS -0x2700 on hardware with it taken first).
+    CHECK(((const AssistStore *)job.context)->items == NULL);
     CHECK(strcmp(job.url, "https://rubidium.darksky.io/smol_assist/api/v1/assist?content=ubx"
                           "&gnss=gps,gal,bds,qzss,glo&lat=52.5&lon=-1.2&prec=1") == 0);
     assist_service(true);
@@ -646,6 +660,77 @@ static void test_now(const std::string &body)
     CHECK(!assist_remote_now(&out) && out.out.find("no receiver") != std::string::npos);
 }
 
+static void test_orb_and_manual(void)
+{
+    Stream out;
+
+    printf("assist orb asks when it does not know; a manual failure holds nothing back\n");
+    // Polled 9 min ago, with a fix (the PIC does not poll then): asked now.
+    reset_world();
+    user_prefs_assist.remote = 0;
+    orbits.flags = SML_ORBITS_VALID | SML_ORBITS_FIX | SML_ORBITS_TIME_TRUSTED;
+    orbits.age_s = 555;
+    orbits_received_ms = fake_millis;
+    assist_print_orb(&out);
+    CHECK(out.out.find("asking the receiver") != std::string::npos && gnss_requests.size() == 1 &&
+          gnss_requests[0] == SML_GNSS_ORB_QUIET);
+    out.out.clear();
+    assist_print_orb(&out);
+    CHECK(out.out.find("waiting for the receiver") != std::string::npos &&
+          gnss_requests.size() == 1);
+    // The periodic GNSS-ORBITS, still the old poll: not the answer.
+    fake_millis += 500;
+    orbits.age_s = 556;
+    orbits_received_ms = fake_millis;
+    assist_service(true);
+    CHECK(console.out.empty());
+    // The new poll's: the table, on the console.
+    fake_millis += 1000;
+    orbits.age_s = 0;
+    orbits.held = 56;
+    orbits_received_ms = fake_millis;
+    assist_service(true);
+    CHECK(console.out.find("Receiver holds: 56 held") != std::string::npos &&
+          console.out.find("Set: none held") != std::string::npos);
+    // Known lately: printed at once, nothing asked.
+    out.out.clear();
+    assist_print_orb(&out);
+    CHECK(out.out.find("Receiver holds: 56 held") != std::string::npos &&
+          gnss_requests.size() == 1);
+    // No answer in 15 s: said, with what is known.
+    fake_millis += 120000;
+    out.out.clear();
+    console.out.clear();
+    assist_print_orb(&out);
+    CHECK(gnss_requests.size() == 2);
+    fake_millis += 14999;
+    assist_service(true);
+    CHECK(console.out.empty());
+    fake_millis += 1;
+    assist_service(true);
+    CHECK(console.out.find("no NAV-ORB from the receiver") != std::string::npos &&
+          console.out.find("Receiver holds: not known") != std::string::npos);
+
+    // A manual fetch that fails: no back-off for the automatic ones.
+    reset_world();
+    user_prefs_assist.remote = 0;
+    CHECK(assist_remote_now(&out) && job_starts == 1);
+    fail_job(NET_GET_TIMEOUT);
+    assist_service(true);
+    CHECK(console.out.find("fetch failed: result 4\n") != std::string::npos &&
+          console.out.find("next in") == std::string::npos);
+    user_prefs_assist.remote = 1;
+    assist_service(true);
+    CHECK(job_starts == 2);
+    // ... while an automatic failure still waits the hour.
+    fail_job(NET_GET_TIMEOUT);
+    assist_service(true);
+    CHECK(console.out.find("next in 1 h") != std::string::npos);
+    fake_millis += 60000;
+    assist_service(true);
+    CHECK(job_starts == 2);
+}
+
 int main(void)
 {
     std::string body = read_file("fixtures/assist_pretty.json");
@@ -654,6 +739,7 @@ int main(void)
     test_record_and_family(body);
     test_polls_and_failures(body);
     test_now(body);
+    test_orb_and_manual();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

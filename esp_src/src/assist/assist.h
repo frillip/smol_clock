@@ -55,7 +55,9 @@ bool assist_remote_now(Stream *output);
 // assist / assist -v.
 void assist_print(Stream *output, bool verbose);
 // Per system: what the receiver holds, what the ESP holds usable, and what
-// would be sent.
+// would be sent. Without a NAV-ORB in the last ASSIST_ORBITS_OLD_S (the PIC
+// polls by itself only without a fix), a quiet poll is asked for and the
+// table printed on every console when it answers.
 void assist_print_orb(Stream *output);
 
 #endif // ASSIST_H
