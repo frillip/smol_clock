@@ -408,9 +408,10 @@ static void test_cold_start(const std::string &body)
     CHECK(hints == 1 && hint.latitude_e7 == 525000000 && hint.longitude_e7 == -12000000 &&
           hint.accuracy_m == 2U * 6509U + 25000U && hint.source == SML_HINT_GEOIP);
     CHECK(job_starts == 1 && job.max_body == 0 && job.sink != NULL);
-    // The store is not taken before connecting: mbedTLS needs the heap to
-    // verify the certificate (TLS -0x2700 on hardware with it taken first).
-    CHECK(((const AssistStore *)job.context)->items == NULL);
+    // Nothing taken before connecting: mbedTLS needs the heap to verify the
+    // certificate (TLS -0x2700 on hardware with a 17 KB store taken first).
+    // The store takes each record as it closes (no large block either).
+    CHECK(((const AssistStore *)job.context)->count == 0);
     CHECK(strcmp(job.url, "https://rubidium.darksky.io/smol_assist/api/v1/assist?content=ubx"
                           "&gnss=gps,gal,bds,qzss,glo&lat=52.5&lon=-1.2&prec=1") == 0);
     assist_service(true);

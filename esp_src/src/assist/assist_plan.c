@@ -79,7 +79,7 @@ uint16_t assist_plan(const AssistStore *store, const SML_GNSS_ORBITS_PAYLOAD *or
     }
     for (index = 0; index < store->count; index++)
     {
-        const AssistItem *item = &store->items[index];
+        const AssistItem *item = store->items[index];
 
         if (!assist_item_usable(item, utc_now))
         {
@@ -101,7 +101,7 @@ uint16_t assist_plan(const AssistStore *store, const SML_GNSS_ORBITS_PAYLOAD *or
 
             for (index = 0; index < store->count; index++)
             {
-                const AssistItem *item = &store->items[index];
+                const AssistItem *item = store->items[index];
 
                 if (item->system != system || item->kind != kind ||
                     !assist_item_usable(item, utc_now))
@@ -131,7 +131,7 @@ uint16_t assist_plan(const AssistStore *store, const SML_GNSS_ORBITS_PAYLOAD *or
                 uint16_t moving = order[at];
                 uint16_t to = at;
 
-                while (to > run && store->items[order[to - 1U]].sv > store->items[moving].sv)
+                while (to > run && store->items[order[to - 1U]]->sv > store->items[moving]->sv)
                 {
                     order[to] = order[to - 1U];
                     to--;

@@ -1,5 +1,6 @@
 #include "assist_store.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -111,11 +112,24 @@ static void on_json(void *context, const AssistJsonPath *path, AssistJsonEvent e
                     const char *text, size_t length, bool truncated);
 
 
-void assist_store_start(AssistStore *store, AssistItem *items, uint16_t capacity, uint8_t family)
+void assist_store_free(AssistStore *store)
 {
+    uint16_t index;
+
+    for (index = 0; index < store->count; index++)
+    {
+        free(store->items[index]);
+        store->items[index] = NULL;
+    }
+    store->count = 0;
+}
+
+
+void assist_store_start(AssistStore *store, uint16_t capacity, uint8_t family)
+{
+    assist_store_free(store);
     memset(store, 0, sizeof(*store));
-    store->items = items;
-    store->capacity = capacity;
+    store->capacity = capacity < ASSIST_STORE_CAPACITY ? capacity : ASSIST_STORE_CAPACITY;
     store->family = family;
     assist_json_start(&store->json, on_json, store);
 }
@@ -231,7 +245,7 @@ static void commit(AssistStore *store, uint8_t system, uint8_t kind)
     }
     for (index = 0; index < store->count; index++)
     {
-        const AssistItem *held = &store->items[index];
+        const AssistItem *held = store->items[index];
 
         if (held->system == system && held->kind == kind && held->sv == item->sv)
         {
@@ -244,7 +258,19 @@ static void commit(AssistStore *store, uint8_t system, uint8_t kind)
         store->full++;
         return;
     }
-    store->items[store->count++] = *item;
+    {
+        // Only as long as its frame: 20 to 108 bytes, never one big block.
+        size_t size = offsetof(AssistItem, frame) + item->length;
+        AssistItem *kept = (AssistItem *)malloc(size);
+
+        if (kept == NULL)
+        {
+            store->no_memory++;
+            return;
+        }
+        memcpy(kept, item, size);
+        store->items[store->count++] = kept;
+    }
 }
 
 

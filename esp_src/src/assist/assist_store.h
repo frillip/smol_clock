@@ -20,9 +20,14 @@
  * a cached or replayed response is not used). An error object
  * ({"error": {"code": ...}}) keeps its code.
  *
- * The store's items are the caller's (malloc'd for a fetch, freed at
- * expires). While a fetch feeds it from the network task, loop() leaves it
- * alone: nothing is read until assist_store_finish().
+ * Each kept record is its own small allocation (its header and frame,
+ * 20 to 108 bytes), taken as the record closes: the store never needs one
+ * large block. On the ESP the body arrives while TLS holds its buffers, and
+ * one 17 KB block was not to be had then (hardware, 2026-12-22). A record
+ * that cannot be allocated is counted (no_memory) and the rest kept.
+ * assist_store_free() gives them all back. While a fetch feeds the store
+ * from the network task, loop() leaves it alone: nothing is read until
+ * assist_store_finish().
  */
 
 #include <stdbool.h>
@@ -65,11 +70,11 @@ extern "C"
     {
         uint32_t valid_from;
         uint32_t valid_until;
-        uint8_t system; // AssistSystem
-        uint8_t kind;   // AssistKind
-        uint8_t sv;     // ephemerides; 0 for parameters
-        uint8_t length; // of frame
-        uint8_t frame[ASSIST_FRAME_MAX];
+        uint8_t system;                  // AssistSystem
+        uint8_t kind;                    // AssistKind
+        uint8_t sv;                      // ephemerides; 0 for parameters
+        uint8_t length;                  // of frame
+        uint8_t frame[ASSIST_FRAME_MAX]; // a kept item is allocated to length only
     } AssistItem;
 
     typedef enum
@@ -84,8 +89,8 @@ extern "C"
 
     typedef struct
     {
-        AssistItem *items;
-        uint16_t capacity;
+        AssistItem *items[ASSIST_STORE_CAPACITY]; // each malloc'd, count of them
+        uint16_t capacity;                        // at most ASSIST_STORE_CAPACITY
         uint16_t count;
         uint8_t family; // SML_GNSS_FAMILY_*
         uint32_t version;
@@ -102,6 +107,7 @@ extern "C"
         uint16_t not_taken;  // the family cannot take it
         uint16_t full;       // no room left
         uint16_t duplicates; // a second record for one satellite or set
+        uint16_t no_memory;  // its allocation failed
         // Reading.
         AssistJson json;
         AssistItem pending;
@@ -111,8 +117,9 @@ extern "C"
         bool pending_until;
     } AssistStore;
 
-    void assist_store_start(AssistStore *store, AssistItem *items, uint16_t capacity,
-                            uint8_t family);
+    // The store must start zeroed once (static); a start frees what it held.
+    void assist_store_start(AssistStore *store, uint16_t capacity, uint8_t family);
+    void assist_store_free(AssistStore *store);
     // Body bytes as they come (a net task sink). False on a JSON error.
     bool assist_store_feed(AssistStore *store, const char *data, size_t length);
     AssistParseResult assist_store_finish(AssistStore *store, uint32_t utc_now);

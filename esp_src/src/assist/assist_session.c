@@ -36,7 +36,7 @@ static void finish(AssistSession *session, AssistSessionEnd end, uint16_t detail
 
 static const AssistItem *item_at(const AssistSession *session, uint16_t position)
 {
-    return &session->store->items[session->order[position]];
+    return session->store->items[session->order[position]];
 }
 
 

@@ -26,9 +26,10 @@
  * start, for a receiver with no recorded position and no fix, tzinfo's
  * location with accuracy 2 x radius_m + 25 km. A pinned zone has none.
  *
- * The frame store is malloc'd for a fetch (ASSIST_STORE_CAPACITY items,
- * ~17 KB) and freed at expires; while the network task fills it, loop()
- * reads nothing of it.
+ * The frame store takes each kept frame as its own small allocation (20 to
+ * 108 bytes, ~7 KB for 63 frames), as it is read, and gives them back at
+ * expires: no large block, which TLS's buffers leave none of during the
+ * fetch. While the network task fills it, loop() reads nothing of it.
  */
 #ifndef ASSIST_H
 #define ASSIST_H

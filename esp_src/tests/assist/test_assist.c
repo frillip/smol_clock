@@ -168,14 +168,13 @@ static char *read_file(const char *name, size_t *length)
     return data;
 }
 
-static AssistItem items[ASSIST_STORE_CAPACITY];
 
 static AssistParseResult load(AssistStore *store, const char *data, size_t length, size_t piece,
                               uint8_t family, uint32_t utc_now, uint16_t capacity)
 {
     size_t at = 0;
 
-    assist_store_start(store, items, capacity, family);
+    assist_store_start(store, capacity, family);
     while (at < length)
     {
         size_t take = length - at < piece ? length - at : piece;
@@ -194,7 +193,7 @@ static int count_kind(const AssistStore *store, uint8_t system, uint8_t kind)
     int count = 0;
 
     for (uint16_t index = 0; index < store->count; index++)
-        count += store->items[index].system == system && store->items[index].kind == kind;
+        count += store->items[index]->system == system && store->items[index]->kind == kind;
     return count;
 }
 
@@ -232,7 +231,7 @@ static void test_store(void)
           count_kind(&store, ASSIST_SYSTEM_BEIDOU, ASSIST_KIND_IONO) == 1);
     for (uint16_t index = 0; index < store.count; index++)
     {
-        const AssistItem *item = &store.items[index];
+        const AssistItem *item = store.items[index];
 
         CHECK(assist_frame_check(item->frame, item->length, &mga_id, &type));
     }
@@ -317,7 +316,7 @@ static void test_store(void)
                  (int)(strchr(gps_eph, '"') - gps_eph), gps_eph,
                  (int)(strchr(gps_eph, '"') - gps_eph), gps_eph);
         CHECK(load(&store, doc, strlen(doc), 33, SML_GNSS_FAMILY_M9, 100, 160) == ASSIST_PARSE_OK);
-        CHECK(store.count == 1 && store.bad == 3 && store.items[0].sv == 4);
+        CHECK(store.count == 1 && store.bad == 3 && store.items[0]->sv == 4);
     }
     {
         // A parameter frame under the wrong kind (GPS iono's frame as its
@@ -333,7 +332,7 @@ static void test_store(void)
                  "\"iono\": {\"valid_from\": 1, \"valid_until\": 9, \"ubx\": \"%.*s\"}}}}",
                  n, ubx, n, ubx);
         CHECK(load(&store, doc, strlen(doc), 50, SML_GNSS_FAMILY_M9, 100, 160) == ASSIST_PARSE_OK);
-        CHECK(store.count == 1 && store.bad == 1 && store.items[0].kind == ASSIST_KIND_IONO);
+        CHECK(store.count == 1 && store.bad == 1 && store.items[0]->kind == ASSIST_KIND_IONO);
     }
     {
         // base64 itself.
@@ -375,18 +374,18 @@ static void test_plan(void)
 
         for (uint16_t at = 1; at < count; at++)
         {
-            const AssistItem *a = &store.items[order[at - 1]];
-            const AssistItem *b = &store.items[order[at]];
+            const AssistItem *a = store.items[order[at - 1]];
+            const AssistItem *b = store.items[order[at]];
             unsigned ka = (unsigned)a->system * 1000U + (unsigned)a->kind * 256U + a->sv;
             unsigned kb = (unsigned)b->system * 1000U + (unsigned)b->kind * 256U + b->sv;
 
             ordered &= ka < kb;
         }
         CHECK(ordered);
-        CHECK(store.items[order[0]].kind == ASSIST_KIND_UTC &&
-              store.items[order[0]].system == ASSIST_SYSTEM_GPS);
-        CHECK(store.items[order[count - 1]].system == ASSIST_SYSTEM_GLONASS &&
-              store.items[order[count - 1]].sv == 26);
+        CHECK(store.items[order[0]]->kind == ASSIST_KIND_UTC &&
+              store.items[order[0]]->system == ASSIST_SYSTEM_GPS);
+        CHECK(store.items[order[count - 1]]->system == ASSIST_SYSTEM_GLONASS &&
+              store.items[order[count - 1]]->sv == 26);
     }
     // Held: GPS 4 and 5, Galileo 33 (high word), BeiDou 35 (high), GLONASS
     // 1, QZSS 3. Those six are not sent.
@@ -416,12 +415,12 @@ static void test_plan(void)
     CHECK(count < 63 && counts.expired > 0 && count + counts.expired == 63);
     // Not yet valid: left out too.
     {
-        AssistItem saved = store.items[0];
+        uint32_t saved = store.items[0]->valid_from;
 
-        store.items[0].valid_from = now + 1;
+        store.items[0]->valid_from = now + 1;
         count = assist_plan(&store, NULL, now, order, ASSIST_STORE_CAPACITY, &counts);
         CHECK(count == 62);
-        store.items[0] = saved;
+        store.items[0]->valid_from = saved;
     }
     // max honoured.
     count = assist_plan(&store, NULL, now, order, 10, &counts);
@@ -483,11 +482,11 @@ static void test_session(void)
         ok &= get16(payload + 2) == 0x1234 && get16(payload + 4) == (uint16_t)sent;
         ok &= ((flags & SML_ASSIST_BEGIN) != 0) == (sent == 0);
         ok &= ((flags & SML_ASSIST_END) != 0) == (sent == count - 1);
-        ok &= length == SML_CMD_ASSIST_HEADER_BYTES + store.items[order[sent]].length;
-        ok &= memcmp(payload + 12, store.items[order[sent]].frame, length - 12U) == 0;
+        ok &= length == SML_CMD_ASSIST_HEADER_BYTES + store.items[order[sent]]->length;
+        ok &= memcmp(payload + 12, store.items[order[sent]]->frame, length - 12U) == 0;
         // WIRE: valid_until big-endian at 8.
         ok &= ((uint32_t)get16(payload + 8) << 16 | get16(payload + 10)) ==
-              store.items[order[sent]].valid_until;
+              store.items[order[sent]]->valid_until;
         // Nothing more until it is answered.
         ok &= assist_session_due(&session, utc, t + 10, &length) == NULL;
         answer = answer_for(payload, SML_RESULT_ACK, SML_ERROR_NONE);
@@ -596,9 +595,9 @@ static void test_session(void)
               frames < count && (last_flags & SML_ASSIST_END) != 0);
         // One closing in the middle: skipped there.
         {
-            AssistItem saved = store.items[order[5]];
+            uint32_t saved = store.items[order[5]]->valid_until;
 
-            store.items[order[5]].valid_until = utc + ASSIST_MARGIN_S - 1U;
+            store.items[order[5]]->valid_until = utc + ASSIST_MARGIN_S - 1U;
             frames = 0;
             assist_session_start(&session, &store, order, count, 17, t);
             while ((payload = assist_session_due(&session, utc, t, &length)) != NULL)
@@ -609,7 +608,7 @@ static void test_session(void)
                 frames++;
             }
             CHECK(ok && session.skipped_here == 1 && frames == count - 1);
-            store.items[order[5]] = saved;
+            store.items[order[5]]->valid_until = saved;
         }
         // Everything expired: nothing sent at all.
         assist_session_start(&session, &store, order, count, 15, t);

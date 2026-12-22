@@ -40,8 +40,7 @@ typedef enum
 typedef struct
 {
     // The set: one fetch's frames.
-    AssistItem *items; // malloc'd, ASSIST_STORE_CAPACITY
-    AssistStore store; // filled by the network task while fetching
+    AssistStore store; // filled by the network task while fetching; its items malloc'd
     bool have_set;
     bool set_used; // a session has sent from it (or found nothing to send)
     PositionSource set_position;
@@ -63,7 +62,7 @@ typedef struct
     uint32_t body_bytes;
     uint32_t heap_before; // free heap before the store was taken
     uint32_t heap_after;  // ... once the fetch was done
-    bool no_memory;       // the sink could not take the store
+    bool no_memory;       // the store could keep none of the records
     // Sessions.
     AssistSession session;
     uint16_t next_token;
@@ -96,7 +95,7 @@ static void orb_answer(uint32_t now_ms);
 void assist_init(Stream *output)
 {
     (void)output;
-    free(a.items); // NULL at start: only a test starts it twice
+    assist_store_free(&a.store); // nothing at start: only a test starts it twice
     memset(&a, 0, sizeof(a));
     a.next_token = (uint16_t)(esp_random() | 1U); // a restarted ESP's tokens differ from the last
     a.state = "starting";
@@ -147,8 +146,7 @@ static bool utc_now(uint32_t *utc)
 
 static void free_set(void)
 {
-    free(a.items);
-    a.items = NULL;
+    assist_store_free(&a.store);
     a.have_set = false;
     a.set_used = false;
 }
@@ -168,26 +166,14 @@ static void format_e7(char *text, size_t size, int32_t e7)
 // Runs in the network task: the body into the store. TRUST: the store
 // checks every frame; nothing else in loop() reads it meanwhile.
 //
-// The store is taken here, at the first body bytes, not before connecting:
-// taken first (~17 KB), it left mbedTLS too little contiguous heap to verify
-// the certificate (TLS -0x2700 on hardware, 2026-12-22, largest block
-// 38900 B), as net_task.cpp found for a body job's buffer. loop() reads
-// a.items only after net_task_take().
+// Memory: TLS holds its buffers (~40 KB) while the body arrives, and on
+// hardware (2026-12-22) neither a 17 KB store taken before connecting (the
+// certificate check then failed, TLS -0x2700) nor one taken at the first
+// body bytes (no block that large left) worked. The store takes each record
+// as it closes, 20 to 108 bytes apiece.
 static bool sink(void *context, const uint8_t *data, size_t length)
 {
-    AssistStore *store = (AssistStore *)context;
-
-    if (store->items == NULL)
-    {
-        a.items = (AssistItem *)malloc(ASSIST_STORE_CAPACITY * sizeof(AssistItem));
-        if (a.items == NULL)
-        {
-            a.no_memory = true;
-            return false; // the job ends NET_GET_SINK
-        }
-        store->items = a.items;
-    }
-    return assist_store_feed(store, (const char *)data, length);
+    return assist_store_feed((AssistStore *)context, (const char *)data, length);
 }
 
 
@@ -264,12 +250,10 @@ static bool start_fetch(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_
         }
         return false;
     }
-    // The old set goes first: only one is ever held (~17 KB). The new one
-    // is taken by the sink once connected.
+    // The old set goes first: only one is ever held (~7 KB for 63 frames).
     free_set();
     a.heap_before = ESP.getFreeHeap();
-    a.no_memory = false;
-    assist_store_start(&a.store, NULL, ASSIST_STORE_CAPACITY, receiver->family);
+    assist_store_start(&a.store, ASSIST_STORE_CAPACITY, receiver->family);
     memset(&job, 0, sizeof(job));
     snprintf(job.url, sizeof(job.url), "%s", a.url);
     job.ca = root_ca_pem;
@@ -325,6 +309,7 @@ static void finish_fetch(uint32_t now_ms)
     (void)utc_now(&utc);
     parsed = assist_store_finish(&a.store, utc);
     a.heap_after = ESP.getFreeHeap();
+    a.no_memory = a.store.count == 0U && a.store.no_memory != 0U;
     if (a.no_memory)
     {
         snprintf(a.last_fetch, sizeof(a.last_fetch), "failed: no memory for the frames");
@@ -351,7 +336,7 @@ static void finish_fetch(uint32_t now_ms)
     {
         for (uint16_t index = 0; index < a.store.count; index++)
         {
-            ephemerides += a.store.items[index].kind == ASSIST_KIND_EPHEMERIS;
+            ephemerides += a.store.items[index]->kind == ASSIST_KIND_EPHEMERIS;
         }
         a.have_set = true;
         a.set_used = false;
@@ -359,8 +344,9 @@ static void finish_fetch(uint32_t now_ms)
         a.set_fetched_ms = now_ms;
         a.last_fetch_ok = true;
         a.next_fetch_ms = now_ms + ASSIST_FETCH_GAP_S * 1000U;
-        snprintf(a.last_fetch, sizeof(a.last_fetch), "%u frames, %u ephemerides, position %s",
-                 a.store.count, ephemerides, position_name(a.set_position));
+        snprintf(a.last_fetch, sizeof(a.last_fetch), "%u frames, %u ephemerides, position %s%s",
+                 a.store.count, ephemerides, position_name(a.set_position),
+                 a.store.no_memory != 0U ? " (some not kept: no memory)" : "");
         console_printf(
             "GNSS assistance: fetched %s, expires in %lu min\n", a.last_fetch,
             (unsigned long)(a.store.expires > utc ? (a.store.expires - utc + 59U) / 60U : 0U));
@@ -869,9 +855,9 @@ void assist_print(Stream *output, bool verbose)
         if (a.have_set)
         {
             output->printf("  kept %u; not kept: %u bad, %u not for this family, %u duplicates, %u "
-                           "no room\n",
+                           "no room, %u no memory\n",
                            a.store.count, a.store.bad, a.store.not_taken, a.store.duplicates,
-                           a.store.full);
+                           a.store.full, a.store.no_memory);
         }
         output->printf("Link: %lu CMD-ASSIST sent, %lu answers\n",
                        (unsigned long)pic_link_stats()->assist_sent,
