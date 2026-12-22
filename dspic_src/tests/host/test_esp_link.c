@@ -330,6 +330,19 @@ GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms)
 }
 static int resets_sent;
 static GnssResetKind reset_kind;
+// "gnss orb": what the stand-in answers, and how often it was asked.
+static GnssSetupResult orb_refuse = GNSS_SETUP_OK;
+static int orb_polls;
+GnssSetupResult gnss_orb_command(uint32_t now_ms)
+{
+    (void)now_ms;
+    if (orb_refuse != GNSS_SETUP_OK)
+    {
+        return orb_refuse;
+    }
+    orb_polls++;
+    return GNSS_SETUP_OK;
+}
 
 GnssSetupResult gnss_reset_command(GnssResetKind kind, uint32_t now_ms)
 {
@@ -755,8 +768,15 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
             {GNSS_SETUP_REFUSED, SML_RESULT_NACK, SML_ERROR_VERIFY},
         };
 
-        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_POSITION_FORGET + 1U, SML_RESULT_NACK,
+        CHECK(command_result(SML_USER_GNSS, 80, SML_GNSS_ORB + 1U, SML_RESULT_NACK,
                              SML_ERROR_ARGUMENT));
+        // NAV-ORB: answered once polled (2.16).
+        CHECK(command_result(SML_USER_GNSS, 66, SML_GNSS_ORB, SML_RESULT_ACK, SML_ERROR_NONE) &&
+              orb_polls == 1);
+        orb_refuse = GNSS_SETUP_NO_RECEIVER;
+        CHECK(command_result(SML_USER_GNSS, 67, SML_GNSS_ORB, SML_RESULT_NACK, SML_ERROR_STATE) &&
+              orb_polls == 1);
+        orb_refuse = GNSS_SETUP_OK;
         // Aiding: answered at once, each as asked (2.13).
         {
             static const struct
@@ -821,6 +841,8 @@ static void test_settings(TimingSnapshot *snapshot, SyncUpdate *update)
                   resets_sent == 3);
             CHECK(command_result(SML_USER_GNSS, 92, SML_GNSS_AID, SML_RESULT_NACK, SML_ERROR_BUSY) &&
                   aid_commands == 4);
+            CHECK(command_result(SML_USER_GNSS, 93, SML_GNSS_ORB, SML_RESULT_NACK, SML_ERROR_BUSY) &&
+                  orb_polls == 1);
             service();
             CHECK(sent_count == 0 && gnss_reports == reports); // still running
             gnss_outcome = endings[i].outcome;

@@ -7,6 +7,7 @@
  *                                                +-> setup (CFG-VALGET, ACK)
  *                                                    reset (CFG-RST: sent only)
  *                                                +-> aiding (MGA-ACK)
+ *                                                +-> assistance (ACK-aiding, NAV-ORB)
  *                                                +-> epoch assembler (NAV-*)
  *                                                +-> leap seconds (NAV-TIMELS)
  *                                                +-> time pulse (TIM-TP)
@@ -35,6 +36,7 @@
 #include "gnss_setup.h"
 #include "gnss_reset.h"
 #include "gnss_aid.h"
+#include "gnss_assist.h"
 #include "ubx_decode.h"
 #include "ubx_parser.h"
 #include "../platform/utc.h"
@@ -125,6 +127,8 @@ typedef struct
     GnssWatch watch;
     GnssReset reset; // "gnss reset": the fix watched after it
     GnssAid aid;     // position and time aiding, and the position record
+    GnssAssist assist; // ACK-aiding and what the receiver holds (NAV-ORB)
+    bool assist_identified; // the identification gnss_assist was told of
     uint32_t aid_checked_tow_ms; // the latest epoch whose position was checked
     bool aid_checked;
     bool record_pending; // a record for the store (gnss_take_aid_record)
@@ -226,6 +230,10 @@ typedef enum
 // Prints what it did. GNSS_SETUP_NO_RECEIVER for SEND without a receiver
 // identified, GNSS_SETUP_BUSY while a setup operation runs.
 GnssSetupResult gnss_aid_command(GnssAidCommand command, uint32_t now_ms);
+
+// "gnss orb": NAV-ORB polled now, its full report printed when answered.
+// GNSS_SETUP_NO_RECEIVER without a receiver identified.
+GnssSetupResult gnss_orb_command(uint32_t now_ms);
 
 // The receiver, its fix and time accuracy, its position and leap seconds.
 // verbose: the link, the time pulse and mark, and the message counts too.

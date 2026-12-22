@@ -1180,6 +1180,15 @@ static void gnss_position(Stream *output, const Entry *entry, const Value *value
     request_pic(output, SML_USER_GNSS, SML_GNSS_POSITION_FORGET, false);
 }
 
+// What ephemerides the receiver holds (the PIC polls its NAV-ORB): the
+// PIC's text, when the receiver answers.
+static void gnss_orb(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    (void)value;
+    request_pic(output, SML_USER_GNSS, SML_GNSS_ORB, false);
+}
+
 static const Entry gnss_entries[] = {
     {"setup", VALUE_OPTION, "save", 0, 0, "[save]",
      "Set what the clock needs, in RAM; save: in RAM, BBR and flash", gnss_setup},
@@ -1191,6 +1200,8 @@ static const Entry gnss_entries[] = {
      "Send it the position and time now; on|off: at start and after a reset", gnss_aid},
     {"position", VALUE_CHOICE, "forget", 0, 0, "forget",
      "Forget the recorded position (a clock moved far)", gnss_position},
+    {"orb", VALUE_NONE, NULL, 0, 0, "", "What ephemerides it holds, per satellite (NAV-ORB)",
+     gnss_orb},
 };
 
 // The PIC's light sensor and BME280.

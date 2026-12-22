@@ -407,6 +407,15 @@ static uint8_t start_gnss(const SML_CMD_USER_PAYLOAD *command, uint32_t now_ms, 
         return gnss_result_error(
             gnss_aid_command((GnssAidCommand)(command->argument - SML_GNSS_AID), now_ms));
     }
+    if (command->argument == SML_GNSS_ORB)
+    {
+        // Done once polled: the report printed when the receiver answers.
+        if (gnss_answer != GNSS_ANSWER_NONE)
+        {
+            return SML_ERROR_BUSY;
+        }
+        return gnss_result_error(gnss_orb_command(now_ms));
+    }
     if (command->argument >= SML_GNSS_RESET_HOT && command->argument <= SML_GNSS_RESET_COLD)
     {
         // Done once sent: answered at once, the fix's return printed later.

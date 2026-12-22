@@ -21,12 +21,16 @@
  * covers the first two.
  * Never while the receiver has a fix, but on command. The position goes
  * only if one is recorded, the time only if the clock has a bound (time
- * known and within GNSS_AID_TIME_BOUND_MAX_NS), so a clock with neither
- * sends nothing, and says so.
+ * known and within GNSS_AID_TIME_BOUND_MAX_NS). At start and after a reset,
+ * a time not known yet (NTP not in) follows on its own once it is, within
+ * GNSS_AID_TIME_WAIT_MS and while there is no fix: the position goes at
+ * once. On command, a clock with neither sends nothing, and says so.
  *
- * Answers: MGA-ACK-DATA0, with CFG-NAVSPG-ACKAIDING on (gnss_setup.h sets
- * it). Without it the receiver says nothing: after GNSS_AID_ACK_WAIT_MS the
- * answer is "no answer", which is what a receiver not yet set up gives.
+ * Answers: MGA-ACK-DATA0, with CFG-NAVSPG-ACKAIDING on (gnss_assist.h
+ * turns it on in RAM when the receiver is identified, gnss_setup.h too).
+ * Without it the receiver says nothing: after GNSS_AID_ACK_WAIT_MS the
+ * answer is "no answer". An accepted time counts in time_accepts, for
+ * gnss_assist.h to read what the receiver holds once it has the time.
  *
  * The position record: the receiver's NAV-POSLLH from an epoch with a fix,
  * its horizontal accuracy within GNSS_AID_RECORD_HACC_MAX_MM. Recorded when
@@ -49,6 +53,7 @@
 #define GNSS_AID_START_WAIT_MS      5000UL       // after identification, before aiding at start
 #define GNSS_AID_RESET_WAIT_MS      2000UL       // after CFG-RST: its GNSS restarted first
 #define GNSS_AID_ACK_WAIT_MS        3000UL       // for MGA-ACK, after which "no answer"
+#define GNSS_AID_TIME_WAIT_MS       120000UL     // at start or after a reset: the time, once known
 #define GNSS_AID_RECORD_HACC_MAX_MM 20000UL      // a fix this good is recorded
 #define GNSS_AID_MOVE_M             100L         // recorded again beyond this
 #define GNSS_AID_TIME_MARGIN_NS     1000UL       // added to the clock's bound
@@ -129,6 +134,12 @@ typedef struct
     int8_t leap_seconds; // GPS - UTC sent, GNSS_AID_LEAP_UNKNOWN if not known
     uint32_t sends;
     uint32_t nothing_to_send; // asked, but no position recorded and no bound
+    uint32_t time_accepts;    // time aids the receiver accepted
+
+    // At start or after a reset without the time: it follows once known.
+    bool time_pending;
+    uint32_t time_pending_ms; // since
+    uint32_t time_waits_expired;
 
     // The record.
     GnssPosition stored;
@@ -154,7 +165,9 @@ bool gnss_aid_forget(GnssAid *aid);
 bool gnss_aid_service(GnssAid *aid, bool identified, bool fix, uint32_t now_ms);
 
 // A request to carry out now: asked for, its wait over, and, unless on
-// command, no fix (a fix after the wait withdraws it).
+// command, no fix (a fix after the wait withdraws it). Also true while a
+// time is pending (gnss_aid_wait_for_time) and there is no fix, until
+// GNSS_AID_TIME_WAIT_MS.
 bool gnss_aid_due(GnssAid *aid, bool fix, uint32_t now_ms);
 
 // Encoders, frames ready to send. TIME_UTC for utc_seconds, the edge just
@@ -174,6 +187,11 @@ void gnss_aid_sent(GnssAid *aid, bool position, bool time, uint32_t utc_seconds,
                    uint32_t accuracy_ns, int8_t leap_seconds, bool fix, uint32_t now_ms);
 // Asked, but nothing to send.
 void gnss_aid_nothing(GnssAid *aid);
+// At start or after a reset, the time could not go: it follows once known.
+void gnss_aid_wait_for_time(GnssAid *aid, uint32_t now_ms);
+// The pending time alone was sent: its answer awaited, the position's kept.
+void gnss_aid_time_sent(GnssAid *aid, uint32_t utc_seconds, uint32_t accuracy_ns,
+                        int8_t leap_seconds, uint32_t now_ms);
 // MGA-ACK-DATA0: true if it answers one of ours.
 bool gnss_aid_ack(GnssAid *aid, const uint8_t *payload, uint16_t length);
 

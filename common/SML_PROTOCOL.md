@@ -6,7 +6,7 @@ SML is the link between the dsPIC33EP256GP504 timekeeper (the **PIC**) and the E
 
 The PIC keeps UTC and disciplines the clock's epoch. The ESP supplies what the PIC cannot get on its own: network time, timezone schedules, leap-second data and user commands. In return the ESP receives the PIC's state for display, logging and statistics, and tells the PIC about its network and services.
 
-This document describes protocol version 2.15 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 15) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
+This document describes protocol version 2.16 (`SML_PROTOCOL_MAJOR` 2, `SML_PROTOCOL_MINOR` 16) with settings schema 1 (`SML_SETTINGS_SCHEMA`). The definitions live in [sml_proto.h](sml_proto.h), and the reference codec in [sml.c](sml.c) and [sml.h](sml.h), all in `common/` and shared by both firmwares. TIME-AUTH is stable. Every other payload remains provisional until both ends implement it.
 
 # Physical link
 
@@ -789,6 +789,7 @@ Commands run by the PIC:
 | 7 | `SML_GNSS_AID_ON` | (2.13) Aiding by itself again: at start without a fix after 5 s, and 2 s after each reset. The default; on or off is kept in the PIC's flash with the recorded position |
 | 8 | `SML_GNSS_AID_OFF` | (2.13) No aiding but on command: to time a start without it |
 | 9 | `SML_GNSS_POSITION_FORGET` | (2.13) Drops the recorded position (a clock moved far); recorded again at the next good fix |
+| 10 | `SML_GNSS_ORB` | (2.16) Polls the receiver's UBX-NAV-ORB and prints what it holds: per system, the satellites known, above the horizon, with an ephemeris of at least 30 min left (and which), from aiding, and of unknown usability. ACK once polled, the report when it answers |
 
 Running settings, written by CMD-SETTINGS or from the menu, take effect at once and are kept over a reset only once saved (`SAVE`, or CMD-SETTINGS with `SML_WRITE_PERSIST`). STAT-SETTINGS shows `DIRTY` until then. The debug mask (`SET_DEBUG`) is saved with them, though it is not in the settings body and does not change the revision.
 

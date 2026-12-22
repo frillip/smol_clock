@@ -125,10 +125,24 @@ static void test_parser(void)
     CHECK(dispatched == 1 && last_id == UBX_ID_NAV_TIMEUTC);
     CHECK(memmove_bytes < 4 * UBX_PARSER_BUFFER_BYTES);
 
-    // An oversized MON-VER is dropped; the next frame survives.
+    // NAV-ORB from a full M9 database (147 satellites, 890 bytes) is framed.
     ubx_parser_init(&p, count_handler, NULL);
     dispatched = 0;
-    n = frame(f, UBX_CLASS_MON, UBX_ID_MON_VER, 40 + 30 * 20);
+    n = frame(f, UBX_CLASS_NAV, UBX_ID_NAV_ORB, 8 + 6 * 147);
+    feed(&p, f, n, 0);
+    CHECK(dispatched == 1 && last_id == UBX_ID_NAV_ORB);
+    // One that is not 8 + 6n long is not, and the next frame survives.
+    n = frame(f, UBX_CLASS_NAV, UBX_ID_NAV_ORB, 8 + 6 * 147 + 1);
+    feed(&p, f, n, 0);
+    n = frame(f, UBX_CLASS_NAV, UBX_ID_NAV_CLOCK, 20);
+    feed(&p, f, n, 0);
+    CHECK(dispatched == 2 && last_id == UBX_ID_NAV_CLOCK && p.stats.false_syncs >= 1);
+
+    // An oversized MON-VER (beyond UBX_PARSER_MAX_PAYLOAD) is dropped; the
+    // next frame survives.
+    ubx_parser_init(&p, count_handler, NULL);
+    dispatched = 0;
+    n = frame(f, UBX_CLASS_MON, UBX_ID_MON_VER, 40 + 30 * 34);
     feed(&p, f, n, 0);
     n = frame(f, UBX_CLASS_NAV, UBX_ID_NAV_CLOCK, 20);
     feed(&p, f, n, 0);
@@ -1526,8 +1540,13 @@ static void test_aid_sending(void)
         CHECK(g->aid.nothing_to_send == before + 1U && sim_mga_received(0, NULL) == 5U);
     }
 
-    // Not set up: sent, but no answer. (Aiding at start off, to keep to one.)
-    boot_field_receiver(field_receiver());
+    // ACK-aiding not to be had (a receiver that answers no CFG): sent, but
+    // no answer. (Aiding at start off, to keep to one.)
+    {
+        SimReceiverConfig deaf = field_receiver();
+        deaf.ignores_cfg = true;
+        boot_field_receiver(deaf);
+    }
     sim_set_locked(false);
     set_stored(&stored, false);
     run_until(now + 3000);
@@ -1553,6 +1572,285 @@ static void test_aid_sending(void)
 }
 
 
+// ---- Assistance: ACK-aiding, NAV-ORB, the time that follows ---------------
+static void orb_block(uint8_t *blocks, uint8_t *count, uint8_t gnss_id, uint8_t sv,
+                      uint8_t visibility, uint8_t usability, uint8_t source)
+{
+    uint8_t *b = blocks + *count * 6U;
+
+    b[0] = gnss_id;
+    b[1] = sv;
+    b[2] = (uint8_t)(1U | visibility << 2); // healthy
+    b[3] = (uint8_t)(usability | source << 5);
+    b[4] = 0x1E; // almanac: some
+    b[5] = 0U;
+    (*count)++;
+}
+
+
+static uint16_t orb_payload(uint8_t *payload, const uint8_t *blocks, uint8_t count)
+{
+    memset(payload, 0, 8);
+    payload[4] = 1U;
+    payload[5] = count;
+    memcpy(payload + 8, blocks, (size_t)count * 6U);
+    return (uint16_t)(8U + count * 6U);
+}
+
+
+static void test_orb_decode(void)
+{
+    uint8_t blocks[60 * 6];
+    uint8_t payload[8 + 60 * 6];
+    uint8_t count = 0;
+    uint16_t length;
+    GnssOrbSummary s;
+    GnssOrbCounts totals;
+
+    printf("assistance: NAV-ORB\n");
+    orb_block(blocks, &count, 0, 3, 2, 30, 1);  // GPS 3: up, over 450 min, from the sky
+    orb_block(blocks, &count, 0, 5, 3, 2, 1);   // GPS 5: up, 15-30 min: not held
+    orb_block(blocks, &count, 0, 7, 1, 3, 1);   // GPS 7: down, 30-45 min: held
+    orb_block(blocks, &count, 0, 9, 0, 31, 0);  // GPS 9: unknown
+    orb_block(blocks, &count, 0, 32, 2, 0, 1);  // GPS 32: expired
+    orb_block(blocks, &count, 2, 11, 2, 5, 2);  // Galileo 11: aided
+    orb_block(blocks, &count, 2, 36, 2, 30, 1); // Galileo 36: bit 35
+    orb_block(blocks, &count, 3, 63, 2, 4, 2);  // BeiDou 63: bit 62, aided
+    orb_block(blocks, &count, 5, 2, 2, 4, 1);   // QZSS 2
+    orb_block(blocks, &count, 6, 24, 3, 3, 1);  // GLONASS slot 24
+    orb_block(blocks, &count, 1, 131, 2, 30, 1); // SBAS: another system
+    orb_block(blocks, &count, 6, 255, 2, 30, 1); // GLONASS, slot unknown
+    length = orb_payload(payload, blocks, count);
+    CHECK(gnss_orb_decode(payload, length, &s));
+    CHECK(s.valid && s.sv_count == 12 && s.others == 2);
+    CHECK(s.systems[GNSS_ORB_GPS].known == 5 && s.systems[GNSS_ORB_GPS].visible == 3 &&
+          s.systems[GNSS_ORB_GPS].held == 2 && s.systems[GNSS_ORB_GPS].unknown == 1 &&
+          s.systems[GNSS_ORB_GPS].aided == 0);
+    CHECK(s.systems[GNSS_ORB_GPS].held_bits == ((1ULL << 2) | (1ULL << 6)));
+    CHECK(s.systems[GNSS_ORB_GALILEO].held == 2 && s.systems[GNSS_ORB_GALILEO].aided == 1 &&
+          s.systems[GNSS_ORB_GALILEO].held_bits == ((1ULL << 10) | (1ULL << 35)));
+    CHECK(s.systems[GNSS_ORB_BEIDOU].held_bits == (1ULL << 62) &&
+          s.systems[GNSS_ORB_BEIDOU].aided == 1);
+    CHECK(s.systems[GNSS_ORB_QZSS].held_bits == (1ULL << 1));
+    CHECK(s.systems[GNSS_ORB_GLONASS].held_bits == (1ULL << 23) &&
+          s.systems[GNSS_ORB_GLONASS].visible == 1);
+    gnss_orb_totals(&s, &totals);
+    CHECK(totals.known == 10 && totals.held == 7 && totals.aided == 2 && totals.unknown == 1 &&
+          totals.visible == 8);
+    // Wrong length, wrong version, nothing at all: refused.
+    CHECK(!gnss_orb_decode(payload, (uint16_t)(length - 1U), &s));
+    payload[4] = 2U;
+    CHECK(!gnss_orb_decode(payload, length, &s));
+    CHECK(!gnss_orb_decode(payload, 7, &s));
+    // An empty database (numSv 0) is a valid answer: nothing held.
+    length = orb_payload(payload, blocks, 0);
+    CHECK(gnss_orb_decode(payload, length, &s) && s.sv_count == 0 && s.systems[0].known == 0);
+}
+
+
+static void test_ackaid(void)
+{
+    const GnssState *g = gnss_state();
+    GnssAssist pure;
+    uint8_t frame[GNSS_ACKAID_FRAME_MAX];
+    // CFG-VALGET RAM of 0x10110025, CFG-VALSET RAM of it to 1.
+    static const uint8_t valget[] = {0xB5, 0x62, 0x06, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                     0x25, 0x00, 0x11, 0x10};
+    static const uint8_t valset[] = {0xB5, 0x62, 0x06, 0x8A, 0x09, 0x00, 0x00, 0x01, 0x00, 0x00,
+                                     0x25, 0x00, 0x11, 0x10, 0x01};
+
+    printf("assistance: ACK-aiding\n");
+    // Pure: what it sends, and that setup waits while it runs.
+    gnss_assist_init(&pure);
+    CHECK(!gnss_assist_busy(&pure) && gnss_assist_ackaid_frame(&pure, frame) == 0U);
+    gnss_assist_identified(&pure, GNSS_FAMILY_M9);
+    CHECK(gnss_assist_busy(&pure));
+    CHECK(gnss_assist_ackaid_frame(&pure, frame) == 16U && memcmp(frame, valget, 14) == 0);
+    pure.ackaid = GNSS_ACKAID_SETTING;
+    CHECK(gnss_assist_ackaid_frame(&pure, frame) == 17U && memcmp(frame, valset, 15) == 0);
+    gnss_assist_identified(&pure, GNSS_FAMILY_F10);
+    CHECK(pure.ackaid == GNSS_ACKAID_UNSUPPORTED && !gnss_assist_busy(&pure));
+
+    // A field receiver, ACKAIDING off: set in RAM at identification, read
+    // back; nothing in BBR or flash. Its aiding is then answered.
+    boot_field_receiver(field_receiver());
+    run_until(now + 2500);
+    CHECK(g->assist.ackaid == GNSS_ACKAID_ON && g->assist.ackaid_was_off);
+    CHECK(layer_is(UBX_CFG_GET_LAYER_RAM, UBX_CFG_NAVSPG_ACKAIDING, 1));
+    CHECK(!stored_in(UBX_CFG_GET_LAYER_BBR, UBX_CFG_NAVSPG_ACKAIDING) &&
+          !stored_in(UBX_CFG_GET_LAYER_FLASH, UBX_CFG_NAVSPG_ACKAIDING) &&
+          sim_flash_writes() == 0U);
+    CHECK(sim_cfg_frames() == 3U); // read, set, read back
+    CHECK(gnss_setup_command(GNSS_SETUP_CONFIG, now) == GNSS_SETUP_OK); // free again
+    run_until(now + 2000);
+    gnss_print(now, true);
+
+    // Already on: read once, nothing set.
+    boot_field_receiver(field_receiver());
+    sim_set_message_rate(UBX_CFG_NAVSPG_ACKAIDING, 1);
+    run_until(now + 2500);
+    CHECK(g->assist.ackaid == GNSS_ACKAID_ON && !g->assist.ackaid_was_off &&
+          sim_cfg_frames() == 1U);
+
+    // An F10 (keys not verified): left alone, nothing sent.
+    {
+        SimReceiverConfig f10 = field_receiver();
+        f10.module = "NEO-F10N";
+        boot_field_receiver(f10);
+        run_until(now + 2500);
+        CHECK(g->assist.ackaid == GNSS_ACKAID_UNSUPPORTED && sim_cfg_frames() == 0U);
+    }
+    // No answer: failed, said so.
+    {
+        SimReceiverConfig deaf = field_receiver();
+        deaf.ignores_cfg = true;
+        boot_field_receiver(deaf);
+        run_until(now + 2500);
+        CHECK(g->assist.ackaid == GNSS_ACKAID_FAILED &&
+              g->assist.ackaid_failure == GNSS_SETUP_NO_ANSWER && sim_cfg_frames() == 1U);
+    }
+}
+
+
+static void test_orb_polling(void)
+{
+    const GnssState *g = gnss_state();
+    GnssPosition stored = position_of(516600000, -8400000);
+    uint8_t blocks[20 * 6];
+    uint8_t count = 0;
+    uint32_t utc = 1791900100UL;
+    uint32_t polls;
+
+    printf("assistance: when NAV-ORB is polled\n");
+    for (uint8_t sv = 1; sv <= 8; sv++)
+    {
+        orb_block(blocks, &count, 0, sv, 0, 31, 0); // nothing known: usability unknown
+    }
+    // At start without a fix: after the time aid is accepted, once.
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    set_stored(&stored, true);
+    sim_set_orb(blocks, count);
+    run_epochs(now + GNSS_AID_START_WAIT_MS + 1000U, &utc, 106);
+    CHECK(g->aid.time_accepts == 1U || g->aid.time.answer == GNSS_AID_ANSWER_WAITING);
+    run_epochs(now + 2000U, &utc, 106);
+    CHECK(g->aid.time_accepts == 1U);
+    CHECK(sim_orb_polls() == 1U && g->assist.orb.valid && g->assist.orb.why == GNSS_ORB_WHY_TIME &&
+          g->assist.orb.systems[GNSS_ORB_GPS].unknown == 8 && !g->assist.orb.with_fix);
+    // Not before GNSS_ORB_AFTER_TIME_MS after the answer.
+    CHECK(g->assist.orb.received_ms - g->assist.orb_sent_ms < 200U);
+    // Still no fix: again after GNSS_ORB_PERIOD_MS, not before.
+    run_epochs(now + GNSS_ORB_PERIOD_MS - 5000U, &utc, 106);
+    CHECK(sim_orb_polls() == 1U);
+    run_epochs(now + 6000U, &utc, 106);
+    CHECK(sim_orb_polls() == 2U && g->assist.orb.why == GNSS_ORB_WHY_PERIOD);
+
+    // A fix: no more polls by themselves.
+    sim_set_locked(true);
+    run_epochs(now + GNSS_ORB_PERIOD_MS + 10000U, &utc, 106);
+    CHECK(gnss_has_fix(now) && sim_orb_polls() == 2U);
+    // Lost: polled GNSS_ORB_AFTER_LOSS_MS later.
+    sim_set_locked(false);
+    run_epochs(now + 4000U, &utc, 106);
+    polls = sim_orb_polls();
+    CHECK(polls == 2U);
+    run_epochs(now + GNSS_ORB_AFTER_LOSS_MS + 1000U, &utc, 106);
+    CHECK(sim_orb_polls() == 3U && g->assist.orb.why == GNSS_ORB_WHY_LOSS);
+
+    // On command, with a fix: polled, the full report.
+    sim_set_locked(true);
+    run_epochs(now + 3000U, &utc, 106);
+    count = 0;
+    orb_block(blocks, &count, 0, 3, 2, 30, 1);
+    orb_block(blocks, &count, 2, 11, 2, 5, 2);
+    sim_set_orb(blocks, count);
+    CHECK(gnss_orb_command(now) == GNSS_SETUP_OK);
+    run_until(now + 500);
+    CHECK(sim_orb_polls() == 4U && g->assist.orb.why == GNSS_ORB_WHY_COMMAND &&
+          g->assist.orb.with_fix && g->assist.orb.systems[GNSS_ORB_GALILEO].aided == 1);
+    // No answer: tried GNSS_ORB_TRIES times, then given up, said so.
+    sim_set_orb_silent(true);
+    CHECK(gnss_orb_command(now) == GNSS_SETUP_OK);
+    run_until(now + 3000);
+    CHECK(sim_orb_polls() == 4U + GNSS_ORB_TRIES && g->assist.orb_failed &&
+          g->assist.orb_unanswered == GNSS_ORB_TRIES);
+    // The last summary is kept.
+    CHECK(g->assist.orb.valid && g->assist.orb.systems[GNSS_ORB_GPS].held == 1);
+    gnss_print(now, true);
+
+    // No receiver identified: refused.
+    host_uart2_reset();
+    gnss_init(40000000UL, now);
+    CHECK(gnss_orb_command(now) == GNSS_SETUP_NO_RECEIVER);
+}
+
+
+static void test_aid_time_later(void)
+{
+    const GnssState *g = gnss_state();
+    GnssPosition stored = position_of(516600000, -8400000);
+    uint32_t utc = 1791900100UL;
+    uint32_t no_bound = GNSS_AID_TIME_BOUND_MAX_NS + 1U;
+
+    printf("aiding: the time, once known\n");
+    // At start, no bound yet (NTP not in): the position at once, the time
+    // alone once there is a bound; then NAV-ORB.
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    set_stored(&stored, true);
+    run_epochs(now + GNSS_AID_START_WAIT_MS + 3000U, &utc, no_bound);
+    CHECK(sim_mga_received(0, NULL) == 1U && sim_mga_received(1, NULL) == 0U &&
+          g->aid.time_pending && g->aid.position.answer == GNSS_AID_ANSWER_ACCEPTED);
+    run_epochs(now + 10000U, &utc, no_bound);
+    CHECK(sim_mga_received(1, NULL) == 0U && g->aid.time_pending);
+    run_epochs(now + 2000U, &utc, 106);
+    CHECK(sim_mga_received(0, NULL) == 1U && sim_mga_received(1, NULL) == 1U &&
+          !g->aid.time_pending && g->aid.sent_why == GNSS_AID_WHY_START);
+    run_epochs(now + 3000U, &utc, 106);
+    CHECK(g->aid.time.answer == GNSS_AID_ANSWER_ACCEPTED && g->aid.time_accepts == 1U &&
+          g->aid.position.answer == GNSS_AID_ANSWER_ACCEPTED && sim_orb_polls() == 1U);
+    gnss_print(now, true);
+
+    // No position recorded and no time: nothing yet, the time once known.
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    run_epochs(now + GNSS_AID_START_WAIT_MS + 3000U, &utc, no_bound);
+    CHECK(sim_mga_received(0, NULL) == 0U && sim_mga_received(1, NULL) == 0U &&
+          g->aid.time_pending && g->aid.nothing_to_send == 0U);
+    run_epochs(now + 3000U, &utc, 106);
+    CHECK(sim_mga_received(0, NULL) == 0U && sim_mga_received(1, NULL) == 1U &&
+          g->aid.position.answer == GNSS_AID_ANSWER_NONE &&
+          g->aid.time.answer == GNSS_AID_ANSWER_ACCEPTED);
+
+    // The time never comes: given up after GNSS_AID_TIME_WAIT_MS.
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    set_stored(&stored, true);
+    run_epochs(now + GNSS_AID_START_WAIT_MS + GNSS_AID_TIME_WAIT_MS + 3000U, &utc, no_bound);
+    CHECK(!g->aid.time_pending && g->aid.time_waits_expired == 1U &&
+          sim_mga_received(1, NULL) == 0U);
+    run_epochs(now + 3000U, &utc, 106);
+    CHECK(sim_mga_received(1, NULL) == 0U);
+
+    // A fix meanwhile: the time is no longer needed.
+    boot_field_receiver(field_receiver());
+    sim_set_locked(false);
+    set_stored(&stored, true);
+    run_epochs(now + GNSS_AID_START_WAIT_MS + 2000U, &utc, no_bound);
+    CHECK(g->aid.time_pending);
+    sim_set_locked(true);
+    run_epochs(now + 3000U, &utc, no_bound);
+    run_epochs(now + 3000U, &utc, 106);
+    CHECK(!g->aid.time_pending && sim_mga_received(1, NULL) == 0U);
+
+    // On command without a bound: the position alone, no waiting.
+    CHECK(gnss_aid_command(GNSS_AID_SEND, now) == GNSS_SETUP_OK);
+    run_epochs(now + 2000U, &utc, no_bound);
+    CHECK(!g->aid.time_pending && sim_mga_received(1, NULL) == 0U &&
+          g->aid.sent_why == GNSS_AID_WHY_COMMAND);
+}
+
+
 int main(void)
 {
     test_parser();
@@ -1570,6 +1868,10 @@ int main(void)
     test_aid_answers();
     test_aid_record();
     test_aid_sending();
+    test_orb_decode();
+    test_ackaid();
+    test_orb_polling();
+    test_aid_time_later();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -40,6 +40,7 @@
         <itemPath>gnss/gnss_setup.h</itemPath>
         <itemPath>gnss/gnss_reset.h</itemPath>
         <itemPath>gnss/gnss_aid.h</itemPath>
+        <itemPath>gnss/gnss_assist.h</itemPath>
       </logicalFolder>
       <logicalFolder name="menu" displayName="menu" projectFiles="true">
         <itemPath>menu/menu.h</itemPath>
@@ -147,6 +148,7 @@
         <itemPath>gnss/gnss_setup.c</itemPath>
         <itemPath>gnss/gnss_reset.c</itemPath>
         <itemPath>gnss/gnss_aid.c</itemPath>
+        <itemPath>gnss/gnss_assist.c</itemPath>
       </logicalFolder>
       <logicalFolder name="menu" displayName="menu" projectFiles="true">
         <itemPath>menu/menu.c</itemPath>

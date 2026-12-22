@@ -16,7 +16,7 @@
  *
  * A rejected candidate costs one byte and the bytes behind it are rescanned,
  * so a stray B5 62 in noise can delay the frames behind it (by at most one
- * buffer of bytes, 45 ms at 115200) but never lose them. If the stream goes
+ * buffer of bytes, 90 ms at 115200) but never lose them. If the stream goes
  * quiet behind such a candidate, the timeout rescans what is buffered rather
  * than dropping it.
  *
@@ -28,10 +28,12 @@
 #include <stdbool.h>
 #include "ubx_proto.h"
 
-// Largest payload framed. Sized for MON-VER (40 + 30 per extension: 220
-// bytes on a NEO-M9N) and the CFG-VALGET answer to "gnss config" (about 200
-// bytes). Anything declaring more is treated as a false sync.
-#define UBX_PARSER_MAX_PAYLOAD  512U
+// Largest payload framed. Sized for NAV-ORB (8 + 6 per satellite in the
+// receiver's database: about 890 bytes on a NEO-M9N, estimated; 169
+// satellites fit). MON-VER (220 bytes on a NEO-M9N) and the CFG-VALGET
+// answer to "gnss config" (about 200) are well within. Anything declaring
+// more is treated as a false sync.
+#define UBX_PARSER_MAX_PAYLOAD  1024U
 #define UBX_PARSER_BUFFER_BYTES (UBX_PARSER_MAX_PAYLOAD + UBX_FRAME_OVERHEAD)
 // A partial frame with no new bytes for this long is abandoned.
 #define UBX_PARSER_TIMEOUT_MS 50U

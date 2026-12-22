@@ -53,6 +53,7 @@
 #define UBX_ID_NAV_TIMEUTC 0x21U
 #define UBX_ID_NAV_CLOCK   0x22U
 #define UBX_ID_NAV_TIMELS  0x26U
+#define UBX_ID_NAV_ORB     0x34U // polled: what the receiver holds (gnss_assist.h)
 #define UBX_ID_NAV_EOE     0x61U
 #define UBX_ID_ACK_NAK     0x00U
 #define UBX_ID_ACK_ACK     0x01U
@@ -79,6 +80,8 @@
 #define UBX_TIM_TM2_LENGTH     28U
 #define UBX_ACK_LENGTH         2U
 // Variable-length payloads.
+#define UBX_NAV_ORB_HEADER_LENGTH     8U  // then 6 bytes a satellite
+#define UBX_NAV_ORB_BLOCK_LENGTH      6U
 #define UBX_MON_VER_BASE_LENGTH       40U // swVersion[30] + hwVersion[10]
 #define UBX_MON_VER_EXTENSION_LENGTH  30U // each extension string
 #define UBX_MON_VER_SW_VERSION_LENGTH 30U

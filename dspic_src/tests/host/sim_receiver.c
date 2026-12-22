@@ -68,6 +68,11 @@ static int32_t position_lat_e7 = 516600000;
 static int32_t position_lon_e7 = -8400000;
 static uint32_t position_hacc_mm = 2500;
 static bool mga_refuse;
+// NAV-ORB: the database's blocks as the test sets them, sent when polled.
+static uint8_t orb_blocks[170 * 6];
+static uint8_t orb_count;
+static bool orb_silent;
+static uint32_t orb_polls;
 static bool relock_pending;
 static uint32_t relock_at_ms;
 static uint32_t sim_now_ms;
@@ -134,7 +139,7 @@ static bool key_known(uint32_t key)
 // with framing errors (what a UART sees at the wrong rate).
 static void emit(uint8_t class_id, uint8_t message_id, const uint8_t *payload, uint16_t length)
 {
-    uint8_t frame[700];
+    uint8_t frame[1100];
     uint16_t n = ubx_encode_frame(class_id, message_id, payload, length, frame, sizeof(frame));
     if (host_uart2_baud() == baud)
     {
@@ -360,6 +365,20 @@ static void on_frame(uint8_t class_id, uint8_t message_id, const uint8_t *payloa
         }
         emit(UBX_CLASS_MON, UBX_ID_MON_VER, mv, n);
     }
+    else if (class_id == UBX_CLASS_NAV && message_id == UBX_ID_NAV_ORB && length == 0)
+    {
+        uint8_t orb[8 + sizeof(orb_blocks)];
+
+        orb_polls++;
+        if (!orb_silent)
+        {
+            memset(orb, 0, 8);
+            orb[4] = 1U;
+            orb[5] = orb_count;
+            memcpy(orb + 8, orb_blocks, (size_t)orb_count * 6U);
+            emit(UBX_CLASS_NAV, UBX_ID_NAV_ORB, orb, (uint16_t)(8U + orb_count * 6U));
+        }
+    }
     else if (class_id == UBX_CLASS_MGA && message_id == UBX_ID_MGA_INI &&
              (length == 20U || length == 24U))
     {
@@ -513,6 +532,9 @@ void sim_init(const SimReceiverConfig *config, int64_t start_unix_seconds)
     position_lon_e7 = -8400000;
     position_hacc_mm = 2500;
     mga_refuse = false;
+    orb_count = 0;
+    orb_silent = false;
+    orb_polls = 0;
     relock_pending = false;
 }
 
@@ -886,4 +908,25 @@ uint32_t sim_resets(uint16_t *mask, uint8_t *mode)
     if (mode != NULL)
         *mode = last_reset_mode;
     return resets;
+}
+
+
+void sim_set_orb(const uint8_t *blocks, uint8_t count)
+{
+    if (count > sizeof(orb_blocks) / 6U)
+        count = (uint8_t)(sizeof(orb_blocks) / 6U);
+    memcpy(orb_blocks, blocks, (size_t)count * 6U);
+    orb_count = count;
+}
+
+
+void sim_set_orb_silent(bool silent)
+{
+    orb_silent = silent;
+}
+
+
+uint32_t sim_orb_polls(void)
+{
+    return orb_polls;
 }

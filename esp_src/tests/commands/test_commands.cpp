@@ -871,6 +871,7 @@ static void test_pic_actions(void)
         {"gnss aid on", SML_USER_GNSS, SML_GNSS_AID_ON},
         {"gnss aid off", SML_USER_GNSS, SML_GNSS_AID_OFF},
         {"gnss position forget", SML_USER_GNSS, SML_GNSS_POSITION_FORGET},
+        {"gnss orb", SML_USER_GNSS, SML_GNSS_ORB},
         {"sensors", SML_USER_SHOW, SML_SHOW_SENSORS},
         {"sources", SML_USER_REQUEST_MESSAGE, (uint32_t)SML_CLASS_STAT << 8 | SML_STAT_SOURCES},
         {"pic save", SML_USER_SAVE, 0},
@@ -922,6 +923,8 @@ static void test_pic_actions(void)
     out = run("gnss position");
     CHECK(sent.empty() && contains(out, "gnss position forget"));
     out = run("gnss position remember");
+    CHECK(sent.empty());
+    out = run("gnss orb now");
     CHECK(sent.empty());
     out = run("debug gnss +ntp");
     CHECK(sent.empty() && contains(out, "debug: bad"));

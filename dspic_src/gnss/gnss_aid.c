@@ -107,6 +107,21 @@ bool gnss_aid_service(GnssAid *aid, bool identified, bool fix, uint32_t now_ms)
 
 bool gnss_aid_due(GnssAid *aid, bool fix, uint32_t now_ms)
 {
+    if (aid->time_pending && !aid->requested)
+    {
+        if (fix)
+        {
+            aid->time_pending = false; // found its own way meanwhile
+            return false;
+        }
+        if (time_ms_elapsed(now_ms, aid->time_pending_ms) >= GNSS_AID_TIME_WAIT_MS)
+        {
+            aid->time_pending = false;
+            aid->time_waits_expired++;
+            return false;
+        }
+        return true;
+    }
     if (!aid->requested || (int32_t)(now_ms - aid->not_before_ms) < 0)
     {
         return false;
@@ -224,6 +239,7 @@ void gnss_aid_sent(GnssAid *aid, bool position, bool time, uint32_t utc_seconds,
                    uint32_t accuracy_ns, int8_t leap_seconds, bool fix, uint32_t now_ms)
 {
     aid->requested = false;
+    aid->time_pending = false;
     aid->sent_any = true;
     aid->sent_why = aid->why;
     aid->sent_ms = now_ms;
@@ -242,6 +258,34 @@ void gnss_aid_nothing(GnssAid *aid)
 {
     aid->requested = false;
     aid->nothing_to_send++;
+}
+
+
+void gnss_aid_wait_for_time(GnssAid *aid, uint32_t now_ms)
+{
+    aid->requested = false;
+    aid->time_pending = true;
+    aid->time_pending_ms = now_ms;
+}
+
+
+void gnss_aid_time_sent(GnssAid *aid, uint32_t utc_seconds, uint32_t accuracy_ns,
+                        int8_t leap_seconds, uint32_t now_ms)
+{
+    aid->time_pending = false;
+    if (!aid->sent_any || aid->sent_why != aid->why)
+    {
+        begin(&aid->position, false); // this sending had no position
+    }
+    aid->sent_any = true;
+    aid->sent_why = aid->why;
+    aid->sent_ms = now_ms;
+    aid->reported = false;
+    begin(&aid->time, true);
+    aid->time_utc = utc_seconds;
+    aid->time_accuracy_ns = accuracy_ns;
+    aid->leap_seconds = leap_seconds;
+    aid->sends++;
 }
 
 
@@ -274,6 +318,10 @@ bool gnss_aid_ack(GnssAid *aid, const uint8_t *payload, uint16_t length)
     }
     result->answer = payload[0] == 1U ? GNSS_AID_ANSWER_ACCEPTED : GNSS_AID_ANSWER_REFUSED;
     result->info_code = payload[2];
+    if (result == &aid->time && result->answer == GNSS_AID_ANSWER_ACCEPTED)
+    {
+        aid->time_accepts++;
+    }
     return true;
 }
 
@@ -425,7 +473,7 @@ void gnss_aid_print_answers(const GnssAid *aid)
     if (aid->position.answer == GNSS_AID_ANSWER_NO_ANSWER ||
         aid->time.answer == GNSS_AID_ANSWER_NO_ANSWER)
     {
-        printf(" (answers need CFG-NAVSPG-ACKAIDING: \"gnss setup\")");
+        printf(" (answers need CFG-NAVSPG-ACKAIDING: see \"gnss -v\")");
     }
     printf("\r\n");
 }
@@ -484,6 +532,14 @@ void gnss_aid_print(const GnssAid *aid, uint32_t now_ms)
     if (aid->nothing_to_send != 0U)
     {
         printf(", %lu with nothing to send", (unsigned long)aid->nothing_to_send);
+    }
+    if (aid->time_pending)
+    {
+        printf("; the time to follow once known");
+    }
+    if (aid->time_waits_expired != 0U)
+    {
+        printf("; %lu times the time never came", (unsigned long)aid->time_waits_expired);
     }
     printf("\r\n");
 }
