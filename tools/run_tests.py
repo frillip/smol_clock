@@ -44,6 +44,7 @@ SUITES = [
      [PYTHON, "-m", "unittest", "discover", "-s", "tests/tools", "-t", "tests/tools"]),
     ("monitor", ".", [PYTHON, "-m", "unittest", "discover", "-s", "tools/tests", "-t", "tools/tests"]),
     ("esp-app-image", "esp_src/tests/app_image", ["make", "test"]),
+    ("esp-assist", "esp_src/tests/assist", ["make", "test"]),
     ("esp-commands", "esp_src/tests/commands", ["make", "test"]),
     ("esp-manifest", "esp_src/tests/manifest", ["make", "test"]),
     ("esp-net", "esp_src/tests/net", ["make", "test"]),

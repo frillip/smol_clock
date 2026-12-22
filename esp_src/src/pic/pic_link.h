@@ -10,8 +10,10 @@
  *   CMD-USER       ESP commands from the PIC (codes 0x8000 up): run by the
  *                  handler from pic_link_set_command_handler(), answered
  *   STAT-SETTINGS  held, as the base for changing the PIC's settings
- *   CMD-RESPONSE   answers to pic_link_request() and to settings writes,
- *                  printed where they were asked
+ *   CMD-RESPONSE   answers to pic_link_request(), settings writes and the
+ *                  position hint, printed where they were asked
+ *   CMD-ASSIST-RESPONSE, GNSS-*: held, CMD-ASSIST-RESPONSE taken once
+ *                  (pic_link_take) by the assistance client
  *
  * The PIC moves to SML mode on the first valid frame it receives, so the
  * ESP sends CMD-USER SHOW (everything) at start, and its periodic frames (STAT-NET every
@@ -62,6 +64,8 @@ typedef struct
     uint32_t restarts;    // PIC restarts seen (STAT-SYS uptime dropped)
     uint32_t held_back;   // frames not sent while the PIC was in its SPL
     uint32_t spl_entries; // times the PIC was seen entering its SPL
+    uint32_t assist_sent;    // CMD-ASSIST sent (2.17)
+    uint32_t assist_answers; // CMD-ASSIST-RESPONSE received
     uint32_t rx_overflows;   // UART receive buffer or FIFO full: bytes lost
     uint32_t rx_line_errors; // framing, parity, break
 } PicLinkStats;
@@ -127,6 +131,19 @@ bool pic_link_write_settings(const SML_SETTINGS_BODY *body, Stream *reply_to);
 // The latest of each PIC message, and its age; false if never received or
 // older than max_age_ms. native may be NULL, to ask only whether it is held.
 bool pic_link_get(uint8_t class_id, uint8_t message_id, void *native, uint32_t max_age_ms);
+// The latest of a PIC message if it arrived since the last take, once:
+// for answers that must not be acted on twice (CMD-ASSIST-RESPONSE).
+bool pic_link_take(uint8_t class_id, uint8_t message_id, void *native);
+// The final answer to a request of ours (pic_link_request, the position
+// hint) by its token, while one of the last few: false if not (yet) in.
+bool pic_link_answer(uint16_t token, uint16_t *status, uint16_t *detail);
+// A CMD-ASSIST, its payload already in wire order (assist_session.h). False,
+// nothing sent, while the PIC is in its SPL or one is being written.
+bool pic_link_send_assist(const uint8_t *payload, uint16_t length);
+// CMD-POSITION-HINT with the next token (hint's own ignored); its answer
+// printed to reply_to (none if NULL) and kept for pic_link_answer().
+// Returns the token, 0 if not sent.
+uint16_t pic_link_position_hint(const SML_CMD_POSITION_HINT_PAYLOAD *hint, Stream *reply_to);
 // The PIC's time at its latest paired epoch edge.
 bool pic_link_time(PicTime *time);
 // UTC now by the PIC's latest paired edge, if no older than 10 s.

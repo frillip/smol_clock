@@ -410,6 +410,36 @@ void tzinfo_set_path(const char *path)
     user_prefs_set_string(user_prefs.fields.rtzinfo.path, path);
 }
 char user_prefs_tz_zone[TZ_ZONE_SIZE];
+// GNSS assistance (assist.h): settings here, actions noted.
+UserPrefsAssist user_prefs_assist;
+void assist_set_remote(bool on)
+{
+    user_prefs_assist.remote = on ? 1 : 0;
+}
+void assist_set_server(const char *server)
+{
+    user_prefs_set_string(user_prefs_assist.server, server);
+}
+void assist_set_path(const char *path)
+{
+    user_prefs_set_string(user_prefs_assist.path, path);
+}
+bool assist_remote_now(Stream *output)
+{
+    called("assist-now");
+    output->printf("assist: fetching\n");
+    return true;
+}
+void assist_print(Stream *output, bool verbose)
+{
+    called(verbose ? "assist-v" : "assist");
+    output->printf("Assistance: shown\n");
+}
+void assist_print_orb(Stream *output)
+{
+    called("assist-orb");
+    output->printf("held have send\n");
+}
 static int zone_lookups;
 static TzSchedule held_schedule;
 static const char *lookup_state = "";
@@ -868,10 +898,11 @@ static void test_pic_actions(void)
         {"gnss reset hot", SML_USER_GNSS, SML_GNSS_RESET_HOT},
         {"gnss reset warm", SML_USER_GNSS, SML_GNSS_RESET_WARM},
         {"gnss reset cold", SML_USER_GNSS, SML_GNSS_RESET_COLD},
-        {"gnss aid", SML_USER_GNSS, SML_GNSS_AID},
-        {"gnss aid on", SML_USER_GNSS, SML_GNSS_AID_ON},
-        {"gnss aid off", SML_USER_GNSS, SML_GNSS_AID_OFF},
-        {"gnss position forget", SML_USER_GNSS, SML_GNSS_POSITION_FORGET},
+        // 2.17: the PIC's aiding moved under assist, the same arguments.
+        {"assist local now", SML_USER_GNSS, SML_GNSS_AID},
+        {"assist local on", SML_USER_GNSS, SML_GNSS_AID_ON},
+        {"assist local off", SML_USER_GNSS, SML_GNSS_AID_OFF},
+        {"assist position forget", SML_USER_GNSS, SML_GNSS_POSITION_FORGET},
         {"gnss orb", SML_USER_GNSS, SML_GNSS_ORB},
         {"sensors", SML_USER_SHOW, SML_SHOW_SENSORS},
         {"sources", SML_USER_REQUEST_MESSAGE, (uint32_t)SML_CLASS_STAT << 8 | SML_STAT_SOURCES},
@@ -919,12 +950,41 @@ static void test_pic_actions(void)
     CHECK(sent.empty() && contains(out, "gnss reset hot|warm|cold"));
     out = run("gnss reset frozen");
     CHECK(sent.empty());
-    out = run("gnss aid sometimes");
+    // The old forms are gone, without aliases.
+    out = run("gnss aid");
+    CHECK(sent.empty() && contains(out, "nothing called"));
+    out = run("gnss position forget");
+    CHECK(sent.empty() && contains(out, "nothing called"));
+    out = run("assist local sometimes");
     CHECK(sent.empty());
-    out = run("gnss position");
-    CHECK(sent.empty() && contains(out, "gnss position forget"));
-    out = run("gnss position remember");
+    out = run("assist position");
+    CHECK(sent.empty() && contains(out, "assist position forget"));
+    out = run("assist position remember");
     CHECK(sent.empty());
+    // Remote, the server and the path: the ESP's settings, nothing to the PIC.
+    calls.clear();
+    user_prefs_assist.remote = 0;
+    out = run("assist remote on");
+    CHECK(sent.empty() && user_prefs_assist.remote == 1 && contains(out, "assist remote: ON"));
+    out = run("assist remote off");
+    CHECK(user_prefs_assist.remote == 0 && contains(out, "assist remote: OFF"));
+    out = run("assist remote now");
+    CHECK(sent.empty() && calls == "assist-now " && user_prefs_assist.remote == 0);
+    out = run("assist server assist.example");
+    CHECK(strcmp(user_prefs_assist.server, "assist.example") == 0 &&
+          contains(out, "assist server: assist.example"));
+    out = run("assist path relative");
+    CHECK(contains(out, "starts with /") && strcmp(user_prefs_assist.path, "relative") != 0);
+    out = run("assist path /a/b");
+    CHECK(strcmp(user_prefs_assist.path, "/a/b") == 0);
+    run("assist");
+    CHECK(calls == "assist " && sent.empty());
+    run("assist -v");
+    CHECK(calls == "assist-v ");
+    run("assist orb");
+    CHECK(calls == "assist-orb ");
+    run("assist local");
+    CHECK(calls == "assist " && sent.empty());
     out = run("gnss orb now");
     CHECK(sent.empty());
     out = run("debug gnss +ntp");
@@ -1320,6 +1380,17 @@ static void test_esp(void)
               detail == SML_ERROR_ARGUMENT);
         CHECK(commands_from_pic(SML_USER_ESP_WIFI_FORGET, 0, &detail, &restart) == SML_RESULT_ACK &&
               restart);
+        // 2.17: remote assistance from the tubes (AId), saved with ESP_SAVE.
+        user_prefs_assist.remote = 0;
+        CHECK(commands_from_pic(SML_USER_ESP_ASSIST_REMOTE, 1, &detail, &restart) ==
+                  SML_RESULT_ACK &&
+              user_prefs_assist.remote == 1 && prefs_saves == 1);
+        CHECK(commands_from_pic(SML_USER_ESP_ASSIST_REMOTE, 2, &detail, &restart) ==
+                  SML_RESULT_NACK &&
+              detail == SML_ERROR_ARGUMENT && user_prefs_assist.remote == 1);
+        CHECK(commands_from_pic(SML_USER_ESP_ASSIST_REMOTE, 0, &detail, &restart) ==
+                  SML_RESULT_ACK &&
+              user_prefs_assist.remote == 0);
         CHECK(commands_from_pic(SML_USER_SAVE, 0, &detail, &restart) == SML_RESULT_NACK &&
               detail == SML_ERROR_UNSUPPORTED);
         // 2.14: Wi-Fi, automatic updates, the check as the automatic one, install.
@@ -1784,6 +1855,15 @@ static void test_telnet_login(void)
     CHECK(contains(out, "(ntp gnss -v)"));
     out = run_telnet("ntp gnss reset");
     CHECK(contains(out, "log in first") && calls.empty());
+    // assist and assist orb look; the rest change things.
+    out = run_telnet("assist orb");
+    CHECK(!contains(out, "log in first") && calls == "assist-orb ");
+    out = run_telnet("assist");
+    CHECK(!contains(out, "log in first") && calls == "assist ");
+    out = run_telnet("assist remote now");
+    CHECK(contains(out, "log in first") && calls.empty());
+    out = run_telnet("assist local off");
+    CHECK(contains(out, "log in first") && sent.empty());
     // tz lookup check only prints; tz lookup applies.
     out = run_telnet("tz lookup check");
     CHECK(!contains(out, "log in first") && calls == "tz-check ");
@@ -1929,6 +2009,106 @@ static void test_command_names(void)
 }
 
 
+// 2.17: what the assistance client needs of the link.
+static void test_link_assist(void)
+{
+    SML_CMD_ASSIST_RESPONSE_PAYLOAD answer_in;
+    SML_CMD_ASSIST_RESPONSE_PAYLOAD taken;
+    SML_GNSS_ORBITS_PAYLOAD orbits;
+    uint8_t count = 0;
+    const SmlMessage *messages = sml_messages(&count);
+    int held = 0;
+    int from = 0;
+
+    printf("the link, for assistance\n");
+    // Every PIC->ESP message with a fixed length is held (HELD_MAX).
+    for (uint8_t index = 0; index < count; index++)
+    {
+        uint8_t zero[SML_MAX_PAYLOAD_BYTES] = {0};
+        const SmlMessage *m = &messages[index];
+
+        if ((m->direction & SML_FROM_PIC) == 0 || m->length == 0 ||
+            (m->class_id == SML_CLASS_CMD &&
+             (m->message_id == SML_CMD_USER || m->message_id == SML_CMD_RESPONSE)) ||
+            m->class_id == SML_CLASS_BOOT)
+        {
+            continue; // commands and answers are acted on; BOOT moves the link to the SPL
+        }
+        from++;
+        from_pic(m->class_id, m->message_id, zero);
+    }
+    for (uint8_t index = 0; index < count; index++)
+    {
+        const SmlMessage *m = &messages[index];
+
+        if ((m->direction & SML_FROM_PIC) != 0 && m->length != 0 && m->class_id != SML_CLASS_BOOT &&
+            !(m->class_id == SML_CLASS_CMD &&
+              (m->message_id == SML_CMD_USER || m->message_id == SML_CMD_RESPONSE)))
+        {
+            held += pic_link_get(m->class_id, m->message_id, NULL, 1000) ? 1 : 0;
+        }
+    }
+    CHECK(from >= 18 && held == from);
+    memset(&orbits, 0, sizeof(orbits));
+    orbits.held = 7;
+    from_pic(SML_CLASS_GNSS, SML_GNSS_ORBITS, &orbits);
+    CHECK(pic_link_get(SML_CLASS_GNSS, SML_GNSS_ORBITS, &orbits, 1000) && orbits.held == 7);
+    // CMD-ASSIST-RESPONSE: taken once per arrival.
+    (void)pic_link_take(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, &taken); // the zero one above
+    memset(&answer_in, 0, sizeof(answer_in));
+    answer_in.token = 0x4242;
+    answer_in.sequence = 3;
+    answer_in.accepted = 9;
+    from_pic(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, &answer_in);
+    CHECK(pic_link_take(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, &taken) && taken.token == 0x4242 &&
+          taken.sequence == 3 && taken.accepted == 9);
+    CHECK(!pic_link_take(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, &taken));
+    from_pic(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, &answer_in); // the same again (a repeat)
+    CHECK(pic_link_take(SML_CLASS_CMD, SML_CMD_ASSIST_RESPONSE, &taken));
+    // CMD-ASSIST goes as given (variable length, wire order).
+    {
+        uint8_t payload[20] = {0x00, 0x01, 0x12, 0x34, 0x00, 0x00, 0, 0, 0x6B, 0x2C, 0x3F, 0x00,
+                               0xB5, 0x62, 0x13, 0x00, 0, 0, 0, 0};
+        uint8_t frame[SML_MAX_FRAME_BYTES];
+        uint16_t length = sml_frame(SML_CLASS_CMD, SML_CMD_ASSIST, payload, sizeof payload, frame);
+
+        link_uart->tx.clear();
+        CHECK(pic_link_send_assist(payload, sizeof payload));
+        CHECK(link_uart->tx.size() == length && memcmp(link_uart->tx.data(), frame, length) == 0);
+        link_uart->tx.clear();
+    }
+    // The position hint: the link's token; its answer printed and kept.
+    {
+        SML_CMD_POSITION_HINT_PAYLOAD hint;
+        uint16_t token;
+        uint16_t status = 0;
+        uint16_t detail = 0;
+
+        memset(&hint, 0, sizeof(hint));
+        hint.latitude_e7 = 525000000;
+        hint.longitude_e7 = -12000000;
+        hint.accuracy_m = 38018;
+        hint.source = SML_HINT_GEOIP;
+        hint.token = 999; // ignored
+        console.out.clear();
+        token = pic_link_position_hint(&hint, &console);
+        collect();
+        CHECK(token != 0 && token != 999 && sent.size() == 1 && sent[0].class_id == SML_CLASS_CMD &&
+              sent[0].message_id == SML_CMD_POSITION_HINT);
+        {
+            const SML_CMD_POSITION_HINT_PAYLOAD *out = (const SML_CMD_POSITION_HINT_PAYLOAD *)sent[0].payload;
+            CHECK(out->token == token && out->latitude_e7 == 525000000 &&
+                  out->longitude_e7 == -12000000 && out->accuracy_m == 38018);
+        }
+        CHECK(!pic_link_answer(token, &status, &detail));
+        answer(token, SML_OPERATION_POSITION_HINT, SML_RESULT_NACK, SML_ERROR_STATE);
+        CHECK(pic_link_answer(token, &status, &detail) && status == SML_RESULT_NACK &&
+              detail == SML_ERROR_STATE);
+            CHECK(contains(console.out, "PIC position hint: NACK (state)"));
+        CHECK(!pic_link_answer(0, &status, &detail));
+    }
+}
+
 int main(void)
 {
     test_time_text();
@@ -1956,6 +2136,7 @@ int main(void)
     test_grammar();
     test_text_and_poll();
     test_telnet_login();
+    test_link_assist();
     printf("esp -v: a password never kept as what a console was doing\n");
     loop_timing_start(6000000);
     run("telnet login hunter2");

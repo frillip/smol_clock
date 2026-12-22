@@ -20,6 +20,7 @@
 #include <Arduino.h>
 #include <esp_timer.h>
 
+#include "src/assist/assist.h"
 #include "src/board.h"
 #include "src/console/commands.h"
 #include "src/console/console.h"
@@ -75,6 +76,7 @@ void setup()
     ntp_init();
     net_task_init(); // HTTPS off loop(): tzinfo's and the updater's (net_task.h)
     tzinfo_init(&Serial);
+    assist_init(&Serial); // GNSS assistance (assist/assist.h)
     watchdog_start();
     Serial.print("> ");
 }
@@ -145,6 +147,7 @@ void loop()
     TIMED("ntp", ntp_service(network_up));
     TIMED("ntp_report", service_ntp_report());
     TIMED("tzinfo", tzinfo_service(network_up));
+    TIMED("assist", assist_service(network_up));
     TIMED("leap", leap_service());
     TIMED("net_status", net_status_service());
     TIMED("updater_poll", updater_poll(network_up));

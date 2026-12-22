@@ -51,6 +51,10 @@ static void build(SML_STAT_NET_PAYLOAD *net)
         flags |= SML_NET_TZINFO_VALID;
         net->tzinfo_updated_utc = tzinfo_updated_utc();
     }
+    if (user_prefs_assist.remote)
+    {
+        flags |= SML_NET_ASSIST_ENABLED;
+    }
     if (user_prefs.fields.telnet.flags.enabled)
     {
         flags |= SML_NET_TELNET_ENABLED;

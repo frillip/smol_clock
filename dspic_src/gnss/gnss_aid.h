@@ -16,8 +16,8 @@
  *                        own NAV-TIMELS, else -128 (unknown).
  *
  * When: GNSS_AID_START_WAIT_MS after the receiver is identified at start if
- * it has no fix by then; after any "gnss reset"; on "gnss aid". Automatic
- * aiding ("gnss aid on|off", on by default, kept in the record below)
+ * it has no fix by then; after any "gnss reset"; on "assist local now". Automatic
+ * aiding ("assist local on|off", on by default, kept in the record below)
  * covers the first two.
  * Never while the receiver has a fix, but on command. The position goes
  * only if one is recorded, the time only if the clock has a bound (time
@@ -38,7 +38,7 @@
  * it, or when the accuracy is under half the recorded one: so normally once
  * per site, not at every start. Kept in the settings store (settings.h)
  * with the on/off, through main.c, which hands the record over at start and
- * takes each change. "gnss position forget" drops the position.
+ * takes each change. "assist position forget" drops the position.
  *
  * Portable: no hardware, for the host tests.
  */
@@ -80,7 +80,7 @@ typedef struct
 } GnssPosition;
 
 // What the store keeps for aiding: the position, and whether aiding is
-// automatic ("gnss aid on|off", on by default).
+// automatic ("assist local on|off", on by default).
 typedef struct
 {
     GnssPosition position;
@@ -154,7 +154,7 @@ void gnss_aid_set_automatic(GnssAid *aid, bool automatic);
 // Sends at the next epoch (gnss_aid_due()), whatever the fix for a command;
 // after a reset, not before GNSS_AID_RESET_WAIT_MS.
 void gnss_aid_request(GnssAid *aid, GnssAidWhy why, uint32_t now_ms);
-// "gnss position forget": the record dropped; true if there was one.
+// "assist position forget": the record dropped; true if there was one.
 bool gnss_aid_forget(GnssAid *aid);
 
 /* Each pass. identified: the receiver identified (detection confirmed).

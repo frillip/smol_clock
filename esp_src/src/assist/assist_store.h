@@ -1,0 +1,135 @@
+#ifndef ASSIST_STORE_H
+#define ASSIST_STORE_H
+
+/*
+ * smol_assist's /assist response (content=ubx), read as it arrives into a
+ * store of MGA frames (portable, host-tested). Each record is checked as the
+ * PIC will check it, and kept only if the receiver family can take it:
+ *
+ *   - its base64 decodes to one whole UBX frame: sync, class 0x13, the
+ *     system's MGA ID, the declared length, the checksum, at most
+ *     ASSIST_FRAME_MAX bytes;
+ *   - an ephemeris is type 1 and names the record's satellite; a parameter
+ *     set is its kind's type (UTC 5, iono 6, time offset 3);
+ *   - its window: valid_until after valid_from;
+ *   - the family: BeiDou above svId 37 dropped (M9 and F10 take 1 to 37),
+ *     GLONASS dropped for an F10 (no MGA-GLO).
+ *
+ * The response as a whole: version 1, generated and expires present, and
+ * generated within ASSIST_STALE_S of the clock's UTC (the API's obligation:
+ * a cached or replayed response is not used). An error object
+ * ({"error": {"code": ...}}) keeps its code.
+ *
+ * The store's items are the caller's (malloc'd for a fetch, freed at
+ * expires). While a fetch feeds it from the network task, loop() leaves it
+ * alone: nothing is read until assist_store_finish().
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "assist_json.h"
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+#define ASSIST_FRAME_MAX      96U  // SML_ASSIST_FRAME_MAX: MGA-BDS-EPH, the longest
+#define ASSIST_STALE_S        600U // generated this far from our UTC: not used
+#define ASSIST_STORE_CAPACITY 160U // M9, no position: ~125 at most (estimated)
+
+    // In the API's injection order.
+    typedef enum
+    {
+        ASSIST_SYSTEM_GPS,
+        ASSIST_SYSTEM_GALILEO,
+        ASSIST_SYSTEM_BEIDOU,
+        ASSIST_SYSTEM_QZSS,
+        ASSIST_SYSTEM_GLONASS,
+        ASSIST_SYSTEMS,
+    } AssistSystem;
+
+    // Within a system, in injection order.
+    typedef enum
+    {
+        ASSIST_KIND_UTC,
+        ASSIST_KIND_TIME_OFFSET,
+        ASSIST_KIND_IONO,
+        ASSIST_KIND_EPHEMERIS,
+        ASSIST_KINDS,
+    } AssistKind;
+
+    typedef struct
+    {
+        uint32_t valid_from;
+        uint32_t valid_until;
+        uint8_t system; // AssistSystem
+        uint8_t kind;   // AssistKind
+        uint8_t sv;     // ephemerides; 0 for parameters
+        uint8_t length; // of frame
+        uint8_t frame[ASSIST_FRAME_MAX];
+    } AssistItem;
+
+    typedef enum
+    {
+        ASSIST_PARSE_OK,
+        ASSIST_PARSE_JSON,    // not JSON, or cut short (json.result)
+        ASSIST_PARSE_ERROR,   // the server's error object (error_code)
+        ASSIST_PARSE_VERSION, // not version 1
+        ASSIST_PARSE_MISSING, // no generated or expires
+        ASSIST_PARSE_STALE,   // generated too far from our UTC
+    } AssistParseResult;
+
+    typedef struct
+    {
+        AssistItem *items;
+        uint16_t capacity;
+        uint16_t count;
+        uint8_t family; // SML_GNSS_FAMILY_*
+        uint32_t version;
+        uint32_t generated;
+        uint32_t expires;
+        uint32_t refresh_after;
+        bool have_location;
+        int32_t lat_e7;
+        int32_t lon_e7;
+        uint32_t radius_m;
+        char error_code[32];
+        // Records not kept, by why.
+        uint16_t bad;        // frame or window failed its checks
+        uint16_t not_taken;  // the family cannot take it
+        uint16_t full;       // no room left
+        uint16_t duplicates; // a second record for one satellite or set
+        // Reading.
+        AssistJson json;
+        AssistItem pending;
+        bool pending_ubx;  // a frame decoded into pending
+        bool pending_bad;  // ... or its base64 or frame failed
+        bool pending_from; // valid_from read
+        bool pending_until;
+    } AssistStore;
+
+    void assist_store_start(AssistStore *store, AssistItem *items, uint16_t capacity,
+                            uint8_t family);
+    // Body bytes as they come (a net task sink). False on a JSON error.
+    bool assist_store_feed(AssistStore *store, const char *data, size_t length);
+    AssistParseResult assist_store_finish(AssistStore *store, uint32_t utc_now);
+    const char *assist_parse_result_name(AssistParseResult result);
+
+    // One UBX frame checked: true with its MGA ID and payload type. For the
+    // store, and the tests.
+    bool assist_frame_check(const uint8_t *frame, size_t length, uint8_t *mga_id, uint8_t *type);
+    // base64 to bytes: false if malformed or longer than size.
+    bool assist_base64_decode(const char *text, size_t length, uint8_t *out, size_t size,
+                              size_t *out_length);
+
+    const char *assist_system_name(uint8_t system); // "GPS", "Galileo", ...
+    const char *assist_kind_name(uint8_t kind);     // "UTC", "time offset", "iono", "ephemeris"
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // ASSIST_STORE_H

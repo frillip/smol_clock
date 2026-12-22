@@ -21,16 +21,25 @@
 #define TIME_TIMEOUT_US    10000000LL
 #define REQUEST_TIMEOUT_MS 5000U
 #define PENDING_MAX        8
-#define HELD_MAX           20 // every PIC->ESP message, with room
+#define HELD_MAX           24 // every PIC->ESP message (22 in 2.17), with room
+#define ANSWERS_KEPT       4  // final answers kept for pic_link_answer()
 
 typedef struct
 {
     uint8_t class_id;
     uint8_t message_id;
     bool valid;
+    bool fresh; // not yet taken by pic_link_take()
     uint32_t received_ms;
     uint8_t payload[SML_MAX_PAYLOAD_BYTES]; // native (decoded) form
 } Held;
+
+typedef struct
+{
+    uint16_t token; // 0: none
+    uint16_t status;
+    uint16_t detail;
+} Answer;
 
 typedef struct
 {
@@ -67,6 +76,8 @@ static bool link_held; // pic_link_hold(): an SPL update waits on the applicatio
 static PicTime pic_time;
 static Settings settings;
 static uint16_t next_token = 1;
+static Answer answers[ANSWERS_KEPT];
+static uint8_t next_answer;
 static uint32_t last_byte_ms;
 static uint32_t last_frame_ms;
 static uint32_t last_service_ms;
@@ -333,6 +344,10 @@ static void handle_response(const SML_CMD_RESPONSE_PAYLOAD *response)
         }
         else
         {
+            answers[next_answer].token = slot->token;
+            answers[next_answer].status = response->status;
+            answers[next_answer].detail = response->detail;
+            next_answer = (uint8_t)((next_answer + 1U) % ANSWERS_KEPT);
             slot->token = 0; // final answer
             if (slot->command == SML_OPERATION_SETTINGS_WRITE)
             {
@@ -503,7 +518,11 @@ static void handle_frame(const SmlFrame *frame)
         {
             handle_response((const SML_CMD_RESPONSE_PAYLOAD *)native);
         }
-        return;
+        if (frame->message_id != SML_CMD_ASSIST_RESPONSE)
+        {
+            return;
+        }
+        stats.assist_answers++; // held below, for pic_link_take() (assist.cpp)
     }
     if (frame->class_id == SML_CLASS_TIME && frame->message_id == SML_TIME_AUTH)
     {
@@ -527,6 +546,7 @@ static void handle_frame(const SmlFrame *frame)
         memcpy(slot->payload, native, message->length);
         slot->received_ms = millis();
         slot->valid = true;
+        slot->fresh = true;
     }
 }
 
@@ -733,6 +753,64 @@ bool pic_link_get(uint8_t class_id, uint8_t message_id, void *native, uint32_t m
         memcpy(native, slot->payload, message->length);
     }
     return true;
+}
+
+bool pic_link_take(uint8_t class_id, uint8_t message_id, void *native)
+{
+    Held *slot = find_held(class_id, message_id, false);
+    const SmlMessage *message = sml_message(class_id, message_id);
+
+    if (slot == NULL || message == NULL || !slot->fresh)
+    {
+        return false;
+    }
+    slot->fresh = false;
+    memcpy(native, slot->payload, message->length);
+    return true;
+}
+
+bool pic_link_answer(uint16_t token, uint16_t *status, uint16_t *detail)
+{
+    int index;
+
+    for (index = 0; index < ANSWERS_KEPT; index++)
+    {
+        if (token != 0 && answers[index].token == token)
+        {
+            *status = answers[index].status;
+            *detail = answers[index].detail;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pic_link_send_assist(const uint8_t *payload, uint16_t length)
+{
+    if (in_spl || link_held)
+    {
+        stats.held_back++;
+        return false;
+    }
+    pic_link_send_wire(SML_CLASS_CMD, SML_CMD_ASSIST, payload, length); // WIRE: built big-endian
+    stats.assist_sent++;
+    return true;
+}
+
+uint16_t pic_link_position_hint(const SML_CMD_POSITION_HINT_PAYLOAD *hint, Stream *reply_to)
+{
+    SML_CMD_POSITION_HINT_PAYLOAD sent = *hint;
+    Pending *slot;
+
+    if (in_spl || link_held)
+    {
+        stats.held_back++;
+        return 0;
+    }
+    slot = take_slot(SML_OPERATION_POSITION_HINT, 0, reply_to, false);
+    sent.token = slot->token;
+    pic_link_send(SML_CLASS_CMD, SML_CMD_POSITION_HINT, &sent);
+    return sent.token;
 }
 
 bool pic_link_time(PicTime *time)

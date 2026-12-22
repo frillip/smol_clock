@@ -215,15 +215,15 @@ void gnss_aid_epoch(const GnssAidClock *clock, uint32_t now_ms);
 // The aiding record from the store, at start (main.c).
 void gnss_set_aid_record(const GnssAidRecord *record);
 // A record for the store, once, after any change: a new position, none
-// (position.valid false) after "gnss position forget", aiding on or off.
+// (position.valid false) after "assist position forget", aiding on or off.
 bool gnss_take_aid_record(GnssAidRecord *record);
 
 typedef enum
 {
-    GNSS_AID_SEND = 0, // "gnss aid"
+    GNSS_AID_SEND = 0, // "assist local now"
     GNSS_AID_ON,
     GNSS_AID_OFF,
-    GNSS_AID_FORGET, // "gnss position forget"
+    GNSS_AID_FORGET, // "assist position forget"
 } GnssAidCommand;
 // Prints what it did. GNSS_SETUP_NO_RECEIVER for SEND without a receiver
 // identified, GNSS_SETUP_BUSY while a setup operation runs.

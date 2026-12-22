@@ -16,6 +16,7 @@
 #define OFFS_KEY  "NTP_OFFS"
 #define TCO_KEY   "ESP_TCOMP"
 #define ZONE_KEY  "TZ_ZONE"
+#define ASSIST_KEY "ASSIST"
 
 UserPrefs user_prefs;
 UserPrefsNtp user_prefs_ntp;
@@ -26,6 +27,7 @@ int32_t user_prefs_wifi_enabled;
 int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
 UserPrefsTcomp user_prefs_esp_tcomp;
 char user_prefs_tz_zone[TZ_ZONE_SIZE];
+UserPrefsAssist user_prefs_assist;
 
 static Preferences store;
 static UserPrefs saved; // as last loaded or saved, to tell what is unsaved
@@ -37,6 +39,7 @@ static int32_t saved_wifi;
 static int32_t saved_offset_us[NTP_SERVERS + 1];
 static UserPrefsTcomp saved_tcomp;
 static char saved_zone[TZ_ZONE_SIZE];
+static UserPrefsAssist saved_assist;
 
 
 // On, nothing set, nothing learnt.
@@ -48,6 +51,14 @@ static void tcomp_defaults(void)
     user_prefs_esp_tcomp.learnt_estimates = 0;
 }
 static const char *const ntp_defaults[NTP_SERVERS] = NTP_SERVER_DEFAULTS;
+
+static void assist_defaults(void)
+{
+    memset(&user_prefs_assist, 0, sizeof(user_prefs_assist));
+    user_prefs_assist.remote = ASSIST_REMOTE_DEFAULT;
+    user_prefs_set_string(user_prefs_assist.server, ASSIST_SERVER_DEFAULT);
+    user_prefs_set_string(user_prefs_assist.path, ASSIST_PATH_DEFAULT);
+}
 
 void user_prefs_set_string(char *field, const char *value)
 {
@@ -130,6 +141,7 @@ void user_prefs_reset(void)
     user_prefs_wifi_enabled = WIFI_ENABLED_DEFAULT;
     memset(user_prefs_ntp_offset_us, 0, sizeof(user_prefs_ntp_offset_us));
     memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone));
+    assist_defaults();
     // The defaults keep what was learnt: it is this clock's, not a setting.
     user_prefs_esp_tcomp.enabled = 1;
     user_prefs_esp_tcomp.set_ppb_per_c = TEMP_COMP_NOT_SET;
@@ -197,6 +209,10 @@ static unsigned repair(Stream *output)
            "rtzinfo.gnss_accuracy", p->fields.rtzinfo.gnss_accuracy = TZINFO_GNSS_ACCURACY_DEFAULT);
     REPAIR(user_prefs_tz_zone[0] == '\0' || user_prefs_tz_zone_valid(user_prefs_tz_zone), "tz.zone",
            memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone)));
+    REPAIR((user_prefs_assist.remote == 0 || user_prefs_assist.remote == 1) &&
+               string_ok(user_prefs_assist.server) && user_prefs_assist.server[0] != '\0' &&
+               string_ok(user_prefs_assist.path) && user_prefs_assist.path[0] == '/',
+           "assist", assist_defaults());
     REPAIR(string_ok(p->fields.updater.server) && p->fields.updater.server[0] != '\0',
            "updater.server",
            user_prefs_set_string(p->fields.updater.server, UPDATER_SERVER_DEFAULT));
@@ -262,6 +278,12 @@ void user_prefs_init(Stream *output)
     {
         store.getBytes(ZONE_KEY, user_prefs_tz_zone, sizeof(user_prefs_tz_zone));
     }
+    // Not stored (older firmware) or another size: the defaults (remote off).
+    assist_defaults();
+    if (store.getBytesLength(ASSIST_KEY) == sizeof(user_prefs_assist))
+    {
+        store.getBytes(ASSIST_KEY, &user_prefs_assist, sizeof(user_prefs_assist));
+    }
     stored_ntp = store.getBytesLength(NTP_KEY);
     if (stored_ntp == sizeof(user_prefs_ntp))
     {
@@ -307,6 +329,7 @@ void user_prefs_init(Stream *output)
     memcpy(saved_offset_us, user_prefs_ntp_offset_us, sizeof(saved_offset_us));
     saved_tcomp = user_prefs_esp_tcomp;
     memcpy(saved_zone, user_prefs_tz_zone, sizeof(saved_zone));
+    saved_assist = user_prefs_assist;
 }
 
 
@@ -318,7 +341,8 @@ bool user_prefs_unsaved(void)
            saved_ipv6 != user_prefs_wifi_ipv6 || saved_wifi != user_prefs_wifi_enabled ||
            memcmp(saved_offset_us, user_prefs_ntp_offset_us, sizeof(saved_offset_us)) != 0 ||
            memcmp(&saved_tcomp, &user_prefs_esp_tcomp, sizeof(saved_tcomp)) != 0 ||
-           memcmp(saved_zone, user_prefs_tz_zone, sizeof(saved_zone)) != 0;
+           memcmp(saved_zone, user_prefs_tz_zone, sizeof(saved_zone)) != 0 ||
+           memcmp(&saved_assist, &user_prefs_assist, sizeof(saved_assist)) != 0;
 }
 
 
@@ -334,8 +358,10 @@ void user_prefs_save(void)
     store.putBytes(OFFS_KEY, user_prefs_ntp_offset_us, sizeof(user_prefs_ntp_offset_us));
     store.putBytes(TCO_KEY, &user_prefs_esp_tcomp, sizeof(user_prefs_esp_tcomp));
     store.putBytes(ZONE_KEY, user_prefs_tz_zone, sizeof(user_prefs_tz_zone));
+    store.putBytes(ASSIST_KEY, &user_prefs_assist, sizeof(user_prefs_assist));
     store.end();
     memcpy(saved_zone, user_prefs_tz_zone, sizeof(saved_zone));
+    saved_assist = user_prefs_assist;
     saved = user_prefs;
     saved_ntp = user_prefs_ntp;
     saved_asymmetry_us = user_prefs_ntp_asymmetry_us;
@@ -419,6 +445,8 @@ void user_prefs_print(Stream *output)
     {
         output->printf("OFF\n");
     }
+    output->printf("  GNSS assistance: remote %s, https://%s%s\n", user_prefs_assist.remote ? "ON" : "OFF",
+                   user_prefs_assist.server, user_prefs_assist.path);
     output->printf("  Wi-Fi: %s, IPv6 %s\n", user_prefs_wifi_enabled ? "ON" : "OFF",
                    user_prefs_wifi_ipv6 ? "ON" : "OFF");
     output->printf("  Telnet: start-up %s, port %u\n",

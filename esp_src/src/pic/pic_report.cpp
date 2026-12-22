@@ -24,6 +24,7 @@ static const Name commands[] = {
     {SML_USER_GNSS, "GNSS"},
     {SML_USER_OSC_K, "OSC_K"},
     {SML_OPERATION_SETTINGS_WRITE, "settings"},
+    {SML_OPERATION_POSITION_HINT, "position hint"},
     {SML_USER_ESP_SAVE, "ESP_SAVE"},
     {SML_USER_ESP_DEFAULTS, "ESP_DEFAULTS"},
     {SML_USER_ESP_RESET, "ESP_RESET"},

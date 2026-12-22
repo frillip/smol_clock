@@ -6,6 +6,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "../assist/assist.h"
 #include "../net/app_image.h"
 #include "../net/telnet.h"
 #include "../net/telnet_auth.h"
@@ -1152,34 +1153,6 @@ static void gnss_reset(Stream *output, const Entry *entry, const Value *value)
     request_pic(output, SML_USER_GNSS, SML_GNSS_RESET_HOT + (uint32_t)value->choice, false);
 }
 
-// Aiding the receiver (the PIC's gnss_aid.h): its recorded position and the
-// time, now; on|off: at start and after a reset. Answered once done; what is
-// sent, and the receiver's answers, are the PIC's text.
-static void gnss_aid(Stream *output, const Entry *entry, const Value *value)
-{
-    (void)entry;
-    if (value->given && value->choice < 0)
-    {
-        output->printf("gnss aid [on|off]\n");
-        return;
-    }
-    // WIRE: the choices in SML_GNSS_AID_ON, _OFF order.
-    request_pic(output, SML_USER_GNSS,
-                value->given ? SML_GNSS_AID_ON + (uint32_t)value->choice : SML_GNSS_AID, false);
-}
-
-static void gnss_position(Stream *output, const Entry *entry, const Value *value)
-{
-    (void)entry;
-    if (!value->given || value->choice < 0)
-    {
-        // The position itself is in "gnss -v".
-        output->printf("gnss position forget\n");
-        return;
-    }
-    request_pic(output, SML_USER_GNSS, SML_GNSS_POSITION_FORGET, false);
-}
-
 // What ephemerides the receiver holds (the PIC polls its NAV-ORB): the
 // PIC's text, when the receiver answers.
 static void gnss_orb(Stream *output, const Entry *entry, const Value *value)
@@ -1196,12 +1169,113 @@ static const Entry gnss_entries[] = {
     // WIRE: the choices in SML_GNSS_RESET_* order.
     {"reset", VALUE_CHOICE, "hot warm cold", 0, 0, "hot|warm|cold",
      "Restart its GNSS: hot keeps all, warm forgets ephemeris, cold everything", gnss_reset},
-    {"aid", VALUE_CHOICE, "on off", 0, 0, "[on|off]",
-     "Send it the position and time now; on|off: at start and after a reset", gnss_aid},
-    {"position", VALUE_CHOICE, "forget", 0, 0, "forget",
-     "Forget the recorded position (a clock moved far)", gnss_position},
     {"orb", VALUE_NONE, NULL, 0, 0, "", "What ephemerides it holds, per satellite (NAV-ORB)",
      gnss_orb},
+};
+
+// ---- GNSS assistance ------------------------------------------------------------
+// Local: the PIC's own time and recorded position (gnss_aid.h there, its
+// setting). Remote: smol_assist's orbit data, sent by the ESP (assist.h).
+
+static void bare_assist(Stream *output, bool verbose)
+{
+    assist_print(output, verbose);
+}
+
+static void assist_local(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (!value->given)
+    {
+        assist_print(output, false);
+        return;
+    }
+    if (value->choice < 0)
+    {
+        output->printf("assist local on|off|now\n");
+        return;
+    }
+    // WIRE: on, off in SML_GNSS_AID_ON, _OFF order; now is SML_GNSS_AID.
+    request_pic(output, SML_USER_GNSS,
+                value->choice == 2 ? SML_GNSS_AID : SML_GNSS_AID_ON + (uint32_t)value->choice, false);
+}
+
+static void assist_remote(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (value->given && value->choice < 0)
+    {
+        output->printf("assist remote on|off|now\n");
+        return;
+    }
+    if (value->given && value->choice == 2)
+    {
+        (void)assist_remote_now(output);
+        return;
+    }
+    if (value->given)
+    {
+        assist_set_remote(value->choice == 0);
+    }
+    output->printf("assist remote: %s\n", on_off(user_prefs_assist.remote != 0));
+}
+
+static void assist_server(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (value->given)
+    {
+        assist_set_server(value->text);
+    }
+    output->printf("assist server: %s\n", user_prefs_assist.server);
+}
+
+static void assist_path(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (value->given)
+    {
+        if (value->text[0] != '/')
+        {
+            output->printf("assist path: starts with /\n");
+            return;
+        }
+        assist_set_path(value->text);
+    }
+    output->printf("assist path: %s\n", user_prefs_assist.path);
+}
+
+static void assist_position(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    if (!value->given || value->choice < 0)
+    {
+        // The position itself is in "assist -v" and "gnss -v".
+        output->printf("assist position forget\n");
+        return;
+    }
+    request_pic(output, SML_USER_GNSS, SML_GNSS_POSITION_FORGET, false);
+}
+
+static void assist_orb(Stream *output, const Entry *entry, const Value *value)
+{
+    (void)entry;
+    (void)value;
+    assist_print_orb(output);
+}
+
+static const Entry assist_entries[] = {
+    // WIRE: on, off in SML_GNSS_AID_ON, _OFF order.
+    {"local", VALUE_CHOICE, "on off now", 0, 0, "on|off|now",
+     "The PIC's time and position at start and after a reset; now: send them now", assist_local},
+    {"remote", VALUE_CHOICE, "on off now", 0, 0, "on|off|now",
+     "Orbit data from the assistance server; now: fetch and send now", assist_remote},
+    {"server", VALUE_TEXT, NULL, 0, 0, "<host>", "Assistance server", assist_server},
+    {"path", VALUE_TEXT, NULL, 0, 0, "<path>", "Assistance path", assist_path},
+    {"position", VALUE_CHOICE, "forget", 0, 0, "forget",
+     "Forget the recorded position (a clock moved far)", assist_position},
+    {"orb", VALUE_NONE, NULL, 0, 0, "", "What the receiver holds, what the ESP holds, what would go",
+     assist_orb},
 };
 
 // The PIC's light sensor and BME280.
@@ -2193,6 +2267,8 @@ static const Noun nouns[] = {
     {"rtc", "The RTC", bare_rtc, ENTRIES(rtc_entries)},
     {"osc", "The PIC's oscillator", bare_osc, ENTRIES(osc_entries)},
     {"gnss", "The GNSS receiver", bare_gnss, ENTRIES(gnss_entries)},
+    {"assist", "GNSS assistance: the PIC's own (local), the server's (remote)", bare_assist,
+     ENTRIES(assist_entries)},
     {"sensors", "The light sensor and the BME280", bare_sensors, NO_ENTRIES},
     {"sources", "The PIC's time sources, ranked", bare_sources, NO_ENTRIES},
     {"debug", "The PIC's debug output", bare_debug, ENTRIES(debug_entries)},
@@ -2233,7 +2309,7 @@ static bool needs_login(const Noun *noun, const Entry *entry, const Value *value
     static const char *const open_actions[][2] = {
         {"pic", "stored"}, {"pic", "boot"},     {"ntp", "tracking"},  {"ntp", "sync"},
         {"ntp", "gnss"},
-        {"wifi", "scan"},  {"update", "check"}, {"telnet", "login"},
+        {"wifi", "scan"},  {"update", "check"}, {"telnet", "login"}, {"assist", "orb"},
     };
     size_t index;
 
@@ -2669,6 +2745,14 @@ uint16_t commands_from_pic(uint16_t command, uint32_t argument, uint16_t *detail
                 return SML_RESULT_NACK;
             }
             user_prefs.fields.updater.flags.auto_enabled = argument != 0 ? 1 : 0;
+            return SML_RESULT_ACK;
+        case SML_USER_ESP_ASSIST_REMOTE:
+            if (argument > 1)
+            {
+                *detail = SML_ERROR_ARGUMENT;
+                return SML_RESULT_NACK;
+            }
+            assist_set_remote(argument != 0);
             return SML_RESULT_ACK;
         case SML_USER_ESP_UPDATE_INSTALL:
             if (updater_is_running())
