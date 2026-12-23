@@ -254,11 +254,19 @@ host. Apache appends the client's address to `X-Forwarded-For`. With
 `TZINFO_TRUST_PROXY=1` the service takes the last address in the header, the
 one Apache added, so nothing more is needed.
 
+Apache's usual access log keeps each request line whole, query string and
+all, and the query holds the caller's rounded position. The example ends
+with the lines that log the API's requests by path alone (`%U`), in place of
+the virtual host's own `CustomLog`.
+
 ### nginx
 
 The supplied example proxies the same API prefix to the Unix socket and
 sets `X-Forwarded-For` to `$remote_addr`. The service takes the last address
 in that header, so appending instead would work as well.
+
+It also logs the API's requests by path alone (`$uri`), not the whole
+request line, whose query holds the caller's rounded position.
 
 TLS/certificate paths in the example must be changed to match the host.
 

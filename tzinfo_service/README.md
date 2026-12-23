@@ -27,7 +27,7 @@ Around a supplied position, the four corners of its rounding cell are looked up 
 
 `tzinfo_service.py` holds the service and `create_app()`, the Flask application factory. Importing it starts nothing, so the tests can. `wsgi.py` is the production entry point (`wsgi:app`), run by Gunicorn as `www-data` on a Unix socket behind Apache or nginx, which terminate HTTPS. No process of it runs as root or listens on a TCP port.
 
-The MaxMind GeoLite2 City database is kept up to date by `geoipupdate` on a timer, and the service picks up a new one without a restart, keeping the one it has if the new one will not open. Logs go to the journal (`journalctl -u smol-clock-tzinfo.service`). At INFO level they never hold a caller's coordinates or address.
+The MaxMind GeoLite2 City database is kept up to date by `geoipupdate` on a timer, and the service picks up a new one without a restart, keeping the one it has if the new one will not open. Logs go to the journal (`journalctl -u smol-clock-tzinfo.service`). At INFO level they never hold a caller's coordinates or address. Gunicorn's access log in the supplied unit leaves out the query string, where the coordinates are, and so do the example proxy configurations.
 
 ## Settings
 

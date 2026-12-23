@@ -16,7 +16,10 @@ Environment=TZINFO_LEAP_SECONDS=/usr/share/zoneinfo/leap-seconds.list
 RuntimeDirectory=smol-clock-tzinfo
 RuntimeDirectoryMode=0750
 UMask=0007
-ExecStart=/opt/smol-clock-tzinfo/.venv/bin/gunicorn --workers 2 --bind unix:/run/smol-clock-tzinfo/gunicorn.sock --umask 0007 --access-logfile - --error-logfile - wsgi:app
+# The access log leaves out the query string (%(U)s is the path alone): a
+# request's query holds the caller's rounded position. %% is systemd's
+# escape for a literal %.
+ExecStart=/opt/smol-clock-tzinfo/.venv/bin/gunicorn --workers 2 --bind unix:/run/smol-clock-tzinfo/gunicorn.sock --umask 0007 --access-logfile - --access-logformat '"%%(m)s %%(U)s" %%(s)s %%(b)s %%(L)s' --error-logfile - wsgi:app
 Restart=on-failure
 RestartSec=2
 

@@ -179,4 +179,4 @@ Behind a reverse proxy, set `TZINFO_TRUST_PROXY=1` and the address is taken from
 
 The address is looked up for every request without `zone`: for the zone itself in `geoip` mode, and for `geoip_mismatch` in `gnss` mode, where an address that cannot be located simply gives `false`.
 
-At INFO level the log records the source and zone of each request, never the coordinates or the address. Those are logged at DEBUG only.
+At INFO level the log records the source and zone of each request, never the coordinates or the address. Those are logged at DEBUG only. Gunicorn's access log, as the supplied unit sets it, and the example proxies' access logs record each request's path without its query string, so they hold no coordinates either. The proxy's log still holds the address, as for any site it serves.
