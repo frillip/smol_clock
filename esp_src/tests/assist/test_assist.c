@@ -114,8 +114,33 @@ static void test_json(void)
     CHECK(parse_all("{\"a\": \"\\q\"}", &whole, 0) == ASSIST_JSON_SYNTAX);
     CHECK(parse_all("{\"a\": \"line\nbreak\"}", &whole, 0) == ASSIST_JSON_SYNTAX);
     CHECK(parse_all("[[[[[[[[1]]]]]]]]", &whole, 0) == ASSIST_JSON_OK); // 8 deep: the limit
-    CHECK(parse_all("[[[[[[[[[1]]]]]]]]]", &whole, 0) == ASSIST_JSON_TOO_DEEP);
-    CHECK(parse_all("{\"a_key_that_is_far_too_long\": 1}", &whole, 0) == ASSIST_JSON_KEY_TOO_LONG);
+    // Past the limits the reader carries on: a member the service adds later
+    // must not stop every clock. Deeper than 8: skipped whole, nothing in it
+    // reported, its strings' brackets not counted.
+    CHECK(parse_all("[[[[[[[[[1]]]]]]]]]", &whole, 0) == ASSIST_JSON_OK && whole.used == 0);
+    CHECK(parse_all("{\"a\": [[[[[[[{\"x\": \"]}\\\"[\", \"y\": [1, {}]}]]]]]]], \"b\": 2}", &whole,
+                    1) == ASSIST_JSON_OK &&
+          strcmp(whole.log, "N .b 2|END  |") == 0);
+    CHECK(parse_all("[[[[[[[[[1}]]]]]]]]", &whole, 0) == ASSIST_JSON_SYNTAX);
+    {
+        char deep[100];
+
+        // 8 kept and 32 skipped; one more is too deep.
+        memset(deep, 0, sizeof(deep));
+        memset(deep, '[', 40);
+        memset(deep + 40, ']', 40);
+        CHECK(parse_all(deep, &whole, 0) == ASSIST_JSON_OK);
+        memset(deep, 0, sizeof(deep));
+        memset(deep, '[', 41);
+        memset(deep + 41, ']', 41);
+        CHECK(parse_all(deep, &whole, 0) == ASSIST_JSON_TOO_DEEP);
+        CHECK(parse_all("[[[[[[[[[1]]]]]]]]", &whole, 0) == ASSIST_JSON_UNFINISHED);
+    }
+    // A key too long: read as empty, so it matches nothing; what follows reads.
+    CHECK(parse_all("{\"a_key_that_is_far_too_long\": {\"x\": 1}, \"b\": 2}", &whole, 1) ==
+              ASSIST_JSON_OK &&
+          strcmp(whole.log, "N ..x 1|END . |N .b 2|END  |") == 0);
+    CHECK(parse_all("{\"a_key_that_is_far_too_long\": 1,}", &whole, 0) == ASSIST_JSON_SYNTAX);
     {
         char longer[400];
 
@@ -256,6 +281,45 @@ static void test_store(void)
     CHECK(load(&store, compact, compact_length, 512, SML_GNSS_FAMILY_M9, 1797879427UL, 160) ==
               ASSIST_PARSE_OK &&
           store.count > 50 && store.bad == 0);
+    {
+        // Members a later service might add: a long key, nesting past 8, a
+        // system not known, a field in a record. Nothing changes.
+        static const char top[] =
+            "\"a_future_member_with_a_long_name\": {\"x\": [[[[[[[[1]]]]]]]]}, ";
+        static const char system[] =
+            "\"a_new_system_with_a_long_name\": {\"ephemeris\": [{\"sv\": 1, \"ubx\": \"AAAA\"}]}, "
+            "\"irn\": {\"ephemeris\": [{\"sv\": 1, \"ubx\": \"AAAA\"}]}, ";
+        static const char field[] = "\"a_future_field_with_a_long_name\": {\"d\": [[[[1]]]]}, ";
+        char *future = malloc(length + sizeof(top) + sizeof(system) + sizeof(field));
+        const char *gnss = strstr(pretty, "\"gnss\"");
+        const char *in_gnss = gnss != NULL ? strchr(gnss, '{') + 1 : NULL;
+        const char *sv = in_gnss != NULL ? strstr(in_gnss, "\"sv\"") : NULL;
+        const char *open = strchr(pretty, '{') + 1;
+        size_t used = 0;
+
+        CHECK(future != NULL && in_gnss != NULL && sv != NULL);
+        if (future != NULL && in_gnss != NULL && sv != NULL)
+        {
+            memcpy(future, pretty, (size_t)(open - pretty));
+            used = (size_t)(open - pretty);
+            memcpy(future + used, top, sizeof(top) - 1U);
+            used += sizeof(top) - 1U;
+            memcpy(future + used, open, (size_t)(in_gnss - open));
+            used += (size_t)(in_gnss - open);
+            memcpy(future + used, system, sizeof(system) - 1U);
+            used += sizeof(system) - 1U;
+            memcpy(future + used, in_gnss, (size_t)(sv - in_gnss));
+            used += (size_t)(sv - in_gnss);
+            memcpy(future + used, field, sizeof(field) - 1U);
+            used += sizeof(field) - 1U;
+            memcpy(future + used, sv, length - (size_t)(sv - pretty));
+            used += length - (size_t)(sv - pretty);
+            CHECK(load(&store, future, used, 1, SML_GNSS_FAMILY_M9, PRETTY_GENERATED, 160) ==
+                      ASSIST_PARSE_OK &&
+                  store.count == 63 && store.bad == 0 && store.not_taken == 1);
+        }
+        free(future);
+    }
     // TRUST: generated more than 10 min from our UTC, either way.
     CHECK(load(&store, pretty, length, 1460, SML_GNSS_FAMILY_M9, PRETTY_GENERATED + 601, 160) ==
           ASSIST_PARSE_STALE);

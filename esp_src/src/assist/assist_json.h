@@ -16,10 +16,16 @@
  *
  * Limits, for what smol_assist sends with room to spare: nesting
  * ASSIST_JSON_DEPTH deep, keys ASSIST_JSON_KEY_BYTES - 1 long, scalars
- * ASSIST_JSON_TEXT_BYTES - 1 long. A longer key is an error. A longer scalar
- * is reported cut short, with truncated set, and the consumer ignores it
- * (an error message, say; a frame never comes near). \uXXXX outside ASCII
- * becomes '?': nothing the clock uses is outside ASCII.
+ * ASSIST_JSON_TEXT_BYTES - 1 long. Past them the reader carries on, so that
+ * a member the service adds later cannot stop every clock in the field:
+ *   - a longer key reads as empty (its level's cut set), so it matches
+ *     nothing the consumer looks for, and what is under it is not used;
+ *   - a container deeper than ASSIST_JSON_DEPTH is skipped whole, nothing
+ *     in it reported, its brackets and strings still followed (up to
+ *     ASSIST_JSON_SKIP_DEPTH more levels: deeper is TOO_DEEP);
+ *   - a longer scalar is reported cut short, with truncated set, and the
+ *     consumer ignores it (an error message, say; a frame never comes near).
+ * \uXXXX outside ASCII becomes '?': nothing the clock uses is outside ASCII.
  */
 
 #include <stdbool.h>
@@ -34,6 +40,7 @@ extern "C"
 #define ASSIST_JSON_DEPTH      8
 #define ASSIST_JSON_KEY_BYTES  24
 #define ASSIST_JSON_TEXT_BYTES 160 // base64 of a 96-byte frame is 128
+#define ASSIST_JSON_SKIP_DEPTH 32  // levels skipped past ASSIST_JSON_DEPTH (a bit each)
 
     typedef enum
     {
@@ -50,6 +57,7 @@ extern "C"
         bool is_array;
         uint16_t index;                  // in an array: the element's
         char key[ASSIST_JSON_KEY_BYTES]; // in an object: the member's
+        bool cut;                        // the member's key was too long: key is ""
     } AssistJsonLevel;
 
     typedef struct
@@ -66,8 +74,7 @@ extern "C"
     {
         ASSIST_JSON_OK,
         ASSIST_JSON_SYNTAX,
-        ASSIST_JSON_TOO_DEEP,
-        ASSIST_JSON_KEY_TOO_LONG,
+        ASSIST_JSON_TOO_DEEP,   // past ASSIST_JSON_DEPTH + ASSIST_JSON_SKIP_DEPTH
         ASSIST_JSON_UNFINISHED, // assist_json_finish before the document closed
     } AssistJsonResult;
 
@@ -89,6 +96,10 @@ extern "C"
         bool truncated;
         char literal[6]; // true, false, null
         uint8_t literal_length;
+        uint8_t skip_depth;   // levels open inside a skipped container (0: none)
+        uint32_t skip_arrays; // their kinds, innermost in bit 0: 1 an array
+        bool skip_string;     // inside a string while skipping
+        bool skip_escape;
     } AssistJson;
 
     void assist_json_start(AssistJson *json, AssistJsonCallback callback, void *context);

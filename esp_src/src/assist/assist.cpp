@@ -366,10 +366,20 @@ static void finish_fetch(uint32_t now_ms)
         a.set_position = a.fetching_position;
         a.set_fetched_ms = now_ms;
         a.last_fetch_ok = true;
-        a.next_fetch_ms = now_ms + ASSIST_FETCH_GAP_S * 1000U;
+        // A thin set (no system with four usable satellites now) is sent
+        // once; fetching every gap would only bring the same again.
+        a.next_fetch_ms = now_ms + (a.store.expires <= a.store.generated ? ASSIST_THIN_WAIT_S
+                                                                         : ASSIST_FETCH_GAP_S) *
+                                       1000U;
         snprintf(a.last_fetch, sizeof(a.last_fetch), "%u frames, %u ephemerides, position %s%s",
                  a.store.count, ephemerides, position_name(a.set_position),
                  a.store.no_memory != 0U ? " (some not kept: no memory)" : "");
+        if (a.store.expires <= a.store.generated)
+        {
+            console_printf("GNSS assistance: fetched %s, thin: no system with four satellites\n",
+                           a.last_fetch);
+            return;
+        }
         console_printf(
             "GNSS assistance: fetched %s, expires in %lu min\n", a.last_fetch,
             (unsigned long)(a.store.expires > utc ? (a.store.expires - utc + 59U) / 60U : 0U));
@@ -518,6 +528,26 @@ static void maybe_hint(const SML_GNSS_RECEIVER_PAYLOAD *receiver, uint32_t now_m
 
 // ---- loop() ------------------------------------------------------------------
 
+// An ephemeris in the set still worth sending: valid now and for
+// ASSIST_MARGIN_S more. The service's expires is when the set alone stops
+// giving a fix (four usable satellites of one system), so a thin set comes
+// back with expires at its generated time: its frames are still worth
+// sending once, and the set is kept until it has been, or none is left.
+static bool set_useful(uint32_t utc)
+{
+    for (uint16_t index = 0; index < a.store.count; index++)
+    {
+        const AssistItem *item = a.store.items[index];
+
+        if (item->kind == ASSIST_KIND_EPHEMERIS && item->valid_from <= utc &&
+            item->valid_until >= utc + ASSIST_MARGIN_S)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void assist_service(bool network_up)
 {
     uint32_t now = millis();
@@ -530,9 +560,12 @@ void assist_service(bool network_up)
     orb_answer(now);
     ask_if_unknown(now);
     if (a.have_set && !assist_session_running(&a.session) && utc_now(&utc) &&
-        utc >= a.store.expires)
+        utc >= a.store.expires &&
+        (a.set_used || !set_useful(utc) || now - a.set_fetched_ms >= ASSIST_SET_MAX_AGE_S * 1000U))
     {
-        free_set(); // the RAM back: the set is past its expires
+        // The RAM back: past its expires, and sent, of no more use, or
+        // fetched for a sky an hour gone.
+        free_set();
     }
     if (!user_prefs_assist.remote)
     {
@@ -608,8 +641,9 @@ void assist_service(bool network_up)
         }
         return;
     }
-    if (a.have_set && !a.set_used && utc < a.store.expires)
+    if (a.have_set && !a.set_used)
     {
+        // Not sent yet: its items are checked against our UTC as it is planned.
         (void)start_session(&orbits, utc, now, NULL);
         return;
     }
@@ -703,7 +737,7 @@ bool assist_remote_now(Stream *output)
         output->printf("assist: UTC is not known yet\n");
         return false;
     }
-    if (a.have_set && utc < a.store.expires)
+    if (a.have_set && (utc < a.store.expires || set_useful(utc)))
     {
         // The set held: sent again, its difference against what the
         // receiver holds now. The PIC refuses while there is a fix.
@@ -812,8 +846,15 @@ void assist_print(Stream *output, bool verbose)
         output->printf("Set: %u frames, position %s, fetched ", a.store.count,
                        position_name(a.set_position));
         print_ago(output, a.set_fetched_ms);
-        output->printf(", expires in ");
-        time_print_duration(output, a.store.expires > utc ? a.store.expires - utc : 0U);
+        if (a.store.expires <= a.store.generated)
+        {
+            output->printf(", thin (no system with four satellites)");
+        }
+        else
+        {
+            output->printf(", expires in ");
+            time_print_duration(output, a.store.expires > utc ? a.store.expires - utc : 0U);
+        }
         output->printf("%s\n", a.set_used ? ", sent" : "");
     }
     else

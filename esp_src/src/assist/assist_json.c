@@ -72,7 +72,12 @@ static bool open_container(AssistJson *json, bool is_array)
 
     if (json->path.depth == ASSIST_JSON_DEPTH)
     {
-        return fail(json, ASSIST_JSON_TOO_DEEP);
+        // Deeper than any level kept: skipped whole (skip_byte).
+        json->skip_depth = 1;
+        json->skip_arrays = is_array ? 1U : 0U;
+        json->skip_string = false;
+        json->skip_escape = false;
+        return true;
     }
     level = &json->path.level[json->path.depth];
     memset(level, 0, sizeof(*level));
@@ -208,12 +213,16 @@ static bool string_byte(AssistJson *json, char c)
     {
         AssistJsonLevel *level = top(json);
 
-        if (json->truncated || json->text_length >= sizeof(level->key))
+        level->cut = json->truncated || json->text_length >= sizeof(level->key);
+        if (level->cut)
         {
-            return fail(json, ASSIST_JSON_KEY_TOO_LONG);
+            level->key[0] = '\0'; // a member added later, say: matches nothing
         }
-        memcpy(level->key, json->text, json->text_length);
-        level->key[json->text_length] = '\0';
+        else
+        {
+            memcpy(level->key, json->text, json->text_length);
+            level->key[json->text_length] = '\0';
+        }
         json->state = STATE_COLON;
         return true;
     }
@@ -342,10 +351,63 @@ static bool value_byte(AssistJson *json, char c, bool first_in_container)
 }
 
 
+// Inside a container too deep to keep: only its strings and brackets are
+// followed, so that its end is found. Nothing in it is reported.
+static bool skip_byte(AssistJson *json, char c)
+{
+    if (json->skip_string)
+    {
+        if (json->skip_escape)
+        {
+            json->skip_escape = false;
+        }
+        else if (c == '\\')
+        {
+            json->skip_escape = true;
+        }
+        else if (c == '"')
+        {
+            json->skip_string = false;
+        }
+        return true;
+    }
+    if (c == '"')
+    {
+        json->skip_string = true;
+    }
+    else if (c == '{' || c == '[')
+    {
+        if (json->skip_depth == ASSIST_JSON_SKIP_DEPTH)
+        {
+            return fail(json, ASSIST_JSON_TOO_DEEP);
+        }
+        json->skip_arrays = json->skip_arrays << 1 | (c == '[' ? 1U : 0U);
+        json->skip_depth++;
+    }
+    else if (c == '}' || c == ']')
+    {
+        if ((json->skip_arrays & 1U) != (c == ']' ? 1U : 0U))
+        {
+            return fail(json, ASSIST_JSON_SYNTAX);
+        }
+        json->skip_arrays >>= 1;
+        if (--json->skip_depth == 0U)
+        {
+            value_done(json); // the skipped container was a value at the deepest kept level
+        }
+    }
+    return true;
+}
+
+
 static bool feed_byte(AssistJson *json, char c)
 {
     AssistJsonLevel *level;
 
+    if (json->skip_depth != 0U)
+    {
+        return skip_byte(json, c);
+    }
     switch (json->state)
     {
         case STATE_STRING: return string_byte(json, c);
@@ -381,7 +443,7 @@ static bool feed_byte(AssistJson *json, char c)
                               level != NULL &&
                                   (level->is_array ? level->index == 0U
                                                    : json->expect_key[json->path.depth - 1] &&
-                                                         level->key[0] == '\0'));
+                                                         level->key[0] == '\0' && !level->cut));
     }
 }
 
@@ -423,7 +485,6 @@ const char *assist_json_result_name(AssistJsonResult result)
         case ASSIST_JSON_OK: return "OK";
         case ASSIST_JSON_SYNTAX: return "SYNTAX";
         case ASSIST_JSON_TOO_DEEP: return "TOO_DEEP";
-        case ASSIST_JSON_KEY_TOO_LONG: return "KEY_TOO_LONG";
         case ASSIST_JSON_UNFINISHED: return "UNFINISHED";
         default: return "?";
     }

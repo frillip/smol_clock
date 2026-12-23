@@ -498,6 +498,104 @@ static void test_cold_start(const std::string &body)
     CHECK(job_starts == 4);
 }
 
+static std::string thin_body(const std::string &body)
+{
+    std::string thin = body;
+    std::string::size_type at = thin.find("\"expires\"");
+    std::string::size_type end;
+
+    // The service's expires is generated when no system has four usable
+    // satellites now.
+    CHECK(at != std::string::npos);
+    at = thin.find_first_of("0123456789", at);
+    end = thin.find_first_not_of("0123456789", at);
+    thin.replace(at, end - at, std::to_string(GENERATED)); // = generated
+    return thin;
+}
+
+static void recorded_receiver(void)
+{
+    receiver.flags |= SML_RECEIVER_POSITION_RECORDED;
+    receiver.latitude_e7 = 516612345;
+    receiver.longitude_e7 = -12345678;
+    receiver.position_accuracy_m = 150;
+}
+
+static void test_thin_set(const std::string &body)
+{
+    std::string thin = thin_body(body);
+    size_t sent;
+    int frames;
+    Stream out;
+
+    printf("a thin set: expires at its generated time\n");
+    // GeoIP position: sent once, then step 4 refetches without a position.
+    reset_world();
+    fake_utc = GENERATED + 60U;
+    assist_service(true);
+    CHECK(job_starts == 1);
+    serve(200, thin);
+    frames = run_session_acking();
+    CHECK(console.out.find("thin: no system with four satellites") != std::string::npos);
+    CHECK(frames == 63 && console.out.find("COMPLETE, 63 accepted") != std::string::npos);
+    fake_millis += 10000;
+    CHECK(run_session_acking() == 0 && job_starts == 1);
+    fake_millis += ASSIST_REFETCH_AFTER_S * 1000U;
+    assist_service(true);
+    CHECK(job_starts == 2 && strstr(job.url, "lat=") == NULL);
+
+    // The PIC's record: no step 4. The next fetch waits ASSIST_THIN_WAIT_S,
+    // not the usual gap: the service would only send the same thin set.
+    reset_world();
+    recorded_receiver();
+    fake_utc = GENERATED + 60U;
+    assist_service(true);
+    CHECK(job_starts == 1);
+    serve(200, thin);
+    CHECK(run_session_acking() == 63);
+    out.out.clear();
+    assist_print(&out, false);
+    CHECK(out.out.find("Set: none held") != std::string::npos); // freed once sent
+    fake_millis += ASSIST_FETCH_GAP_S * 1000U;
+    CHECK(run_session_acking() == 0 && job_starts == 1);
+    fake_millis += (ASSIST_THIN_WAIT_S - ASSIST_FETCH_GAP_S) * 1000U;
+    assist_service(true);
+    CHECK(job_starts == 2);
+
+    // Held unsent (the PIC busy): kept while useful, but not past an hour
+    // from its fetch, the service's visibility horizon.
+    reset_world();
+    recorded_receiver();
+    fake_utc = GENERATED + 60U;
+    assist_service(true);
+    serve(200, thin);
+    orbits.flags |= SML_ORBITS_BUSY;
+    sent = assist_sent.size();
+    for (int minute = 0; minute < 59; minute++)
+    {
+        fake_millis += 60000;
+        assist_service(true);
+    }
+    orbits.flags &= (uint16_t)~SML_ORBITS_BUSY;
+    CHECK(job_starts == 1);
+    CHECK(run_session_acking() == 63); // still held at 59 min: sent
+    reset_world();
+    recorded_receiver();
+    fake_utc = GENERATED + 60U;
+    assist_service(true);
+    serve(200, thin);
+    orbits.flags |= SML_ORBITS_BUSY;
+    sent = assist_sent.size();
+    for (int minute = 0; minute < 61; minute++)
+    {
+        fake_millis += 60000;
+        assist_service(true);
+    }
+    orbits.flags &= (uint16_t)~SML_ORBITS_BUSY;
+    assist_service(true);
+    CHECK(assist_sent.size() == sent && job_starts == 2); // freed at 1 h: fetched afresh
+}
+
 static void test_record_and_family(const std::string &body)
 {
     printf("the PIC's record, an F10, local off, a fix\n");
@@ -838,6 +936,7 @@ int main(void)
     test_record_and_family(body);
     test_polls_and_failures(body);
     test_now(body);
+    test_thin_set(body);
     test_orb_and_manual();
     test_ask_and_forget(body);
     printf("%d checks, %d failures\n", checks, failures);

@@ -40,6 +40,8 @@
 #define ASSIST_FETCH_GAP_S     300U  // between automatic fetches (the server: 12 an hour)
 #define ASSIST_FAILURE_WAIT_S  3600U // after a failed fetch (the API's obligation)
 #define ASSIST_REFETCH_AFTER_S 30U   // no fix this long after a session: step 4
+#define ASSIST_THIN_WAIT_S     900U  // after a thin set (expires = generated)
+#define ASSIST_SET_MAX_AGE_S   3600U // an unsent set past expires: the service's horizon
 #define ASSIST_ORBITS_OLD_S    60U   // GNSS-ORBITS older: a quiet poll first
 #define ASSIST_HINT_MARGIN_M   25000U
 
