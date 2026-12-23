@@ -889,7 +889,7 @@ Commands run by the PIC:
 | 6 | `SML_GNSS_AID` | (2.13) At the next epoch, sends the receiver its recorded position (UBX-MGA-INI-POS_LLH) and the clock's time for the epoch edge just passed (MGA-INI-TIME_UTC on EXTINT0), whatever its fix; then prints the answers (MGA-ACK, with CFG-NAVSPG-ACKAIDING on) |
 | 7 | `SML_GNSS_AID_ON` | (2.13) Aiding by itself again: at start without a fix after 5 s, and 2 s after each reset. The default; on or off is kept in the PIC's flash with the recorded position |
 | 8 | `SML_GNSS_AID_OFF` | (2.13) No aiding but on command: to time a start without it |
-| 9 | `SML_GNSS_POSITION_FORGET` | (2.13) Drops the recorded position (a clock moved far); recorded again at the next good fix |
+| 9 | `SML_GNSS_POSITION_FORGET` | (2.13) Drops the recorded position (a clock moved far). Recorded again once a fix is lost and found again: forgotten with a fix, the current fix is not recorded (console `assist position forget`) |
 | 10 | `SML_GNSS_ORB` | (2.16) Polls the receiver's UBX-NAV-ORB and prints what it holds: per system, the satellites known, above the horizon, with an ephemeris of at least 30 min left (and which), from aiding, and of unknown usability. ACK once polled, the report when it answers |
 | 11 | `SML_GNSS_ORB_QUIET` | (2.17) As `SML_GNSS_ORB`, printing nothing: the ESP's poll before it works out what to send. The result in the next GNSS-ORBITS |
 
