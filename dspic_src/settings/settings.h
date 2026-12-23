@@ -83,7 +83,7 @@
 #define SETTINGS_RECORD_POSITION   5U // aiding: the receiver's position, on/off (gnss_aid.h)
 
 // The aiding record: version (u16), flags (u16, bit 0 a position held:
-// clear after "gnss position forget"; bit 1 aiding off), latitude and longitude (i32, 1e-7
+// clear after "assist position forget"; bit 1 aiding off), latitude and longitude (i32, 1e-7
 // degree), height above the ellipsoid (i32, mm), horizontal accuracy (u32,
 // mm), UTC when recorded (u32, 0 unknown). Written when gnss.c hands over a
 // change (a new position, normally once per site; forgotten; on or off), at

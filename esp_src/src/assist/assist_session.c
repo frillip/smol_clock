@@ -6,7 +6,6 @@
 
 _Static_assert(SML_CMD_ASSIST_HEADER_BYTES == 12U, "CMD-ASSIST's header");
 
-
 void assist_session_start(AssistSession *session, const AssistStore *store, const uint16_t *order,
                           uint16_t count, uint16_t token, uint32_t now_ms)
 {

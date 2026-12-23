@@ -124,7 +124,6 @@ static void ask_if_unknown(uint32_t now_ms)
     }
 }
 
-
 void assist_init(Stream *output)
 {
     (void)output;
@@ -133,7 +132,6 @@ void assist_init(Stream *output)
     a.next_token = (uint16_t)(esp_random() | 1U); // a restarted ESP's tokens differ from the last
     a.state = "starting";
 }
-
 
 static const char *family_name(uint8_t family)
 {
@@ -146,7 +144,6 @@ static const char *family_name(uint8_t family)
     }
 }
 
-
 static const char *position_name(PositionSource source)
 {
     switch (source)
@@ -156,7 +153,6 @@ static const char *position_name(PositionSource source)
         default: return "NONE";
     }
 }
-
 
 // UTC by the PIC (the authority for windows), else the ESP's clock.
 static bool utc_now(uint32_t *utc)
@@ -176,14 +172,12 @@ static bool utc_now(uint32_t *utc)
     return true;
 }
 
-
 static void free_set(void)
 {
     assist_store_free(&a.store);
     a.have_set = false;
     a.set_used = false;
 }
-
 
 // +52.5 from 525000000 at 1 decimal place.
 static void format_e7(char *text, size_t size, int32_t e7)
@@ -192,7 +186,6 @@ static void format_e7(char *text, size_t size, int32_t e7)
 
     snprintf(text, size, "%.*f", POSITION_PRECISION, degrees);
 }
-
 
 // ---- Fetching ----------------------------------------------------------------
 
@@ -208,7 +201,6 @@ static bool sink(void *context, const uint8_t *data, size_t length)
 {
     return assist_store_feed((AssistStore *)context, (const char *)data, length);
 }
-
 
 static bool build_url(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_position,
                       PositionSource *source)
@@ -234,9 +226,9 @@ static bool build_url(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_po
         lon_e7 = (int32_t)lround((double)zone->lon * 1e7);
     }
     // WIRE: content=ubx (the frames alone); the family's systems: an F10
-    // has no MGA-GLO.
+    // has no MGA-GLO. An IPv6 literal server goes in brackets, as tz's.
     written = snprintf(a.url, sizeof(a.url), "https://%s%s?content=ubx&gnss=%s",
-                       user_prefs_assist.server, user_prefs_assist.path,
+                       net_url_host(user_prefs_assist.server).c_str(), user_prefs_assist.path,
                        receiver->family == SML_GNSS_FAMILY_F10 ? "gps,gal,bds,qzss"
                                                                : "gps,gal,bds,qzss,glo");
     if (written < 0 || (size_t)written >= sizeof(a.url))
@@ -256,7 +248,6 @@ static bool build_url(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_po
     }
     return true;
 }
-
 
 // False if it could not start (why printed to output, if given).
 static bool start_fetch(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_position,
@@ -312,7 +303,6 @@ static bool start_fetch(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_
     a.state = "fetching";
     return true;
 }
-
 
 static void finish_fetch(uint32_t now_ms)
 {
@@ -399,7 +389,6 @@ static void finish_fetch(uint32_t now_ms)
                    a.no_memory ? "5 min" : "1 h");
 }
 
-
 // ---- Sessions ----------------------------------------------------------------
 
 // From the set: the difference against GNSS-ORBITS. False if nothing to send.
@@ -430,7 +419,6 @@ static bool start_session(const SML_GNSS_ORBITS_PAYLOAD *orbits, uint32_t utc, u
     a.state = "sending";
     return true;
 }
-
 
 static void session_ended(uint32_t now_ms)
 {
@@ -468,7 +456,6 @@ static void session_ended(uint32_t now_ms)
     console_printf(", %lu ms\n", (unsigned long)(s->ended_ms - s->started_ms));
 }
 
-
 static void run_session(uint32_t now_ms)
 {
     SML_CMD_ASSIST_RESPONSE_PAYLOAD answer;
@@ -500,7 +487,6 @@ static void run_session(uint32_t now_ms)
     }
 }
 
-
 // ---- The hint ----------------------------------------------------------------
 
 // Once per receiver start, for a receiver with no record and no fix.
@@ -529,7 +515,6 @@ static void maybe_hint(const SML_GNSS_RECEIVER_PAYLOAD *receiver, uint32_t now_m
         a.hint_sent_ms = now_ms;
     }
 }
-
 
 // ---- loop() ------------------------------------------------------------------
 
@@ -647,7 +632,6 @@ void assist_service(bool network_up)
     (void)start_fetch(&receiver, false, now, NULL);
 }
 
-
 // ---- Commands ----------------------------------------------------------------
 
 void assist_set_remote(bool on)
@@ -656,7 +640,6 @@ void assist_set_remote(bool on)
     // way runs on, its set kept for when remote is on again.
     user_prefs_assist.remote = on ? 1 : 0;
 }
-
 
 void assist_remote_forget(Stream *output)
 {
@@ -686,18 +669,15 @@ void assist_remote_forget(Stream *output)
     output->printf("assist remote: the set and the waits forgotten\n");
 }
 
-
 void assist_set_server(const char *server)
 {
     user_prefs_set_string(user_prefs_assist.server, server);
 }
 
-
 void assist_set_path(const char *path)
 {
     user_prefs_set_string(user_prefs_assist.path, path);
 }
-
 
 bool assist_remote_now(Stream *output)
 {
@@ -746,7 +726,6 @@ bool assist_remote_now(Stream *output)
     return true;
 }
 
-
 // ---- Showing -----------------------------------------------------------------
 
 static void print_ago(Stream *output, uint32_t then_ms)
@@ -754,7 +733,6 @@ static void print_ago(Stream *output, uint32_t then_ms)
     time_print_duration(output, (millis() - then_ms) / 1000U);
     output->printf(" ago");
 }
-
 
 static void print_orbits(Stream *output, const SML_GNSS_ORBITS_PAYLOAD *orbits)
 {
@@ -776,7 +754,6 @@ static void print_orbits(Stream *output, const SML_GNSS_ORBITS_PAYLOAD *orbits)
                    (orbits->flags & SML_ORBITS_TIME_TRUSTED) != 0U ? ", TIME_TRUSTED" : "",
                    (orbits->flags & SML_ORBITS_BUSY) != 0U ? ", BUSY" : "");
 }
-
 
 void assist_print(Stream *output, bool verbose)
 {
@@ -928,7 +905,6 @@ void assist_print(Stream *output, bool verbose)
     }
 }
 
-
 // The table, from what is known: orbits NULL when the receiver's holdings
 // are not.
 static void print_orb_table(Stream *output, const SML_GNSS_ORBITS_PAYLOAD *orbits)
@@ -963,14 +939,12 @@ static void print_orb_table(Stream *output, const SML_GNSS_ORBITS_PAYLOAD *orbit
                    count != 0U ? counts.parameters : 0U, counts.expired);
 }
 
-
 // GNSS-ORBITS from a NAV-ORB poll in the last ASSIST_ORBITS_OLD_S.
 static bool orbits_recent(SML_GNSS_ORBITS_PAYLOAD *orbits)
 {
     return pic_link_get(SML_CLASS_GNSS, SML_GNSS_ORBITS, orbits, ORBITS_MAX_AGE_MS) &&
            (orbits->flags & SML_ORBITS_VALID) != 0U && orbits->age_s <= ASSIST_ORBITS_OLD_S;
 }
-
 
 // assist orb's answer: GNSS-ORBITS received since the poll was asked for,
 // from a poll made since. Printed on every console (the asker may be gone).
@@ -997,7 +971,6 @@ static void orb_answer(uint32_t now_ms)
         print_orb_table(console_stream(), NULL);
     }
 }
-
 
 void assist_print_orb(Stream *output)
 {

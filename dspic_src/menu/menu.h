@@ -42,7 +42,7 @@
  *
  * AId (while main.c gives MenuGnss, or the ESP reports STAT-NET): the
  * receiver's assistance. "L ON"/"LOFF", the PIC's own aiding at start and
- * after a reset (its time and recorded position, "gnss aid on|off", kept in
+ * after a reset (its time and recorded position, "assist local on|off", kept in
  * flash at once); "r ON"/"rOFF" (while the ESP reports STAT-NET), the ESP's
  * orbit data from the assistance server, saved with the ESP's settings.
  *

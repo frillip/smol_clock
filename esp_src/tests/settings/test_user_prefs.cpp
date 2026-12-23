@@ -295,22 +295,22 @@ int main(void)
     CHECK(user_prefs_tz_zone[0] == '\0');
     user_prefs_save();
 
-    printf("GNSS assistance: off if never stored, kept, repaired as a whole\n");
+    printf("GNSS assistance: on if never stored, an off kept, repaired as a whole\n");
     fake_nvs.erase("ASSIST");
     user_prefs_init(&out);
-    CHECK(user_prefs_assist.remote == 0 && strcmp(user_prefs_assist.server, "rubidium.darksky.io") == 0 &&
+    CHECK(user_prefs_assist.remote == 1 && strcmp(user_prefs_assist.server, "rubidium.darksky.io") == 0 &&
           strcmp(user_prefs_assist.path, "/smol_assist/api/v1/assist") == 0 && !user_prefs_unsaved());
-    user_prefs_assist.remote = 1;
+    user_prefs_assist.remote = 0; // turned off, and saved: kept over the default
     strcpy(user_prefs_assist.server, "assist.example");
     CHECK(user_prefs_unsaved());
     user_prefs_save();
     memset(&user_prefs_assist, 0, sizeof(user_prefs_assist));
     user_prefs_init(&out);
-    CHECK(user_prefs_assist.remote == 1 && strcmp(user_prefs_assist.server, "assist.example") == 0 &&
+    CHECK(user_prefs_assist.remote == 0 && strcmp(user_prefs_assist.server, "assist.example") == 0 &&
           !user_prefs_unsaved());
     out.out.clear();
     user_prefs_print(&out);
-    CHECK(out.out.find("GNSS assistance: remote ON, https://assist.example/smol_assist/api/v1/assist") !=
+    CHECK(out.out.find("GNSS assistance: remote OFF, https://assist.example/smol_assist/api/v1/assist") !=
           std::string::npos);
     {
         UserPrefsAssist bad = user_prefs_assist;
@@ -319,15 +319,15 @@ int main(void)
     }
     out.out.clear();
     user_prefs_init(&out);
-    CHECK(user_prefs_assist.remote == 0 && strcmp(user_prefs_assist.server, "rubidium.darksky.io") == 0 &&
+    CHECK(user_prefs_assist.remote == 1 && strcmp(user_prefs_assist.server, "rubidium.darksky.io") == 0 &&
           out.out.find("assist invalid") != std::string::npos);
     fake_nvs["ASSIST"].assign(3, 'x'); // another size: the defaults, no repair
     out.out.clear();
     user_prefs_init(&out);
-    CHECK(user_prefs_assist.remote == 0 && out.out.find("assist") == std::string::npos);
-    user_prefs_assist.remote = 1;
+    CHECK(user_prefs_assist.remote == 1 && out.out.find("assist") == std::string::npos);
+    user_prefs_assist.remote = 0;
     user_prefs_reset();
-    CHECK(user_prefs_assist.remote == 0);
+    CHECK(user_prefs_assist.remote == 1);
     user_prefs_save();
 
     printf("Zone names\n");

@@ -125,9 +125,9 @@ typedef struct
 } GnssSession;
 
 void gnss_session_init(GnssSession *session);
-/* A CMD-ASSIST from the ESP: payload as received (the 12-byte header, then the
- * frame), payload_length bytes. Answered at once (a check failed, or a
- * retransmission) or later; the answer appears in gnss_session_take_response. */
+// A CMD-ASSIST from the ESP: payload as received (the 12-byte header, then the
+// frame), payload_length bytes. Answered at once (a check failed, or a
+// retransmission) or later; the answer appears in gnss_session_take_response.
 void gnss_session_frame(GnssSession *session, const uint8_t *payload, uint16_t payload_length,
                         const GnssSessionContext *context, uint32_t now_ms);
 // BEGIN's time aid, once answered (SML_AID_*): the frame may now be written.

@@ -1197,7 +1197,8 @@ static void assist_local(Stream *output, const Entry *entry, const Value *value)
     }
     // WIRE: on, off in SML_GNSS_AID_ON, _OFF order; now is SML_GNSS_AID.
     request_pic(output, SML_USER_GNSS,
-                value->choice == 2 ? SML_GNSS_AID : SML_GNSS_AID_ON + (uint32_t)value->choice, false);
+                value->choice == 2 ? SML_GNSS_AID : SML_GNSS_AID_ON + (uint32_t)value->choice,
+                false);
 }
 
 static void assist_remote(Stream *output, const Entry *entry, const Value *value)
@@ -1280,7 +1281,8 @@ static const Entry assist_entries[] = {
     {"path", VALUE_TEXT, NULL, 0, 0, "<path>", "Assistance path", assist_path},
     {"position", VALUE_CHOICE, "forget", 0, 0, "forget",
      "Forget the recorded position (a clock moved far)", assist_position},
-    {"orb", VALUE_NONE, NULL, 0, 0, "", "What the receiver holds, what the ESP holds, what would go",
+    {"orb", VALUE_NONE, NULL, 0, 0, "",
+     "What the receiver holds, what the ESP holds, what would go",
      assist_orb},
 };
 

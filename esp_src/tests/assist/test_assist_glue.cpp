@@ -128,6 +128,14 @@ void net_get_describe(const NetGet *get, char *text, size_t size)
 {
     snprintf(text, size, "result %d", (int)get->result);
 }
+String net_url_host(const char *host)
+{
+    if (strchr(host, ':') != NULL && host[0] != '[')
+    {
+        return String((std::string("[") + host + "]").c_str());
+    }
+    return String(host);
+}
 void net_timing_print(Stream *output, const NetTiming *timing)
 {
     (void)timing;
@@ -512,6 +520,12 @@ static void test_record_and_family(const std::string &body)
     CHECK(strstr(job.url, "gnss=gps,gal,bds,qzss&") != NULL);
     serve(200, body);
     CHECK(run_session_acking() == 50); // no GLONASS
+
+    // An IPv6 literal server: bracketed in the URL.
+    reset_world();
+    strcpy(user_prefs_assist.server, "2001:db8::31");
+    assist_service(true);
+    CHECK(strstr(job.url, "https://[2001:db8::31]/smol_assist/api/v1/assist?") == job.url);
 
     reset_world();
     receiver.family = SML_GNSS_FAMILY_UNKNOWN;

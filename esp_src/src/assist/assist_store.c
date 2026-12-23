@@ -21,7 +21,6 @@ static const uint8_t kind_type[ASSIST_KINDS] = {0x05, 0x03, 0x06, 0x01};
 #define UBX_OVERHEAD    8U  // sync 2, class, id, length 2, checksum 2
 #define BEIDOU_SV_TAKEN 37U // M9 and F10: MGA-BDS-EPH for svId 1 to 37
 
-
 bool assist_base64_decode(const char *text, size_t length, uint8_t *out, size_t size,
                           size_t *out_length)
 {
@@ -110,7 +109,6 @@ bool assist_frame_check(const uint8_t *frame, size_t length, uint8_t *mga_id, ui
 
 static void on_json(void *context, const AssistJsonPath *path, AssistJsonEvent event,
                     const char *text, size_t length, bool truncated);
-
 
 void assist_store_free(AssistStore *store)
 {

@@ -278,7 +278,7 @@ void user_prefs_init(Stream *output)
     {
         store.getBytes(ZONE_KEY, user_prefs_tz_zone, sizeof(user_prefs_tz_zone));
     }
-    // Not stored (older firmware) or another size: the defaults (remote off).
+    // Not stored (older firmware) or another size: the defaults (remote on).
     assist_defaults();
     if (store.getBytesLength(ASSIST_KEY) == sizeof(user_prefs_assist))
     {

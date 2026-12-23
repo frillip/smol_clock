@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-
 bool assist_orbits_held(const SML_GNSS_ORBITS_PAYLOAD *orbits, uint8_t system, uint8_t sv)
 {
     uint32_t word;

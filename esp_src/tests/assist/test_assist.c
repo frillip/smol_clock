@@ -48,6 +48,7 @@ static void path_text(const AssistJsonPath *path, char *out, size_t size)
     }
 }
 
+
 static void log_event(void *context, const AssistJsonPath *path, AssistJsonEvent event,
                       const char *text, size_t length, bool truncated)
 {
@@ -60,6 +61,7 @@ static void log_event(void *context, const AssistJsonPath *path, AssistJsonEvent
         (size_t)snprintf(log->log + log->used, sizeof(log->log) - log->used, "%s %s %.*s%s|",
                          names[event], where, (int)length, text, truncated ? "~" : "");
 }
+
 
 static AssistJsonResult parse_all(const char *text, Log *log, size_t piece)
 {
@@ -81,6 +83,7 @@ static AssistJsonResult parse_all(const char *text, Log *log, size_t piece)
     }
     return assist_json_finish(&json);
 }
+
 
 static void test_json(void)
 {
@@ -143,6 +146,7 @@ static void test_json(void)
     }
 }
 
+
 // ---- The store ----------------------------------------------------------------
 
 static char *read_file(const char *name, size_t *length)
@@ -188,6 +192,7 @@ static AssistParseResult load(AssistStore *store, const char *data, size_t lengt
     return assist_store_finish(store, utc_now);
 }
 
+
 static int count_kind(const AssistStore *store, uint8_t system, uint8_t kind)
 {
     int count = 0;
@@ -196,6 +201,7 @@ static int count_kind(const AssistStore *store, uint8_t system, uint8_t kind)
         count += store->items[index]->system == system && store->items[index]->kind == kind;
     return count;
 }
+
 
 #define PRETTY_GENERATED 1797954079UL
 
@@ -350,6 +356,7 @@ static void test_store(void)
     free(compact);
 }
 
+
 // ---- The plan -----------------------------------------------------------------
 
 static void test_plan(void)
@@ -428,12 +435,14 @@ static void test_plan(void)
     free(pretty);
 }
 
+
 // ---- The session --------------------------------------------------------------
 
 static uint16_t get16(const uint8_t *at)
 {
     return (uint16_t)(at[0] << 8 | at[1]);
 }
+
 
 static SML_CMD_ASSIST_RESPONSE_PAYLOAD answer_for(const uint8_t *payload, uint16_t status,
                                                   uint16_t detail)
@@ -451,6 +460,7 @@ static SML_CMD_ASSIST_RESPONSE_PAYLOAD answer_for(const uint8_t *payload, uint16
     }
     return answer;
 }
+
 
 static void test_session(void)
 {
@@ -624,6 +634,7 @@ static void test_session(void)
     CHECK(session.end == ASSIST_END_CANCELLED && !assist_session_running(&session));
     free(pretty);
 }
+
 
 int main(void)
 {
