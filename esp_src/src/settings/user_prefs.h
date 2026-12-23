@@ -173,10 +173,10 @@ extern char user_prefs_tz_zone[TZ_ZONE_SIZE];
 bool user_prefs_tz_zone_valid(const char *name);
 
 // GNSS assistance from smol_assist (assist/assist.h): remote on or off, 1 or
-// 0, the server and the path. Off by default until proven on hardware, then
-// on, as tzinfo. The PIC's own aiding (time and position) is the PIC's
-// setting. Stored under its own key.
-#define ASSIST_REMOTE_DEFAULT 0
+// 0, the server and the path. On by default, as tzinfo (proven on hardware
+// 2026-12-22: cold starts 12-17 s against 98 s). The PIC's own aiding (time
+// and position) is the PIC's setting. Stored under its own key.
+#define ASSIST_REMOTE_DEFAULT 1
 #define ASSIST_SERVER_DEFAULT "rubidium.darksky.io"
 #define ASSIST_PATH_DEFAULT   "/smol_assist/api/v1/assist"
 typedef struct __attribute__((packed))
