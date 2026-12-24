@@ -79,21 +79,74 @@ int main(void)
     CHECK(strcmp(user_prefs_ntp_server(1), "time.cloudflare.com") == 0);
     CHECK(stored_header("NTP_SERVERS") == USER_PREFS_HEADER_VALUE);
 
-    printf("The format 1 manifest's path: the format 2 one, saved; one set by hand kept\n");
-    CHECK(strcmp(user_prefs.fields.updater.path, "/smol_clock/v2plus/manifest.json") == 0);
-    user_prefs_set_string(user_prefs.fields.updater.path, "/smol_clock/v2plus/update.json");
-    user_prefs_save();
-    memset(&user_prefs, 0, sizeof(user_prefs));
-    out.out.clear();
-    user_prefs_init(&out);
-    CHECK(strcmp(user_prefs.fields.updater.path, "/smol_clock/v2plus/manifest.json") == 0);
-    CHECK(out.out.find("now /smol_clock/v2plus/manifest.json") != std::string::npos);
-    CHECK(!user_prefs_unsaved());
-    user_prefs_set_string(user_prefs.fields.updater.path, "/mine/manifest.json");
-    user_prefs_save();
-    memset(&user_prefs, 0, sizeof(user_prefs));
-    user_prefs_init(&out);
-    CHECK(strcmp(user_prefs.fields.updater.path, "/mine/manifest.json") == 0);
+    printf("Old default paths: moved and saved, once; set by hand, or on another server, kept\n");
+    {
+        struct
+        {
+            const char *name;
+            char *server;
+            char *path;
+            const char *old_path;
+            const char *new_path;
+        } moves[] = {
+            {"rtzinfo.path", user_prefs.fields.rtzinfo.server, user_prefs.fields.rtzinfo.path,
+             "/smol_clock/api/v1/tzinfo", "/smol/tzinfo/api/v1/tzinfo"},
+            {"assist.path", user_prefs_assist.server, user_prefs_assist.path,
+             "/smol_assist/api/v1/assist", "/smol/assist/api/v1/assist"},
+            {"updater.path", user_prefs.fields.updater.server, user_prefs.fields.updater.path,
+             "/smol_clock/v2plus/manifest.json", "/smol/clock/v2plus/manifest.json"},
+            {"updater.path", user_prefs.fields.updater.server, user_prefs.fields.updater.path,
+             "/smol_clock/v2plus/update.json", "/smol/clock/v2plus/manifest.json"},
+        };
+        auto reload = [&out]()
+        {
+            memset(&user_prefs, 0, sizeof(user_prefs));
+            memset(&user_prefs_assist, 0, sizeof(user_prefs_assist));
+            out.out.clear();
+            user_prefs_init(&out);
+        };
+
+        for (auto &move : moves)
+        {
+            user_prefs_reset();
+            CHECK(strcmp(move.path, move.new_path) == 0); // the default
+            user_prefs_set_string(move.path, move.old_path);
+            user_prefs_save();
+            reload();
+            CHECK(strcmp(move.path, move.new_path) == 0);
+            CHECK(out.out == std::string("Settings: ") + move.name + " " + move.old_path +
+                                 ", now " + move.new_path + "\n");
+            CHECK(!user_prefs_unsaved());
+            reload(); // saved: nothing to say the next time
+            CHECK(strcmp(move.path, move.new_path) == 0 && out.out.empty());
+
+            user_prefs_set_string(move.path, "/mine");
+            user_prefs_save();
+            reload();
+            CHECK(strcmp(move.path, "/mine") == 0 && out.out.empty());
+
+            user_prefs_set_string(move.server, "clock.example");
+            user_prefs_set_string(move.path, move.old_path);
+            user_prefs_save();
+            reload();
+            CHECK(strcmp(move.path, move.old_path) == 0 && out.out.empty());
+        }
+
+        // All three at once, as a clock updated from before the move.
+        user_prefs_reset();
+        for (int index = 0; index < 3; index++)
+        {
+            user_prefs_set_string(moves[index].path, moves[index].old_path);
+        }
+        user_prefs_save();
+        reload();
+        for (int index = 0; index < 3; index++)
+        {
+            CHECK(strcmp(moves[index].path, moves[index].new_path) == 0);
+        }
+        user_prefs_reset();
+        user_prefs_save();
+    }
 
     printf("The NTP asymmetry: 0 if never stored, kept, repaired if out of range\n");
     fake_nvs.erase("NTP_ASYM");
@@ -299,7 +352,7 @@ int main(void)
     fake_nvs.erase("ASSIST");
     user_prefs_init(&out);
     CHECK(user_prefs_assist.remote == 1 && strcmp(user_prefs_assist.server, "rubidium.darksky.io") == 0 &&
-          strcmp(user_prefs_assist.path, "/smol_assist/api/v1/assist") == 0 && !user_prefs_unsaved());
+          strcmp(user_prefs_assist.path, "/smol/assist/api/v1/assist") == 0 && !user_prefs_unsaved());
     user_prefs_assist.remote = 0; // turned off, and saved: kept over the default
     strcpy(user_prefs_assist.server, "assist.example");
     CHECK(user_prefs_unsaved());
@@ -310,7 +363,7 @@ int main(void)
           !user_prefs_unsaved());
     out.out.clear();
     user_prefs_print(&out);
-    CHECK(out.out.find("GNSS assistance: remote OFF, https://assist.example/smol_assist/api/v1/assist") !=
+    CHECK(out.out.find("GNSS assistance: remote OFF, https://assist.example/smol/assist/api/v1/assist") !=
           std::string::npos);
     {
         UserPrefsAssist bad = user_prefs_assist;

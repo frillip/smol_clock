@@ -3,7 +3,7 @@
  * the SML-TZ-STATE built from it. Portable (ArduinoJson only), so the host
  * tests can run it.
  *
- * tzinfo v1 (GET /smol_clock/api/v1/tzinfo, tzinfo_service/API.md) answers
+ * tzinfo v1 (smol_tzinfo, service/API.md: GET .../api/v1/tzinfo) answers
  * with the zone in `tz`: the state in force, up to TZINFO_MAX_TRANSITIONS
  * (8 by default) future states, and horizon_end, the first transition not
  * sent. The ESP keeps SML_TZ_TRANSITION_MAX (8) of them, so its horizon is:

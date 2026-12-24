@@ -154,6 +154,50 @@ void user_prefs_reset(void)
 }
 
 
+/*
+ * A path that was once the default, moved to the default of now: 1 if it
+ * was, else 0. The services moved under /smol/ in December 2026.
+ *
+ * WIRE: only while the server is the default one too. Someone's own server
+ * may well serve the old path, and knows nothing of the new. A path or a
+ * server set by hand is left alone.
+ */
+static unsigned move_path(Stream *output, const char *name, const char *server,
+                          const char *server_default, char *path, const char *path_old,
+                          const char *path_default)
+{
+    if (strcmp(server, server_default) != 0 || strcmp(path, path_old) != 0)
+    {
+        return 0;
+    }
+    output->printf("Settings: %s %s, now %s\n", name, path_old, path_default);
+    user_prefs_set_string(path, path_default);
+    return 1;
+}
+
+
+// The old defaults in the stored settings. After repair(): the strings are
+// known to end. Returns the number moved.
+static unsigned move_old_paths(Stream *output)
+{
+    UserPrefs *p = &user_prefs;
+    unsigned moved = 0;
+
+    moved += move_path(output, "rtzinfo.path", p->fields.rtzinfo.server, TZINFO_SERVER_DEFAULT,
+                       p->fields.rtzinfo.path, "/smol_clock/api/v1/tzinfo", TZINFO_PATH_DEFAULT);
+    moved += move_path(output, "assist.path", user_prefs_assist.server, ASSIST_SERVER_DEFAULT,
+                       user_prefs_assist.path, "/smol_assist/api/v1/assist", ASSIST_PATH_DEFAULT);
+    moved += move_path(output, "updater.path", p->fields.updater.server, UPDATER_SERVER_DEFAULT,
+                       p->fields.updater.path, "/smol_clock/v2plus/manifest.json",
+                       UPDATER_PATH_DEFAULT);
+    // The format 1 manifest's, before that.
+    moved += move_path(output, "updater.path", p->fields.updater.server, UPDATER_SERVER_DEFAULT,
+                       p->fields.updater.path, "/smol_clock/v2plus/update.json",
+                       UPDATER_PATH_DEFAULT);
+    return moved;
+}
+
+
 // Puts each bad field back to its default. Returns the number repaired.
 static unsigned repair(Stream *output)
 {
@@ -218,13 +262,6 @@ static unsigned repair(Stream *output)
            user_prefs_set_string(p->fields.updater.server, UPDATER_SERVER_DEFAULT));
     REPAIR(string_ok(p->fields.updater.path) && p->fields.updater.path[0] == '/', "updater.path",
            user_prefs_set_string(p->fields.updater.path, UPDATER_PATH_DEFAULT));
-    if (strcmp(p->fields.updater.path, UPDATER_PATH_FORMAT_1) == 0)
-    {
-        output->printf("Settings: updater.path %s, now %s (manifest format 2)\n",
-                       UPDATER_PATH_FORMAT_1, UPDATER_PATH_DEFAULT);
-        user_prefs_set_string(p->fields.updater.path, UPDATER_PATH_DEFAULT);
-        repaired++;
-    }
     REPAIR(string_ok(p->fields.updater.config), "updater.config",
            user_prefs_set_string(p->fields.updater.config, UPDATER_CONFIG_DEFAULT));
     REPAIR(p->fields.updater.flags.auto_time <= UPDATER_AUTO_HOUR_MAX, "updater.auto_time",
@@ -316,7 +353,9 @@ void user_prefs_init(Stream *output)
         user_prefs_save();
         return;
     }
-    if (repair(output) + repaired != 0)
+    repaired += repair(output);
+    repaired += move_old_paths(output);
+    if (repaired != 0)
     {
         user_prefs_save();
     }

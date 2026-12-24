@@ -216,13 +216,13 @@ The PIC's epoch output on GPIO27 is timestamped in an interrupt and paired with 
 
 ## tzinfo lookups
 
-With tzinfo enabled, the ESP asks the timezone service ([protocol v1](../tzinfo_service/API.md), served by [tzinfo_service](../tzinfo_service)) where it is and how local time works there:
+With tzinfo enabled, the ESP asks the timezone service ([protocol v1](https://github.com/frillip/smol_tzinfo/blob/main/service/API.md), served by [smol_tzinfo](https://github.com/frillip/smol_tzinfo)) where it is and how local time works there:
 
 ```
 GET https://<tzinfo.server><tzinfo.path>[?lat=...&lon=...&prec=...|?zone=...]
 ```
 
-The default is `rubidium.darksky.io/smol_clock/api/v1/tzinfo`.
+The default is `rubidium.darksky.io/smol/tzinfo/api/v1/tzinfo`.
 
 tzinfo is enabled by default. Clocks with saved settings keep whatever they had; `tz remote on` and `save` turn it on.
 
@@ -286,7 +286,9 @@ Env:      board 34.41 C (ambient ~21.61 C), 1012.8 hPa, 48.21 %RH
 
 # Updates
 
-The updater ([src/net/updater.cpp](src/net/updater.cpp)) reads the manifest at `https://<update server><update path>`, by default `/smol_clock/v2plus/manifest.json`. A clock with the old default path (`/smol_clock/v2plus/update.json`) saved is moved to the new one when its settings load.
+The updater ([src/net/updater.cpp](src/net/updater.cpp)) reads the manifest at `https://<update server><update path>`, by default `/smol/clock/v2plus/manifest.json`.
+
+The default paths of the updater, tzinfo and smol_assist moved under `/smol/` in December 2026. A clock with an old default saved is moved to the new one when its settings load, and says so, unless its server is not the default one: a path or server set by hand is left alone.
 
 ## GNSS assistance
 

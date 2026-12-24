@@ -48,7 +48,7 @@
 // which case the server locates the clock by its IP address.
 #define TZINFO_ENABLED_DEFAULT       1
 #define TZINFO_SERVER_DEFAULT        "rubidium.darksky.io"
-#define TZINFO_PATH_DEFAULT          "/smol_clock/api/v1/tzinfo"
+#define TZINFO_PATH_DEFAULT          "/smol/tzinfo/api/v1/tzinfo"
 #define TZINFO_INTERVAL_DEFAULT      86400
 #define TZINFO_INTERVAL_MIN          900
 #define TZINFO_INTERVAL_MAX          604800
@@ -58,9 +58,7 @@
 
 // OTA updates
 #define UPDATER_SERVER_DEFAULT       "rubidium.darksky.io"
-#define UPDATER_PATH_DEFAULT         "/smol_clock/v2plus/manifest.json"
-// The format 1 manifest, removed: a stored path equal to it becomes the default.
-#define UPDATER_PATH_FORMAT_1        "/smol_clock/v2plus/update.json"
+#define UPDATER_PATH_DEFAULT         "/smol/clock/v2plus/manifest.json"
 #define UPDATER_CONFIG_DEFAULT       ""
 #define UPDATER_AUTO_ENABLED_DEFAULT 1
 #define WIFI_IPV6_DEFAULT            1
@@ -178,7 +176,7 @@ bool user_prefs_tz_zone_valid(const char *name);
 // and position) is the PIC's setting. Stored under its own key.
 #define ASSIST_REMOTE_DEFAULT 1
 #define ASSIST_SERVER_DEFAULT "rubidium.darksky.io"
-#define ASSIST_PATH_DEFAULT   "/smol_assist/api/v1/assist"
+#define ASSIST_PATH_DEFAULT   "/smol/assist/api/v1/assist"
 typedef struct __attribute__((packed))
 {
     int32_t remote;
