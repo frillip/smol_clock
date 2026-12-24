@@ -1234,7 +1234,7 @@ A TIME-MEAS record plus the TIME-CTRL fields worth keeping comes to about 60 byt
 | 0 | UNINITIALISED | No epoch processed yet |
 | 1 | ACQUIRING | ACQUIRE |
 | 2 | LOCKED | LOCKED |
-| 3 | HOLDOVER | HOLDOVER, within its 1-hour limit |
+| 3 | HOLDOVER | HOLDOVER, until its bound passes the PIC's accuracy limit |
 | 4 | FREE_RUNNING | FREE_RUN |
 
 ## Synchroniser state
@@ -1478,8 +1478,6 @@ B5 73 20 01 00 7C 00 01 03 08 6A CE 65 F5 72 66
 # Open points
 
 NTP is a sync source on the PIC, with its loop profile, jitter allowance and holdover model set from bench data. STAT-SOURCES, `SET_DEBUG` and TIME-PIC `second_source` are implemented at both ends. While TIME-NTP has `CORRECTING` set, the PIC holds its frequency estimate (the servo integral) and works the phase off with its proportional term alone; routine gentle corrections are simply followed.
-
-The BOOT class is defined, and nothing implements it yet. The SPL, the application's half (region SPL, `CONFIRM`) and the ESP's procedures come with firmware 0.4.0.
 
 The sub-second timezone offset is rounded to the second. Applying it as a display phase shift, by delaying the latch for that zone, is possible but not planned. Mecca time enthusiasts will have to make do with the nearest second.
 

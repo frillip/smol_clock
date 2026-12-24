@@ -251,7 +251,7 @@ static bool build_url(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_po
 
 // False if it could not start (why printed to output, if given).
 static bool start_fetch(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_position,
-                        uint32_t now_ms, Stream *output)
+                        Stream *output)
 {
     NetJob job;
     PositionSource source;
@@ -434,6 +434,7 @@ static void session_ended(uint32_t now_ms)
 {
     const AssistSession *s = &a.session;
     uint16_t detail = s->end_detail;
+    SML_GNSS_ORBITS_PAYLOAD orbits;
 
     // Cut short by the link or a busy PIC: the same set again shortly.
     // Otherwise the set is used: a new one after expires, or step 4 (timed
@@ -449,10 +450,21 @@ static void session_ended(uint32_t now_ms)
         a.have_closed = true;
         a.closed_ms = now_ms;
     }
-    console_printf("GNSS assistance: %s", assist_session_end_name(s->end));
-    if (s->end == ASSIST_END_REFUSED)
+    if (s->end == ASSIST_END_REFUSED && detail == SML_ERROR_STATE &&
+        pic_link_get(SML_CLASS_GNSS, SML_GNSS_ORBITS, &orbits, ORBITS_MAX_AGE_MS) &&
+        (orbits.flags & SML_ORBITS_FIX) != 0U)
     {
-        console_printf(" (%s)", pic_report_error_name(detail));
+        // The normal end of a session that worked: the receiver is left to
+        // gather the rest from the sky.
+        console_printf("GNSS assistance: ended, the receiver has a fix");
+    }
+    else
+    {
+        console_printf("GNSS assistance: %s", assist_session_end_name(s->end));
+        if (s->end == ASSIST_END_REFUSED)
+        {
+            console_printf(" (%s)", pic_report_error_name(detail));
+        }
     }
     if (s->have_last)
     {
@@ -635,7 +647,7 @@ void assist_service(bool network_up)
     if (a.have_closed && a.session_position == POSITION_TZINFO && !a.refetch_done &&
         now - a.closed_ms >= ASSIST_REFETCH_AFTER_S * 1000U)
     {
-        if (network_up && net_task_clock_ready() && start_fetch(&receiver, true, now, NULL))
+        if (network_up && net_task_clock_ready() && start_fetch(&receiver, true, NULL))
         {
             a.refetch_done = true;
         }
@@ -663,7 +675,7 @@ void assist_service(bool network_up)
             a.last_fetch_ok ? "waiting before the next fetch" : "waiting after a failed fetch";
         return;
     }
-    (void)start_fetch(&receiver, false, now, NULL);
+    (void)start_fetch(&receiver, false, NULL);
 }
 
 // ---- Commands ----------------------------------------------------------------
@@ -752,7 +764,7 @@ bool assist_remote_now(Stream *output)
         output->printf("assist: the clock is not set yet for certificates\n");
         return false;
     }
-    if (!start_fetch(&receiver, false, now, output))
+    if (!start_fetch(&receiver, false, output))
     {
         return false;
     }

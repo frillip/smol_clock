@@ -451,8 +451,6 @@ The Fail-safe Clock Monitor is on (the IPL's configuration words). Should the 40
 
 # Not yet ported
 
-The V2 firmware did rather more than this. Still to come:
+Still to come:
 
 - GNSS provisioning of a factory receiver: finding its baud rate and moving it to 115200, before `gnss setup` (which needs UBX at 115200 already).
-
-The SML messages for most of these are already defined.

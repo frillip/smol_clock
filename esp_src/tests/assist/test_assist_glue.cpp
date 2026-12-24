@@ -713,7 +713,22 @@ static void test_polls_and_failures(const std::string &body)
         assist_service(true);
         fake_millis += 100;
     }
-    CHECK(assist_sent.size() == 2 && console.out.find("REFUSED (state)") != std::string::npos);
+    CHECK(assist_sent.size() == 2 &&
+          console.out.find("ended, the receiver has a fix, ") != std::string::npos &&
+          console.out.find("REFUSED") == std::string::npos);
+    // STATE without a fix (the receiver lost, say): said as it is.
+    reset_world();
+    assist_service(true);
+    serve(200, body);
+    assist_service(true);
+    assist_service(true);
+    pic_answers(SML_RESULT_NACK, SML_ERROR_STATE);
+    for (int pass = 0; pass < 20; pass++)
+    {
+        assist_service(true);
+        fake_millis += 100;
+    }
+    CHECK(console.out.find("REFUSED (state)") != std::string::npos);
     // BUSY: the same set again 30 s later.
     reset_world();
     assist_service(true);
