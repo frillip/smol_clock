@@ -73,7 +73,7 @@ sys.path.insert(0, TOOLS)
 import make_image as mi  # noqa: E402
 import make_manifest  # noqa: E402
 
-BASE_URL = "https://rubidium.darksky.io/smol_clock/v2plus/"
+BASE_URL = "https://rubidium.darksky.io/smol/clock/v2plus/"
 DEFAULT_FOLDER = "prod"
 IPL_HEX = os.path.join(ROOT, "dspic_ipl", "dist", "default", "production", "dspic_ipl.production.hex")
 IPL_RELEASE = os.path.join(ROOT, "dspic_ipl", "release")

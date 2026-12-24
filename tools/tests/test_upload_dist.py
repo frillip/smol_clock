@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import upload_dist as ud  # noqa: E402
 
-BASE = "https://example.org/smol_clock/v2plus/"
+BASE = "https://example.org/smol/clock/v2plus/"
 
 
 class Dist(unittest.TestCase):
@@ -304,6 +304,49 @@ class Skipping(Dist):
         method, out = self.upload(self.settings(), self.all_named())
         self.assertIn("no live manifest read", out)
         self.assertEqual(len([line for line in self.scripts[0] if line.startswith("put ")]), 5)
+
+    def expecting(self, expect, force=False):
+        out = io.StringIO()
+        with mock.patch.object(ud, "WINDOWS", False), \
+                mock.patch.object(ud.shutil, "which", lambda name: "/usr/bin/" + name), redirect_stdout(out):
+            ud.upload(self.settings(), self.dist, self.all_named(), self.manifest, runner=self.runner,
+                      force=force, expect_live=expect)
+        return out.getvalue()
+
+    def test_upload_folder_is_the_served_one(self):
+        # release.py gives the manifest the base URL served: the upload
+        # folder's must be the same, --force or not.
+        self.hashed_manifest()
+        self.live = b'{"format": 2, "configurations": []}'
+        for force in (False, True):
+            self.reads, self.scripts = [], []
+            out = self.expecting(self.live, force)
+            self.assertIn("is the one the base URL serves", out)
+            self.assertTrue(self.scripts)  # uploaded
+            self.assertTrue(self.reads)  # read even with --force
+
+    def test_upload_folder_not_the_served_one(self):
+        self.hashed_manifest()
+        cases = (
+            (b'{"served": 1}', b'{"in the folder": 1}', "is not the one the base URL served"),
+            (b'{"served": 1}', None, "no manifest read from"),
+            (None, b'{"in the folder": 1}', "none is served at the base URL"),
+        )
+        for expect, live, message in cases:
+            for force in (False, True):
+                self.live, self.scripts = live, []
+                with self.assertRaises(ud.UploadError) as caught:
+                    self.expecting(expect, force)
+                self.assertIn(message, str(caught.exception))
+                self.assertIn("Nothing uploaded", str(caught.exception))
+                self.assertEqual(self.scripts, [])  # nothing sent
+
+    def test_new_manifest_where_none_is(self):
+        self.hashed_manifest()
+        self.live = None
+        out = self.expecting(None)
+        self.assertIn("none served: a new one", out)
+        self.assertTrue(self.scripts)
 
     def test_given_files_not_offered_go(self):
         self.hashed_manifest()

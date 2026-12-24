@@ -29,21 +29,22 @@ Ubuntu Server 26.04 LTS (2026-12-12). The PIC is built with XC16 alone (`tools/b
 | --- | --- |
 | XC16 2.10 | `/opt/microchip/xc16/v2.10` |
 | dsPIC33E-GM-GP-MC-GU-MU_DFP 1.6.297 | `/opt/microchip/dfp/dsPIC33E-GM-GP-MC-GU-MU_DFP/1.6.297` |
-| arduino-cli 1.6.0, esp32 core 3.3.13 | `/opt/arduino-cli/1.6.0/arduino-cli` (the core in `~smolbuild/.arduino15`) |
-| The settings | `~smolbuild/release.local.json`, outside any checkout: the workflow names it (`SMOL_RELEASE_SETTINGS`). Full paths for arduino-cli, XC16 and the pack: the runner's service does not read a login shell's PATH |
-| The upload key | `~smolbuild/.ssh/smolupload_ed25519`, its public half in `/etc/ssh/authorized_keys/smolupload` on rubidium |
+| arduino-cli 1.6.0, esp32 core 3.3.13 | `/opt/arduino-cli/1.6.0/arduino-cli` (the core in `~smol-build/.arduino15`) |
+| The settings | `~smol-build/release.local.json`, outside any checkout: the workflow names it (`SMOL_RELEASE_SETTINGS`). Full paths for arduino-cli, XC16 and the pack: the runner's service does not read a login shell's PATH |
+| The upload key | `~smol-build/.ssh/smol-upload_ed25519`, its public half in `/etc/ssh/authorized_keys/smol-upload` on rubidium |
+| The upload | `smol-upload@rubidium.darksky.io:/smol/clock/v2plus` (the account's home is `/smol/clock`), served at `https://rubidium.darksky.io/smol/clock/v2plus/` (make_dist.py's `BASE_URL`). A release stops when no manifest is served there (unless `--new-manifest`), and when the upload folder's manifest is not the one served: they must be the same folder |
 | The GitHub CLI | `gh`, for the GitHub release |
 
 1. Set its CPU shares on the host below rubidium's (libvirt `<cputune><shares>`), so a build never slows NTP serving.
-2. Check a build and the upload as `smolbuild`, with nothing changed on the server: `python3 tools/release.py --allow-dirty --no-upload`, then `python3 tools/upload_dist.py --dry-run`. (Done 2026-12-12: builds and upload work. The PIC's hex matches the Windows build but for the order of two independent four-instruction groups at two places, the same XC16 and pack: functionally the same.)
+2. Check a build and the upload as `smol-build`, with nothing changed on the server: `python3 tools/release.py --allow-dirty --no-upload`, then `python3 tools/upload_dist.py --dry-run`. (Done 2026-12-12: builds and upload work. The PIC's hex matches the Windows build but for the order of two independent four-instruction groups at two places, the same XC16 and pack: functionally the same.)
 3. Install `gh` (the GitHub CLI's own apt repository, as the script does).
 4. Register the runner (the token from GitHub, valid an hour):
    ```
-   cd ~smolbuild/actions-runner
-   sudo -u smolbuild ./config.sh --url https://github.com/frillip/smol_clock --token TOKEN --name caesium --labels caesium --unattended
-   sudo ./svc.sh install smolbuild && sudo ./svc.sh start
+   cd ~smol-build/actions-runner
+   sudo -u smol-build ./config.sh --url https://github.com/frillip/smol_clock --token TOKEN --name caesium --labels caesium --unattended
+   sudo ./svc.sh install smol-build && sudo ./svc.sh start
    ```
-   Run these from an admin account: only the service's install needs root (it writes a systemd unit), and the service runs as `smolbuild`, which has no sudo, as anything a workflow runs, runs as it.
+   Run these from an admin account: only the service's install needs root (it writes a systemd unit), and the service runs as `smol-build`, which has no sudo, as anything a workflow runs, runs as it.
    (`setup_caesium.sh` downloads the runner; by hand: GitHub's Settings > Actions > Runners > New self-hosted runner shows the download and the token.)
 
 ## What runs where
@@ -53,4 +54,4 @@ Ubuntu Server 26.04 LTS (2026-12-12). The PIC is built with XC16 alone (`tools/b
 | Pushes, pull requests | host tests, ESP build | nothing | nothing |
 | `vX.Y.Z-test` tag | host tests, ESP build | tests, builds, release to `dev` | serves it |
 | `vX.Y.Z` tag | host tests, ESP build | checks, approval, builds, release, GitHub release | serves it |
-| Holds | | XC16, arduino-cli, the runner, the upload key | the web root, `smolupload` (SFTP only) |
+| Holds | | XC16, arduino-cli, the runner, the upload key | the web root, `smol-upload` (SFTP only, home `/smol/clock`) |

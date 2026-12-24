@@ -29,7 +29,7 @@ concurrency:
 env:
   # The machine's settings (the upload's target, key and host key), outside
   # the checkout.
-  SMOL_RELEASE_SETTINGS: /home/smolbuild/release.local.json
+  SMOL_RELEASE_SETTINGS: /home/smol-build/release.local.json
 
 jobs:
   check:

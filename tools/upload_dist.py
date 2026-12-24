@@ -21,6 +21,14 @@ an upload that failed), is sent. A file the manifest does not offer (an
 install hex given by name, say) always goes. When nothing has changed, the
 manifest included, nothing is sent. --force sends everything regardless.
 
+release.py also gives the manifest the base URL served when it merged the
+new configuration (none for its --new-manifest): the upload folder's
+manifest is read first, --force or not, and must be the same bytes, or none
+for none. Otherwise the folder is not the one the base URL serves (a moved
+folder, a wrong "upload"), or the manifest changed since it was read, and
+nothing is uploaded: the merged manifest would replace one it was not made
+from.
+
 SFTP only: no shell, no scp, no command run on the server, so an account
 chrooted to internal-sftp will do. The rename over the old manifest is one
 step where the server has OpenSSH's posix-rename extension (OpenSSH's
@@ -62,13 +70,13 @@ How, by public-key authentication only (no password is ever asked for):
   auto    winscp on Windows when WinSCP is installed, else sftp.
 
 The folder is as the account sees it: under a chroot, the path inside it
-(e.g. "smol@rubidium.darksky.io:/v2plus").
+(e.g. "smol-upload@rubidium.darksky.io:/smol/clock/v2plus").
 
 The settings default to tools/release.local.json (shared with release.py;
 not in git):
 
   {
-    "upload": "user@rubidium.darksky.io:/var/www/smol_clock/v2plus",
+    "upload": "user@rubidium.darksky.io:/var/www/smol/clock/v2plus",
     "ssh_port": 22,
     "ssh_key": "C:/Users/me/.ssh/rubidium.ppk",
     "upload_method": "auto",
@@ -110,6 +118,10 @@ SAFE = re.compile(r"^[A-Za-z0-9._/+-]+$")
 
 class UploadError(Exception):
     pass
+
+
+# upload()'s expect_live when nothing is expected (upload_dist.py on its own).
+UNCHECKED = object()
 
 
 def say(text):
@@ -521,27 +533,54 @@ def read_live(method, program, target, runner):
         os.rmdir(folder)
 
 
-def upload(settings, dist, files, manifest, dry=False, runner=None, force=False, **overrides):
+def upload(settings, dist, files, manifest, dry=False, runner=None, force=False,
+           expect_live=UNCHECKED, **overrides):
     """files (absolute paths inside dist), then the manifest over the old one;
     unless force, those the live manifest already offers left out, and
-    nothing at all if nothing changed. The method used."""
+    nothing at all if nothing changed. expect_live: the manifest's bytes as
+    the base URL served them (None: none served), which the upload folder's
+    must be. The method used."""
     runner = runner or call
     target = Target(settings, **overrides)
     method, program = choose(target)
     if method == "sftp" and target.hostkey:
         target.known_hosts = pin_host_key(target, program)
     try:
-        return upload_to(target, method, program, dist, files, manifest, dry, runner, force)
+        return upload_to(target, method, program, dist, files, manifest, dry, runner, force,
+                         expect_live)
     finally:
         if target.known_hosts:
             os.unlink(target.known_hosts)
 
 
-def upload_to(target, method, program, dist, files, manifest, dry, runner, force):
+def same_folder(target, live_bytes, expect_live):
+    """The upload folder's manifest against the one the base URL served."""
+    where = "%s:%s" % (target.login(), target.folder)
+    if expect_live is None and live_bytes is not None:
+        raise UploadError("%s has a manifest, but none is served at the base URL: they are not "
+                          "the same folder (check \"upload\" and the base URL). Nothing uploaded"
+                          % where)
+    if expect_live is not None and live_bytes is None:
+        raise UploadError("no manifest read from %s, but the base URL serves one: they are not "
+                          "the same folder (check \"upload\" and the base URL), or the server "
+                          "could not be read. Nothing uploaded" % where)
+    if expect_live is not None and live_bytes != expect_live:
+        raise UploadError("the manifest in %s is not the one the base URL served: another "
+                          "folder, or it changed since it was read (run the release again). "
+                          "Nothing uploaded" % where)
+    say("the upload folder's manifest is the one the base URL serves"
+        if expect_live is not None else "no manifest in the upload folder, none served: a new one")
+
+
+def upload_to(target, method, program, dist, files, manifest, dry, runner, force,
+              expect_live=UNCHECKED):
     script = winscp_script if method == "winscp" else sftp_script
     where = ", log %s" % LOG if method == "winscp" else ""
-    if not force:
+    if expect_live is not UNCHECKED or not force:
         live, live_bytes = read_live(method, program, target, runner)
+    if expect_live is not UNCHECKED:
+        same_folder(target, live_bytes, expect_live)
+    if not force:
         offered = already_there(target, dist, files, live)
         skipped = really_there(method, program, target, runner, dist, offered)
         missing = [path for path in offered if path not in skipped]

@@ -16,9 +16,9 @@
     "mplabx": "MPLAB X's folder, for pic_build mplabx. Left out: the newest under /opt/microchip/mplabx/ or C:/Program Files/Microchip/MPLABX/.",
     "make": "make, for pic_build mplabx. Left out: MPLAB X's own on Windows, the PATH's elsewhere."
   },
-  "upload": "smolupload@rubidium.darksky.io:/smol_clock/v2plus",
+  "upload": "smol-upload@rubidium.darksky.io:/smol/clock/v2plus",
   "ssh_port": 22,
-  "ssh_key": "~/.ssh/smolupload_ed25519",
+  "ssh_key": "~/.ssh/smol-upload_ed25519",
   "upload_method": "sftp",
   "hostkey": "SHA256:REPLACE-WITH-THE-SERVER-FINGERPRINT",
   "arduino_cli": "/usr/local/bin/arduino-cli",

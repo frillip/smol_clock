@@ -13,9 +13,9 @@
 #   2. XC16 (the version the projects name), unattended, in /opt/microchip,
 #      and the device family pack in /opt/microchip/dfp. No MPLAB X: the
 #      PIC is built with XC16 alone (tools/build_pic.py, "pic_build": "xc16").
-#   3. The smolbuild user: arduino-cli and the esp32 core (the version the CI
+#   3. The smol-build user: arduino-cli and the esp32 core (the version the CI
 #      builds with), an SSH key of its own for the upload, release.local.json.
-#   4. The GitHub Actions runner, downloaded into ~smolbuild/actions-runner,
+#   4. The GitHub Actions runner, downloaded into ~smol-build/actions-runner,
 #      ready to register.
 #
 # The Microchip installers are fetched from Microchip unless they are in
@@ -41,9 +41,9 @@ XC16=/opt/microchip/xc16/v${XC16_VERSION}
 PACK=/opt/microchip/dfp/${DFP_NAME}/${DFP_VERSION}
 ARDUINO_CLI=/opt/arduino-cli/${ARDUINO_CLI_VERSION}/arduino-cli
 
-BUILD_USER=smolbuild
-UPLOAD_TARGET=smolupload@rubidium.darksky.io:/smol_clock/v2plus
-INSTALLERS=/var/cache/smolbuild
+BUILD_USER=smol-build
+UPLOAD_TARGET=smol-upload@rubidium.darksky.io:/smol/clock/v2plus
+INSTALLERS=/var/cache/smol-build
 HOSTKEY=""
 
 while [ $# -gt 0 ]; do
@@ -123,7 +123,7 @@ sudo -u "$BUILD_USER" -H bash -c "
     '$ARDUINO_CLI' core update-index
     '$ARDUINO_CLI' core list | grep -q 'esp32:esp32 *$ESP32_CORE' || '$ARDUINO_CLI' core install 'esp32:esp32@$ESP32_CORE'
     mkdir -p ~/.ssh && chmod 700 ~/.ssh
-    [ -f ~/.ssh/smolupload_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C 'smolbuild@caesium' -f ~/.ssh/smolupload_ed25519
+    [ -f ~/.ssh/smol-upload_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C 'smol-build@caesium' -f ~/.ssh/smol-upload_ed25519
 "
 SETTINGS="$HOME_DIR/release.local.json"
 if [ -f "$SETTINGS" ]; then
@@ -133,7 +133,7 @@ cat > "$SETTINGS" <<JSON
 {
   "upload": "$UPLOAD_TARGET",
   "ssh_port": 22,
-  "ssh_key": "$HOME_DIR/.ssh/smolupload_ed25519",
+  "ssh_key": "$HOME_DIR/.ssh/smol-upload_ed25519",
   "upload_method": "sftp",
   "hostkey": "$HOSTKEY",
   "arduino_cli": "$ARDUINO_CLI",
@@ -163,8 +163,8 @@ if [ ! -x "$RUNNER/config.sh" ]; then
 fi
 
 say "Done. By hand now (tools/ci/README.md):"
-echo " - on rubidium, add this key to /etc/ssh/authorized_keys/smolupload:"
-echo "     $(cat "$HOME_DIR/.ssh/smolupload_ed25519.pub")"
+echo " - on rubidium, add this key to /etc/ssh/authorized_keys/smol-upload:"
+echo "     $(cat "$HOME_DIR/.ssh/smol-upload_ed25519.pub")"
 echo " - register the runner (a token from GitHub: Settings > Actions > Runners > New):"
 echo "     cd $RUNNER && sudo -u $BUILD_USER ./config.sh --url https://github.com/frillip/smol_clock \\"
 echo "         --token TOKEN --name caesium --labels caesium --unattended"

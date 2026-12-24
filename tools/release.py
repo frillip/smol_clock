@@ -3,7 +3,7 @@
 
   release.py [--config NAME] [--device MAC ...] [--tag vX.Y.Z]
              [--skip-tests] [--skip-build] [--no-esp] [--no-upload]
-             [--no-verify] [--allow-dirty] [--dry-run]
+             [--no-verify] [--allow-dirty] [--new-manifest] [--dry-run]
   release.py --check-tag TAG
   release.py --from-tag TAG
 
@@ -33,7 +33,12 @@ In order, stopping at the first failure:
  2. The live manifest downloaded into dist/manifest.json, so the new
     configuration is merged into what the clocks see now, not into whatever
     an earlier release left on this machine (releases made from two
-    machines would otherwise undo each other's configurations). Each
+    machines would otherwise undo each other's configurations). None served
+    (404) stops the release: a wrong or moved base URL looks the same as a
+    server with no manifest yet, and a manifest started afresh would replace
+    the real one and drop every other configuration. --new-manifest, for
+    the first release to a server, starts one, and is refused when a
+    manifest is served. Each
     component's version header (esp_src/src/version.h,
     dspic_src/platform/version.h, dspic_spl/spl_version.h) is compared with
     what it offers this configuration: only a component with another
@@ -53,10 +58,13 @@ In order, stopping at the first failure:
  5. make_dist.py: the release files and the manifest, as before.
  6. The upload, by upload_dist.py (also run on its own): WinSCP on
     Windows, OpenSSH's sftp elsewhere, SFTP only (a chrooted SFTP-only
-    account will do), public-key authentication only. The files first, the
-    manifest last, written beside the old one and renamed over it, so no
-    clock reads a manifest naming a file that is not there yet, or half a
-    manifest.
+    account will do), public-key authentication only. The upload folder's
+    manifest is read first and must be the one the base URL served in step
+    2 (none for --new-manifest): otherwise the upload folder is not the
+    folder the base URL serves, or the manifest changed since, and nothing
+    is uploaded. The files first, the manifest last, written beside the old
+    one and renamed over it, so no clock reads a manifest naming a file that
+    is not there yet, or half a manifest.
  7. Each file and the manifest downloaded back over HTTPS and compared.
  8. With --tag, a GitHub release of this commit with the files attached
     (the GitHub CLI, gh). The commit must be on GitHub already.
@@ -65,13 +73,13 @@ Settings for this machine, in tools/release.local.json (not in git;
 tools/release.sample.json is a sample, each key explained):
 
   {
-    "upload": "user@rubidium.darksky.io:/var/www/smol_clock/v2plus",
+    "upload": "user@rubidium.darksky.io:/var/www/smol/clock/v2plus",
     "ssh_port": 22,
     "ssh_key": "C:/Users/me/.ssh/rubidium.ppk",
     "upload_method": "auto",
     "hostkey": "SHA256:...",
     "arduino_cli": "arduino-cli",
-    "arduino_config": "/home/smolbuild/.arduino15/arduino-cli.yaml",
+    "arduino_config": "/home/smol-build/.arduino15/arduino-cli.yaml",
     "esp32_core": "3.3.13",
     "mplabx": "C:/Program Files/Microchip/MPLABX/v6.20",
     "make": "make",
@@ -285,15 +293,33 @@ def fetch(url):
         raise ReleaseError("%s: %s" % (url, error))
 
 
-def live_manifest(base_url, path, dry):
-    """dist/manifest.json as the server has it, the local copy replaced."""
+NO_MANIFEST = ("no manifest at %s (404). If the base URL is wrong or the folder has moved, "
+               "a new manifest would replace the real one, dropping every other "
+               "configuration: check --base-url (make_dist.py's BASE_URL). For the first "
+               "release to a server, --new-manifest")
+
+
+def no_manifest_served(base_url, live, new_manifest):
+    """The 404 guard: a manifest started afresh only when asked for, and only
+    where none is served."""
+    if live is None and not new_manifest:
+        raise ReleaseError(NO_MANIFEST % (base_url + "manifest.json"))
+    if live is not None and new_manifest:
+        raise ReleaseError("--new-manifest, but %smanifest.json is served (%d bytes): "
+                           "a release merges into it" % (base_url, len(live)))
+
+
+def live_manifest(base_url, path, dry, new_manifest=False):
+    """dist/manifest.json as the server has it, the local copy replaced.
+    None (no manifest served) only with new_manifest."""
     live = fetch(base_url + "manifest.json")
+    no_manifest_served(base_url, live, new_manifest)
     local = None
     if os.path.isfile(path):
         with open(path, "rb") as handle:
             local = handle.read()
     if live is None:
-        say("no manifest at %s yet: a new one" % base_url)
+        say("no manifest at %s (--new-manifest): a new one" % base_url)
         if local is not None and not dry:
             os.remove(path)
         return None
@@ -416,9 +442,10 @@ def verify(base_url, dist, files, manifest):
 
 # ---- 6. The upload: upload_dist.py -------------------------------------------
 
-def upload(settings, dist, files, manifest, dry, force=False):
+def upload(settings, dist, files, manifest, dry, force=False, expect_live=None):
     try:
-        upload_dist.upload(settings, dist, files, manifest, dry, force=force)
+        upload_dist.upload(settings, dist, files, manifest, dry, force=force,
+                           expect_live=expect_live)
     except upload_dist.UploadError as error:
         raise ReleaseError(str(error))
 
@@ -482,7 +509,7 @@ def tag_components(tag, entry, versions):
     return release
 
 
-def check_tag(tag, live=True, cwd=ROOT, base_url=None):
+def check_tag(tag, live=True, cwd=ROOT, base_url=None, new_manifest=False):
     """A tag's checks (above). Whether it is a test tag. live: the release
     checked against the live manifest (False for the tests' own entry,
     given as live=dict)."""
@@ -504,8 +531,10 @@ def check_tag(tag, live=True, cwd=ROOT, base_url=None):
     if subprocess.call(["git", "merge-base", "--is-ancestor", head, "origin/master"], cwd=cwd) != 0:
         raise ReleaseError("%s is not on origin/master" % tag)
     if live is True:
-        url = (base_url or make_dist.BASE_URL) + "manifest.json"
-        entry = live_entry(fetch(url), "", [])
+        base = base_url or make_dist.BASE_URL
+        served = fetch(base + "manifest.json")
+        no_manifest_served(base, served, new_manifest)
+        entry = live_entry(served, "", [])
     else:
         entry = live or None
     released = tag_components(tag, entry, versions)
@@ -530,6 +559,8 @@ def main(argv=None):
                         help="upload every file, even those the server has already")
     parser.add_argument("--no-verify", action="store_true", help="no download afterwards")
     parser.add_argument("--allow-dirty", action="store_true", help="uncommitted changes allowed, and every component built and released whatever its version")
+    parser.add_argument("--new-manifest", action="store_true",
+                        help="the first release to a server: no manifest served yet (refused if one is)")
     parser.add_argument("--dry-run", action="store_true", help="print, run nothing, upload nothing")
     parser.add_argument("--check-tag", metavar="TAG", help="the tag's checks alone (above)")
     parser.add_argument("--from-tag", metavar="TAG",
@@ -537,7 +568,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.check_tag:
         try:
-            check_tag(args.check_tag, base_url=args.base_url)
+            check_tag(args.check_tag, base_url=args.base_url, new_manifest=args.new_manifest)
         except ReleaseError as error:
             print("\nrelease: %s" % error, file=sys.stderr)
             return 1
@@ -546,7 +577,7 @@ def main(argv=None):
         if args.tag or args.config or args.device or args.allow_dirty:
             parser.error("--from-tag decides --config and --tag itself")
         try:
-            test = check_tag(args.from_tag, base_url=args.base_url)
+            test = check_tag(args.from_tag, base_url=args.base_url, new_manifest=args.new_manifest)
         except ReleaseError as error:
             print("\nrelease: %s" % error, file=sys.stderr)
             return 1
@@ -583,7 +614,8 @@ def main(argv=None):
 
         # Before the builds: what is new decides what is built.
         step("2. The live manifest, and what is new")
-        entry = live_entry(live_manifest(dist_args.base_url, manifest, dry), args.config, devices)
+        live = live_manifest(dist_args.base_url, manifest, dry, args.new_manifest)
+        entry = live_entry(live, args.config, devices)
         keys = ["pic", "pic_spl"] + ([] if args.no_esp else ["esp"])
         changed = changed_components(entry, keys)
         if args.tag:
@@ -666,7 +698,7 @@ def main(argv=None):
             say("\nnot uploaded (--no-upload): dist/ is ready")
             return 0
         step("6. Upload")
-        upload(settings, dist_args.dist, files, manifest, dry, args.force_upload)
+        upload(settings, dist_args.dist, files, manifest, dry, args.force_upload, expect_live=live)
 
         if not args.no_verify:
             step("7. Served as uploaded")

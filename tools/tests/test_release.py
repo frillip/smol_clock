@@ -98,7 +98,7 @@ class MainTest(unittest.TestCase):
                 mock.patch.object(release, "need", lambda tool, why: tool), \
                 mock.patch.object(release, "load_settings", lambda: settings or {}), \
                 mock.patch.object(release.upload_dist, "check", check or (lambda s: "scp")), \
-                mock.patch.object(release, "live_manifest", lambda url, path, dry: live), \
+                mock.patch.object(release, "live_manifest", lambda url, path, dry, new=False: live), \
                 mock.patch.object(release.run_tests, "main", lambda a: calls.append("tests") or 0), \
                 mock.patch.object(release, "build_esp", lambda s, d: calls.append("esp")), \
                 mock.patch.object(release, "build_pic", lambda s, d, p=None: calls.append(tuple(p))):
@@ -136,7 +136,7 @@ class MainTest(unittest.TestCase):
                 mock.patch.object(release, "check_clean", lambda allow: None), \
                 mock.patch.object(release, "head_commit", lambda: "0" * 40), \
                 mock.patch.object(release, "load_settings", lambda: {}), \
-                mock.patch.object(release, "live_manifest", lambda url, path, dry: live), \
+                mock.patch.object(release, "live_manifest", lambda url, path, dry, new=False: live), \
                 mock.patch.object(release, "fetch", lambda url: ("live pic_spl" if url.endswith(".smolspl")
                                                                  else "?").encode()), \
                 mock.patch.object(release.run_tests, "main", lambda a: 0), \
@@ -188,6 +188,84 @@ class MainTest(unittest.TestCase):
         self.assertIn("esp", calls)
         self.assertTrue(any(isinstance(c, tuple) and "dspic_src" in c and "dspic_spl" in c
                             for c in calls))
+
+
+class NoManifestGuardTest(unittest.TestCase):
+    """A 404 on the live manifest stops a release, unless it is the first
+    one to a server: a moved or wrong base URL looks the same as no manifest
+    yet, and a manifest started afresh would replace the real one."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.folder.name, "dist", "manifest.json")
+        self.say = mock.patch.object(release, "say", lambda text: None)
+        self.say.start()
+
+    def tearDown(self):
+        self.say.stop()
+        self.folder.cleanup()
+
+    def test_404_refused(self):
+        with mock.patch.object(release, "fetch", lambda url: None):
+            with self.assertRaises(release.ReleaseError) as caught:
+                release.live_manifest("https://example.org/old/v2plus/", self.path, False)
+        self.assertIn("https://example.org/old/v2plus/manifest.json", str(caught.exception))
+        self.assertIn("--new-manifest", str(caught.exception))
+
+    def test_404_with_new_manifest(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "wb") as handle:
+            handle.write(b"left from before")
+        with mock.patch.object(release, "fetch", lambda url: None):
+            self.assertIsNone(release.live_manifest("https://example.org/v2plus/", self.path, False,
+                                                    new_manifest=True))
+        self.assertFalse(os.path.exists(self.path))  # not merged into
+
+    def test_new_manifest_refused_where_one_is_served(self):
+        with mock.patch.object(release, "fetch", lambda url: b"{}"):
+            with self.assertRaises(release.ReleaseError) as caught:
+                release.live_manifest("https://example.org/v2plus/", self.path, False,
+                                      new_manifest=True)
+        self.assertIn("is served", str(caught.exception))
+
+    def test_served_and_given_to_the_upload(self):
+        live = json.dumps(manifest(pic="0.3.39")).encode()
+        seen = {}
+        with mock.patch.object(release, "fetch", lambda url: live):
+            self.assertEqual(release.live_manifest("https://example.org/v2plus/", self.path, False), live)
+
+        def upload(settings, dist, files, manifest_path, dry, force=False, expect_live="unset"):
+            seen["expect_live"] = expect_live
+
+        with mock.patch.object(release, "source_version", sources), \
+                mock.patch.object(release, "step", lambda text: None), \
+                mock.patch.object(release, "check_clean", lambda allow: None), \
+                mock.patch.object(release, "head_commit", lambda: "0" * 40), \
+                mock.patch.object(release, "load_settings", lambda: {}), \
+                mock.patch.object(release.upload_dist, "check", lambda s: "sftp"), \
+                mock.patch.object(release.upload_dist, "upload", upload), \
+                mock.patch.object(release, "live_manifest", lambda url, path, dry, new=False: live), \
+                mock.patch.object(release, "fetch", lambda url: b"live pic_spl"), \
+                mock.patch.object(release.run_tests, "main", lambda a: 0), \
+                mock.patch.object(release, "build_pic", lambda s, d, p=None: None), \
+                mock.patch.object(release.make_dist, "build", lambda args: [
+                    (os.path.join(args.dist, "prod", "app-0.3.41.smolpic"), "application")]), \
+                mock.patch.object(release, "keep_live", lambda *a: []):
+            self.assertEqual(release.main(["--no-verify", "--skip-build"]), 0)
+        self.assertEqual(seen["expect_live"], live)
+
+    def test_tag_check_404(self):
+        with mock.patch.object(release, "fetch", lambda url: None), \
+                mock.patch.object(release, "header_versions",
+                                  lambda cwd=None: {"esp": "0.5.2", "pic": "0.5.2", "pic_spl": "1.0.0"}), \
+                mock.patch.object(release, "tag_commit", lambda tag, cwd=None: "abc"), \
+                mock.patch.object(release, "output", lambda command, cwd=None: "abc"), \
+                mock.patch.object(release.subprocess, "call", lambda command, cwd=None: 0):
+            with self.assertRaises(release.ReleaseError) as caught:
+                release.check_tag("v0.5.2", base_url="https://example.org/old/")
+            self.assertIn("--new-manifest", str(caught.exception))
+            self.assertFalse(release.check_tag("v0.5.2", base_url="https://example.org/new/",
+                                               new_manifest=True))
 
 
 class TagTest(unittest.TestCase):
