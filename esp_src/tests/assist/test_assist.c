@@ -7,10 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../src/assist/assist_json.h"
-#include "../../src/assist/assist_plan.h"
+#include "../../src/assist/assist_orbits.h"
 #include "../../src/assist/assist_session.h"
-#include "../../src/assist/assist_store.h"
+#include "../../src/assist/lib/assist_json.h"
+#include "../../src/assist/lib/assist_plan.h"
+#include "../../src/assist/lib/assist_store.h"
 
 static int checks;
 static int failures;
@@ -427,6 +428,7 @@ static void test_plan(void)
 {
     static AssistStore store;
     SML_GNSS_ORBITS_PAYLOAD orbits;
+    AssistHeld held;
     AssistPlanCounts counts;
     uint16_t order[ASSIST_STORE_CAPACITY];
     uint16_t count;
@@ -466,19 +468,29 @@ static void test_plan(void)
     orbits.beidou_high = 1UL << 2;
     orbits.glonass = 1UL << 0;
     orbits.qzss = 1U << 2;
-    CHECK(assist_orbits_held(&orbits, ASSIST_SYSTEM_GALILEO, 33) &&
-          !assist_orbits_held(&orbits, ASSIST_SYSTEM_GALILEO, 1) &&
-          assist_orbits_held(&orbits, ASSIST_SYSTEM_BEIDOU, 35) &&
-          !assist_orbits_held(&orbits, ASSIST_SYSTEM_GPS, 33) &&
-          !assist_orbits_held(&orbits, ASSIST_SYSTEM_GPS, 0));
-    count = assist_plan(&store, &orbits, now, order, ASSIST_STORE_CAPACITY, &counts);
+    assist_held_from_orbits(&orbits, &held);
+    CHECK(assist_held_has(&held, ASSIST_SYSTEM_GALILEO, 33) &&
+          !assist_held_has(&held, ASSIST_SYSTEM_GALILEO, 1) &&
+          assist_held_has(&held, ASSIST_SYSTEM_BEIDOU, 35) &&
+          !assist_held_has(&held, ASSIST_SYSTEM_GPS, 33) &&
+          !assist_held_has(&held, ASSIST_SYSTEM_GPS, 0));
+    count = assist_plan(&store, &held, now, order, ASSIST_STORE_CAPACITY, &counts);
     CHECK(count == 57 && counts.held[ASSIST_SYSTEM_GPS] == 2 &&
           counts.send[ASSIST_SYSTEM_GPS] == 12 && counts.send[ASSIST_SYSTEM_QZSS] == 0 &&
           counts.have[ASSIST_SYSTEM_QZSS] == 1 && counts.send[ASSIST_SYSTEM_GALILEO] == 14 &&
           counts.send[ASSIST_SYSTEM_BEIDOU] == 14 && counts.send[ASSIST_SYSTEM_GLONASS] == 11);
+    // The adapter: each word's bits to their svIds, the high words' unused
+    // bits (Galileo past 36, BeiDou past 63) dropped.
+    memset(&orbits, 0xFF, sizeof(orbits));
+    assist_held_from_orbits(&orbits, &held);
+    CHECK(held.sv[ASSIST_SYSTEM_GPS] == 0xFFFFFFFFULL && held.sv[ASSIST_SYSTEM_QZSS] == 0xFFFFULL &&
+          held.sv[ASSIST_SYSTEM_GALILEO] == 0xFFFFFFFFFULL &&
+          held.sv[ASSIST_SYSTEM_BEIDOU] == 0x7FFFFFFFFFFFFFFFULL &&
+          held.sv[ASSIST_SYSTEM_GLONASS] == 0xFFFFFFFFULL);
     // Everything held: nothing, parameters included.
     memset(&orbits, 0xFF, sizeof(orbits));
-    count = assist_plan(&store, &orbits, now, order, ASSIST_STORE_CAPACITY, &counts);
+    assist_held_from_orbits(&orbits, &held);
+    count = assist_plan(&store, &held, now, order, ASSIST_STORE_CAPACITY, &counts);
     CHECK(count == 0 && counts.parameters == 6);
     // Later, the earliest windows close: those inside 10 min left out.
     count = assist_plan(&store, NULL, 1797956100UL - ASSIST_MARGIN_S + 1U, order,

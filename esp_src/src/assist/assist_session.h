@@ -23,7 +23,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "assist_store.h"
+#include "lib/assist_store.h"
 
 #ifdef __cplusplus
 extern "C"

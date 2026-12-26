@@ -2,11 +2,11 @@
 #define ASSIST_JSON_H
 
 /*
- * A JSON reader fed as the bytes arrive (portable, host-tested): the
- * response is never held whole. The network task gives the body in pieces
- * of whatever size its reads return, and ArduinoJson wants a whole document
- * or a stream it can pull from, which the task's push model does not give
- * without a second task or the whole body in RAM.
+ * A JSON reader fed as the bytes arrive (portable C, host-tested; smol_assist
+ * client_c): the response is never held whole. A network task gives the body
+ * in pieces of whatever size its reads return; a reader that wants a whole
+ * document, or a stream it can pull from, needs the whole body in RAM or a
+ * second task.
  *
  * What it reports, through one callback:
  *   - each scalar (string, number, true, false, null) with the path to it:
@@ -17,7 +17,7 @@
  * Limits, for what smol_assist sends with room to spare: nesting
  * ASSIST_JSON_DEPTH deep, keys ASSIST_JSON_KEY_BYTES - 1 long, scalars
  * ASSIST_JSON_TEXT_BYTES - 1 long. Past them the reader carries on, so that
- * a member the service adds later cannot stop every clock in the field:
+ * a member the service adds later cannot stop every client in the field:
  *   - a longer key reads as empty (its level's cut set), so it matches
  *     nothing the consumer looks for, and what is under it is not used;
  *   - a container deeper than ASSIST_JSON_DEPTH is skipped whole, nothing
@@ -25,7 +25,7 @@
  *     ASSIST_JSON_SKIP_DEPTH more levels: deeper is TOO_DEEP);
  *   - a longer scalar is reported cut short, with truncated set, and the
  *     consumer ignores it (an error message, say; a frame never comes near).
- * \uXXXX outside ASCII becomes '?': nothing the clock uses is outside ASCII.
+ * \uXXXX outside ASCII becomes '?': nothing a client uses is outside ASCII.
  */
 
 #include <stdbool.h>

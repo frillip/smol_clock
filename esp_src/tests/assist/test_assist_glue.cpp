@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "../../src/assist/assist.h"
-#include "../../src/assist/assist_store.h"
+#include "../../src/assist/lib/assist_store.h"
 #include "../../src/console/console.h"
 #include "../../src/net/net_task.h"
 #include "../../src/pic/pic_link.h"

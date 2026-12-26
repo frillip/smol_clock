@@ -2,39 +2,19 @@
 
 #include <string.h>
 
-bool assist_orbits_held(const SML_GNSS_ORBITS_PAYLOAD *orbits, uint8_t system, uint8_t sv)
+void assist_held_set(AssistHeld *held, uint8_t system, uint8_t sv)
 {
-    uint32_t word;
-    unsigned bit;
+    if (system < ASSIST_SYSTEMS && sv >= 1U && sv <= 64U)
+    {
+        held->sv[system] |= (uint64_t)1U << (sv - 1U);
+    }
+}
 
-    if (sv == 0U)
-    {
-        return false;
-    }
-    bit = (unsigned)sv - 1U;
-    switch (system)
-    {
-        case ASSIST_SYSTEM_GPS: word = orbits->gps; break;
-        case ASSIST_SYSTEM_GLONASS: word = orbits->glonass; break;
-        case ASSIST_SYSTEM_QZSS: word = orbits->qzss; break;
-        case ASSIST_SYSTEM_GALILEO:
-            word = bit < 32U ? orbits->galileo_low : orbits->galileo_high;
-            break;
-        case ASSIST_SYSTEM_BEIDOU:
-            word = bit < 32U ? orbits->beidou_low : orbits->beidou_high;
-            break;
-        default: return false;
-    }
-    if (bit >= 32U)
-    {
-        bit -= 32U;
-        if (bit >= 32U || system == ASSIST_SYSTEM_GPS || system == ASSIST_SYSTEM_GLONASS ||
-            system == ASSIST_SYSTEM_QZSS)
-        {
-            return false;
-        }
-    }
-    return (word >> bit & 1U) != 0U;
+
+bool assist_held_has(const AssistHeld *held, uint8_t system, uint8_t sv)
+{
+    return system < ASSIST_SYSTEMS && sv >= 1U && sv <= 64U &&
+           (held->sv[system] >> (sv - 1U) & 1U) != 0U;
 }
 
 
@@ -44,7 +24,7 @@ bool assist_item_usable(const AssistItem *item, uint32_t utc_now)
 }
 
 
-static unsigned popcount32(uint32_t word)
+static unsigned popcount64(uint64_t word)
 {
     unsigned count = 0;
 
@@ -56,8 +36,8 @@ static unsigned popcount32(uint32_t word)
 }
 
 
-uint16_t assist_plan(const AssistStore *store, const SML_GNSS_ORBITS_PAYLOAD *orbits,
-                     uint32_t utc_now, uint16_t *order, uint16_t max, AssistPlanCounts *counts)
+uint16_t assist_plan(const AssistStore *store, const AssistHeld *held, uint32_t utc_now,
+                     uint16_t *order, uint16_t max, AssistPlanCounts *counts)
 {
     uint16_t taken = 0;
     uint16_t ephemerides = 0;
@@ -66,15 +46,12 @@ uint16_t assist_plan(const AssistStore *store, const SML_GNSS_ORBITS_PAYLOAD *or
     uint16_t index;
 
     memset(counts, 0, sizeof(*counts));
-    if (orbits != NULL)
+    if (held != NULL)
     {
-        counts->held[ASSIST_SYSTEM_GPS] = (uint16_t)popcount32(orbits->gps);
-        counts->held[ASSIST_SYSTEM_GALILEO] =
-            (uint16_t)(popcount32(orbits->galileo_low) + popcount32(orbits->galileo_high));
-        counts->held[ASSIST_SYSTEM_BEIDOU] =
-            (uint16_t)(popcount32(orbits->beidou_low) + popcount32(orbits->beidou_high));
-        counts->held[ASSIST_SYSTEM_QZSS] = (uint16_t)popcount32(orbits->qzss);
-        counts->held[ASSIST_SYSTEM_GLONASS] = (uint16_t)popcount32(orbits->glonass);
+        for (system = 0; system < ASSIST_SYSTEMS; system++)
+        {
+            counts->held[system] = (uint16_t)popcount64(held->sv[system]);
+        }
     }
     for (index = 0; index < store->count; index++)
     {
@@ -109,7 +86,7 @@ uint16_t assist_plan(const AssistStore *store, const SML_GNSS_ORBITS_PAYLOAD *or
                 }
                 if (kind == ASSIST_KIND_EPHEMERIS)
                 {
-                    if (orbits != NULL && assist_orbits_held(orbits, system, item->sv))
+                    if (held != NULL && assist_held_has(held, system, item->sv))
                     {
                         continue;
                     }

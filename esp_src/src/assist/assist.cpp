@@ -7,9 +7,10 @@
 
 extern "C"
 {
-#include "assist_plan.h"
+#include "assist_orbits.h"
 #include "assist_session.h"
-#include "assist_store.h"
+#include "lib/assist_plan.h"
+#include "lib/assist_store.h"
 }
 
 #include "../console/console.h"
@@ -407,9 +408,11 @@ static bool start_session(const SML_GNSS_ORBITS_PAYLOAD *orbits, uint32_t utc, u
 {
     static uint16_t order[ASSIST_STORE_CAPACITY];
     AssistPlanCounts counts;
+    AssistHeld held;
     uint16_t count;
 
-    count = assist_plan(&a.store, (orbits->flags & SML_ORBITS_FALLBACK) != 0U ? NULL : orbits, utc,
+    assist_held_from_orbits(orbits, &held);
+    count = assist_plan(&a.store, (orbits->flags & SML_ORBITS_FALLBACK) != 0U ? NULL : &held, utc,
                         order, ASSIST_STORE_CAPACITY, &counts);
     if (count == 0U)
     {
@@ -963,6 +966,7 @@ void assist_print(Stream *output, bool verbose)
 static void print_orb_table(Stream *output, const SML_GNSS_ORBITS_PAYLOAD *orbits)
 {
     AssistPlanCounts counts;
+    AssistHeld held;
     static uint16_t order[ASSIST_STORE_CAPACITY];
     uint32_t utc = 0;
     uint16_t count;
@@ -981,7 +985,12 @@ static void print_orb_table(Stream *output, const SML_GNSS_ORBITS_PAYLOAD *orbit
         return;
     }
     (void)utc_now(&utc);
-    count = assist_plan(&a.store, orbits, utc, order, ASSIST_STORE_CAPACITY, &counts);
+    if (orbits != NULL)
+    {
+        assist_held_from_orbits(orbits, &held);
+    }
+    count = assist_plan(&a.store, orbits != NULL ? &held : NULL, utc, order, ASSIST_STORE_CAPACITY,
+                        &counts);
     output->printf("%-8s %5s %5s %5s\n", "", "held", "have", "send");
     for (uint8_t system = 0; system < ASSIST_SYSTEMS; system++)
     {

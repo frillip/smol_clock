@@ -4,10 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../pic/sml/sml_proto.h"
-
-_Static_assert(ASSIST_FRAME_MAX == SML_ASSIST_FRAME_MAX, "the PIC's limit");
-
 static const char *const system_keys[ASSIST_SYSTEMS] = {"gps", "gal", "bds", "qzss", "glo"};
 // WIRE: the MGA message IDs (u-blox M9 interface description).
 static const uint8_t system_mga_id[ASSIST_SYSTEMS] = {0x00, 0x02, 0x03, 0x05, 0x06};
@@ -19,7 +15,35 @@ static const uint8_t kind_type[ASSIST_KINDS] = {0x05, 0x03, 0x06, 0x01};
 #define UBX_SYNC_2      0x62U
 #define UBX_CLASS_MGA   0x13U
 #define UBX_OVERHEAD    8U  // sync 2, class, id, length 2, checksum 2
-#define BEIDOU_SV_TAKEN 37U // M9 and F10: MGA-BDS-EPH for svId 1 to 37
+
+// WIRE: what each family takes (M9 SPG 4.04, F10 SPG 6.00 and ZED-F9T
+// interface descriptions: MGA-BDS-EPH svId 1-37 on M9 and F10, no limit
+// stated for the F9; no MGA-GLO messages on the F10).
+static const AssistFamilyRules family_rules[] = {
+    [ASSIST_FAMILY_UNKNOWN] = {37U, true},
+    [ASSIST_FAMILY_M9] = {37U, true},
+    [ASSIST_FAMILY_F10] = {37U, false},
+    [ASSIST_FAMILY_F9] = {63U, true},
+};
+
+const AssistFamilyRules *assist_family_rules(uint8_t family)
+{
+    return family < sizeof(family_rules) / sizeof(family_rules[0]) ? &family_rules[family]
+                                                                   : &family_rules[ASSIST_FAMILY_UNKNOWN];
+}
+
+
+const char *assist_family_name(uint8_t family)
+{
+    switch (family)
+    {
+        case ASSIST_FAMILY_M9: return "M9";
+        case ASSIST_FAMILY_F10: return "F10";
+        case ASSIST_FAMILY_F9: return "F9";
+        default: return "unknown";
+    }
+}
+
 
 bool assist_base64_decode(const char *text, size_t length, uint8_t *out, size_t size,
                           size_t *out_length)
@@ -196,12 +220,14 @@ static bool parse_degrees_e7(const char *text, double limit, int32_t *value)
 
 static bool family_takes(const AssistStore *store, const AssistItem *item)
 {
+    const AssistFamilyRules *rules = assist_family_rules(store->family);
+
     if (item->system == ASSIST_SYSTEM_BEIDOU && item->kind == ASSIST_KIND_EPHEMERIS &&
-        item->sv > BEIDOU_SV_TAKEN)
+        item->sv > rules->beidou_max_sv)
     {
         return false;
     }
-    if (item->system == ASSIST_SYSTEM_GLONASS && store->family == SML_GNSS_FAMILY_F10)
+    if (item->system == ASSIST_SYSTEM_GLONASS && !rules->glonass)
     {
         return false;
     }

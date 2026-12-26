@@ -3,8 +3,9 @@
 
 /*
  * smol_assist's /assist response (content=ubx), read as it arrives into a
- * store of MGA frames (portable, host-tested). Each record is checked as the
- * PIC will check it, and kept only if the receiver family can take it:
+ * store of MGA frames (portable C, host-tested; smol_assist client_c). Each
+ * record is checked as a receiver would check it, and kept only if the
+ * receiver family can take it:
  *
  *   - its base64 decodes to one whole UBX frame: sync, class 0x13, the
  *     system's MGA ID, the declared length, the checksum, at most
@@ -12,8 +13,9 @@
  *   - an ephemeris is type 1 and names the record's satellite; a parameter
  *     set is its kind's type (UTC 5, iono 6, time offset 3);
  *   - its window: valid_until after valid_from;
- *   - the family: BeiDou above svId 37 dropped (M9 and F10 take 1 to 37),
- *     GLONASS dropped for an F10 (no MGA-GLO).
+ *   - the family (assist_family_rules): BeiDou above svId 37 dropped for
+ *     an M9 or F10 (they take 1 to 37), GLONASS dropped for an F10 (no
+ *     MGA-GLO); an F9 takes both. An unknown family is treated as an M9.
  *
  * The response as a whole: version 1, generated and expires present, and
  * generated within ASSIST_STALE_S of the clock's UTC (the API's obligation:
@@ -22,12 +24,11 @@
  *
  * Each kept record is its own small allocation (its header and frame,
  * 20 to 108 bytes), taken as the record closes: the store never needs one
- * large block. On the ESP the body arrives while TLS holds its buffers, and
- * one 17 KB block was not to be had then (hardware, 2026-12-22). A record
- * that cannot be allocated is counted (no_memory) and the rest kept.
- * assist_store_free() gives them all back. While a fetch feeds the store
- * from the network task, loop() leaves it alone: nothing is read until
- * assist_store_finish().
+ * large block. On an ESP32 the body arrives while TLS holds its buffers,
+ * and one 17 KB block was not to be had then (a Smol Clock, 2026-12-22). A
+ * record that cannot be allocated is counted (no_memory) and the rest kept.
+ * assist_store_free() gives them all back. Nothing in the store is to be
+ * read while it is being fed: only after assist_store_finish().
  */
 
 #include <stdbool.h>
@@ -41,7 +42,9 @@ extern "C"
 {
 #endif
 
-#define ASSIST_FRAME_MAX      96U  // SML_ASSIST_FRAME_MAX: MGA-BDS-EPH, the longest
+#define ASSIST_CLIENT_C_VERSION "1.2.0-dev"
+
+#define ASSIST_FRAME_MAX      96U  // MGA-BDS-EPH, the longest (a Smol Clock's SML limit too)
 #define ASSIST_STALE_S        600U // generated this far from our UTC: not used
 #define ASSIST_STORE_CAPACITY 160U // M9, no position: ~125 at most (estimated)
 
@@ -65,6 +68,22 @@ extern "C"
         ASSIST_KIND_EPHEMERIS,
         ASSIST_KINDS,
     } AssistKind;
+
+    // Receiver families, from MON-VER (the values a Smol Clock's SML uses).
+#define ASSIST_FAMILY_UNKNOWN 0U // treated as an M9
+#define ASSIST_FAMILY_M9      1U // NEO-M9N, SPG 4.xx
+#define ASSIST_FAMILY_F10     2U // NEO-F10N/T, SPG 6.xx
+#define ASSIST_FAMILY_F9      3U // ZED-F9T and others of the F9 platform
+
+    // What a family takes.
+    typedef struct
+    {
+        uint8_t beidou_max_sv; // MGA-BDS-EPH for svId 1 to this
+        bool glonass;          // MGA-GLO messages at all
+    } AssistFamilyRules;
+
+    const AssistFamilyRules *assist_family_rules(uint8_t family);
+    const char *assist_family_name(uint8_t family); // "M9", "F10", "F9", "unknown"
 
     typedef struct
     {
@@ -92,7 +111,7 @@ extern "C"
         AssistItem *items[ASSIST_STORE_CAPACITY]; // each malloc'd, count of them
         uint16_t capacity;                        // at most ASSIST_STORE_CAPACITY
         uint16_t count;
-        uint8_t family; // SML_GNSS_FAMILY_*
+        uint8_t family; // ASSIST_FAMILY_*
         uint32_t version;
         uint32_t generated;
         uint32_t expires;
