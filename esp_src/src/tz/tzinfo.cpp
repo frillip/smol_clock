@@ -1,7 +1,6 @@
 #include "tzinfo.h"
 
 #include <Preferences.h>
-#include <stdlib.h>
 
 #include "../console/console.h"
 #include "../net/net_connect.h"
@@ -14,6 +13,8 @@
 #include "../timing/esp_time.h"
 #include "../util/time_text.h"
 #include "../version.h"
+#include "lib/tzinfo_request.h"
+#include "tz_state.h"
 
 #define FIRST_FIX_WAIT_MS 60000U
 #define RETRY_FIRST_S     300U
@@ -25,27 +26,43 @@
 #define HELD_RESEND_MS    5000U
 #define REFRESH_MIN_S     900U
 #define HTTP_TIMEOUT_MS   8000U
-#define BODY_MAX_BYTES    8192U      // a v1 answer is under 1 KB
-#define NVS_NAMESPACE     "TZINFO"   // in the cache partition (nvs_cache.h)
-#define NVS_KEY_SCHEDULE  "SCHED_V2" // TzSchedule, as of the tz-object layout
-#define NVS_KEY_LEAP      "LEAP_V1"  // TzLeap
-#define NVS_KEY_OLD       "SCHED_V1" // the layout before, in the default partition
+#define BODY_MAX_BYTES    8192U     // a v1 answer is under 1 KB
+#define NVS_NAMESPACE     "TZINFO"  // in the cache partition (nvs_cache.h)
+#define NVS_KEY_ZONE      "ZONE_V3" // CachedZone
+#define NVS_KEY_LEAP      "LEAP_V2" // TzinfoLeap
+// The layouts before, no longer read: removed at start.
+#define NVS_KEY_OLD_1 "SCHED_V1" // in the default partition
+#define NVS_KEY_OLD_2 "SCHED_V2" // in the cache partition, this and the next
+#define NVS_KEY_OLD_3 "LEAP_V1"
+#define QUERY_BYTES   160 // a pinned zone of TZINFO_ZONE_BYTES, every byte escaped
 
 typedef struct
 {
-    bool have;      // a position to send
-    int32_t lat_e7; // rounded to the precision
-    int32_t lon_e7;
+    bool have;          // a position to send
+    TzinfoPlace place;  // as sent: rounded
     int32_t raw_lat_e7; // as the receiver gave it
     int32_t raw_lon_e7;
-    int8_t precision;
 } Position;
+
+// FLASH: the schedule as cached, stored as these bytes. If a size below
+// changes, or a struct's fields do (TZINFO_SCHEDULE_LAYOUT), a stored record
+// would be read wrong: give the key a new name, and the old one to load().
+typedef struct
+{
+    TzinfoSchedule schedule;
+    TzinfoDetails details;
+} CachedZone;
+static_assert(TZINFO_SCHEDULE_LAYOUT == 1 && sizeof(TzinfoSchedule) == 236 &&
+                  sizeof(TzinfoDetails) == 128,
+              "NVS_KEY_ZONE needs a new name");
+static_assert(sizeof(TzinfoLeap) == 28, "NVS_KEY_LEAP needs a new name");
 
 typedef struct
 {
-    TzSchedule schedule; // held: cached or looked up
-    TzLeap leap;         // the server's leap seconds, from the latest good lookup
-    bool looked_up;      // since start
+    TzinfoSchedule schedule; // held: cached or looked up
+    TzinfoDetails details;   // ... and what its answer said of itself
+    TzinfoLeap leap;         // the server's leap seconds, from the latest good lookup
+    bool looked_up;          // since start
     bool last_ok;
     char last_error[96];
     char last_address[48]; // the server's address the latest lookup connected to
@@ -81,45 +98,6 @@ static TzInfo tz;
 // result: outside tz, which is cleared with memset (IPAddress has a vtable).
 static NetTiming lookup_timing;
 
-static int32_t power10(int8_t exponent)
-{
-    int32_t value = 1;
-
-    while (exponent-- > 0)
-    {
-        value *= 10;
-    }
-    return value;
-}
-
-// Rounds 1e-7 degrees to precision decimal places, still in 1e-7 degrees.
-static int32_t round_e7(int32_t value, int8_t precision)
-{
-    int32_t step = power10((int8_t)(7 - precision));
-    int64_t magnitude = value < 0 ? -(int64_t)value : value;
-    int64_t rounded = (magnitude + step / 2) / step * step;
-
-    return (int32_t)(value < 0 ? -rounded : rounded);
-}
-
-// A rounded value as "51.5", "-0.1": no floating point, so the digits are
-// exactly the rounding.
-static void format_e7(char *text, size_t size, int32_t value, int8_t precision)
-{
-    int64_t magnitude = (value < 0 ? -(int64_t)value : value) / power10((int8_t)(7 - precision));
-    char fraction[8];
-    int8_t digit;
-
-    for (digit = (int8_t)(precision - 1); digit >= 0; digit--)
-    {
-        fraction[digit] = (char)('0' + magnitude % 10);
-        magnitude /= 10;
-    }
-    fraction[precision] = '\0';
-    snprintf(text, size, "%s%lld%s%s", value < 0 ? "-" : "", (long long)magnitude,
-             precision > 0 ? "." : "", fraction);
-}
-
 // The PIC reports no GNSS receiver at all: no point waiting for a fix.
 static bool receiver_absent(void)
 {
@@ -137,10 +115,11 @@ static bool pinned(void)
 
 static Position current_position(void)
 {
-    Position position = {false, 0, 0, 0, 0, 0};
+    Position position;
     SML_TIME_GNSS_PAYLOAD gnss;
     int32_t precision = user_prefs.fields.rtzinfo.gnss_accuracy;
 
+    memset(&position, 0, sizeof(position));
     if (precision < 0 || pinned() ||
         !pic_link_get(SML_CLASS_TIME, SML_TIME_GNSS, &gnss, PIC_LINK_STATE_TIMEOUT_MS) ||
         (gnss.flags & (SML_GNSS_POSITION_VALID | SML_GNSS_FIX_OK)) !=
@@ -148,12 +127,10 @@ static Position current_position(void)
     {
         return position;
     }
-    position.have = true;
-    position.precision = (int8_t)precision;
+    position.have =
+        tzinfo_place_from(&position.place, gnss.latitude_e7, gnss.longitude_e7, (uint8_t)precision);
     position.raw_lat_e7 = gnss.latitude_e7;
     position.raw_lon_e7 = gnss.longitude_e7;
-    position.lat_e7 = round_e7(gnss.latitude_e7, position.precision);
-    position.lon_e7 = round_e7(gnss.longitude_e7, position.precision);
     return position;
 }
 
@@ -162,48 +139,36 @@ static Position current_position(void)
 // fix now where the last lookup had none.
 static bool has_moved(const Position *now, const Position *used)
 {
-    int64_t step = power10((int8_t)(7 - now->precision));
-
     if (!now->have)
     {
         return false;
     }
-    if (!used->have || used->precision != now->precision)
+    if (!used->have || used->place.decimals != now->place.decimals)
     {
         return true;
     }
-    return llabs((int64_t)now->raw_lat_e7 - used->lat_e7) > step ||
-           llabs((int64_t)now->raw_lon_e7 - used->lon_e7) > step;
+    return tzinfo_place_left(&used->place, now->raw_lat_e7, now->raw_lon_e7);
 }
 
 static String lookup_url(const Position *position)
 {
-    String url = String("https://") + net_url_host(user_prefs.fields.rtzinfo.server) +
-                 user_prefs.fields.rtzinfo.path;
+    char query[QUERY_BYTES] = "";
 
     if (pinned())
     {
-        // WIRE: zone names are A-Z a-z 0-9 / _ + - (user_prefs_tz_zone_valid());
-        // only '+' needs encoding (Etc/GMT+12).
-        url += "?zone=";
-        for (const char *c = user_prefs_tz_zone; *c != '\0'; c++)
+        // A name that cannot be asked for: the server's "unknown_zone", never
+        // a lookup by GeoIP in its place.
+        if (tzinfo_query_zone(query, sizeof(query), user_prefs_tz_zone) == 0)
         {
-            char one[2] = {*c, '\0'};
-
-            url += *c == '+' ? "%2B" : one;
+            strcpy(query, "?zone=");
         }
     }
     else if (position->have)
     {
-        char lat[24];
-        char lon[24];
-
-        format_e7(lat, sizeof(lat), position->lat_e7, position->precision);
-        format_e7(lon, sizeof(lon), position->lon_e7, position->precision);
-        // WIRE: prec, so the server knows the rounding cell exactly.
-        url += String("?lat=") + lat + "&lon=" + lon + "&prec=" + String(position->precision);
+        (void)tzinfo_query_place(query, sizeof(query), &position->place);
     }
-    return url;
+    return String("https://") + net_url_host(user_prefs.fields.rtzinfo.server) +
+           user_prefs.fields.rtzinfo.path + query;
 }
 
 /*
@@ -251,13 +216,11 @@ static bool start_lookup(const Position *position, bool check, bool asked, const
     return true;
 }
 
-
-// A finished lookup's result, parsed. True with *result filled; else
+// A finished lookup's result, parsed. True with *response filled; else
 // tz.last_error says why.
-static bool parse_result(const NetResult *done, TzSchedule *result, TzLeap *leap)
+static bool parse_result(const NetResult *done, TzinfoResponse *response)
 {
-    TzParseResult parsed;
-    char message[64];
+    TzinfoParseResult parsed;
     char why[48];
 
     lookup_timing = done->timing;
@@ -283,17 +246,18 @@ static bool parse_result(const NetResult *done, TzSchedule *result, TzLeap *leap
         snprintf(tz.last_error, sizeof(tz.last_error), "out of memory");
         return false;
     }
-    parsed =
-        tz_schedule_parse_v1(done->body, done->body_length, result, leap, message, sizeof(message));
-    if (done->get.status != 200 || parsed != TZ_PARSE_OK)
+    tzinfo_response_start(response);
+    (void)tzinfo_response_feed(response, done->body, done->body_length);
+    parsed = tzinfo_response_finish(response);
+    if (done->get.status != 200 || parsed != TZINFO_PARSE_OK)
     {
         snprintf(tz.last_error, sizeof(tz.last_error), "HTTP %d, %s%s%s", done->get.status,
-                 tz_parse_name(parsed), message[0] != '\0' ? ": " : "", message);
+                 tzinfo_parse_result_name(parsed), response->error_code[0] != '\0' ? ": " : "",
+                 response->error_code);
         return false;
     }
     return true;
 }
-
 
 // FLASH: the schedule and the leap object are cached in the cache
 // partition: lost without harm, fetched again. Without it (an image on the
@@ -315,50 +279,64 @@ static bool load_one(Preferences *store, const char *key, void *data, size_t siz
     return store->getBytesLength(key) == size && store->getBytes(key, data, size) == size;
 }
 
+// A record in a layout no longer read, removed: once, as it is then gone.
+static void forget(const char *key, const char *partition)
+{
+    Preferences store;
+    bool old;
+
+    if (!store.begin(NVS_NAMESPACE, true, partition))
+    {
+        return;
+    }
+    old = store.isKey(key);
+    store.end();
+    if (old && store.begin(NVS_NAMESPACE, false, partition))
+    {
+        store.remove(key);
+        store.end();
+    }
+}
+
 static void load(Stream *output)
 {
     Preferences store;
-    TzSchedule cached;
-    TzLeap leap;
-    bool have_schedule;
+    CachedZone cached;
+    TzinfoLeap leap;
+    bool have_zone;
     bool have_leap;
 
-    // The schedule before the tz-object layout lived in the default
-    // partition, in a form no longer read: removed once.
-    if (store.begin(NVS_NAMESPACE, true))
+    forget(NVS_KEY_OLD_1, NULL);
+    if (nvs_cache_ready())
     {
-        bool old = store.isKey(NVS_KEY_OLD);
-
-        store.end();
-        if (old && store.begin(NVS_NAMESPACE, false))
-        {
-            store.remove(NVS_KEY_OLD);
-            store.end();
-        }
+        forget(NVS_KEY_OLD_2, NVS_CACHE_PARTITION);
+        forget(NVS_KEY_OLD_3, NVS_CACHE_PARTITION);
     }
     if (!nvs_cache_ready() || !store.begin(NVS_NAMESPACE, true, NVS_CACHE_PARTITION))
     {
         return;
     }
-    have_schedule = load_one(&store, NVS_KEY_SCHEDULE, &cached, sizeof(cached));
+    have_zone = load_one(&store, NVS_KEY_ZONE, &cached, sizeof(cached));
     have_leap = load_one(&store, NVS_KEY_LEAP, &leap, sizeof(leap));
     store.end();
     // TRUST: a cached record is checked as far as it can be; zone strings
     // are terminated before use.
-    if (have_schedule && cached.valid && cached.count >= 1 && cached.count <= TZ_SCHEDULE_ENTRIES)
+    if (have_zone && cached.schedule.valid && cached.schedule.count >= 1 &&
+        cached.schedule.count <= TZINFO_SCHEDULE_ENTRIES)
     {
-        cached.zone[sizeof(cached.zone) - 1] = '\0';
-        cached.geoip_zone[sizeof(cached.geoip_zone) - 1] = '\0';
-        cached.posix[sizeof(cached.posix) - 1] = '\0';
-        cached.tzdata[sizeof(cached.tzdata) - 1] = '\0';
-        cached.boundary[sizeof(cached.boundary) - 1] = '\0';
-        tz.schedule = cached;
-        tz.schedule.source = SML_TZ_SOURCE_CACHE;
+        cached.schedule.zone[sizeof(cached.schedule.zone) - 1] = '\0';
+        cached.schedule.posix[sizeof(cached.schedule.posix) - 1] = '\0';
+        cached.details.geoip_zone[sizeof(cached.details.geoip_zone) - 1] = '\0';
+        cached.details.tzdata[sizeof(cached.details.tzdata) - 1] = '\0';
+        cached.details.boundary[sizeof(cached.details.boundary) - 1] = '\0';
+        tz.schedule = cached.schedule;
+        tz.schedule.source = TZINFO_SOURCE_CACHE;
+        tz.details = cached.details;
         output->printf("Time zone: %s (cached)\n", tz.schedule.zone);
     }
     if (have_leap)
     {
-        tz.leap = leap; // used only if still valid and unexpired (tz_leap.h)
+        tz.leap = leap; // used only if still valid and unexpired (lib/tzinfo_leap.h)
     }
 }
 
@@ -389,13 +367,14 @@ static void schedule_next(bool ok)
 
 // Applies a lookup's result: keeps it, and saves and sends it if it differs.
 // The leap object is kept whatever it says: leap.cpp judges it.
-static void apply(const TzSchedule *result, const TzLeap *leap, Stream *output)
+static void apply(const TzinfoResponse *response, Stream *output)
 {
+    const TzinfoSchedule *result = &response->schedule;
     uint32_t interval = user_prefs.fields.rtzinfo.interval;
     uint32_t validity = result->refresh_utc > result->generated_utc
                             ? result->refresh_utc - result->generated_utc
                             : REFRESH_MIN_S;
-    bool changed = !tz_schedule_same(result, &tz.schedule);
+    bool changed = !tzinfo_schedule_same(result, &tz.schedule);
 
     tz.refresh_s = validity < interval ? validity : interval;
     if (tz.refresh_s < REFRESH_MIN_S)
@@ -403,32 +382,36 @@ static void apply(const TzSchedule *result, const TzLeap *leap, Stream *output)
         tz.refresh_s = REFRESH_MIN_S;
     }
     tz.schedule = *result;
+    tz.details = response->details;
     tz.updated_utc = result->generated_utc;
     if (changed)
     {
+        CachedZone cached;
+
         output->printf("Time zone: %s (%s)\n", result->zone,
                        pic_report_tz_source_name(result->source));
-        save(NVS_KEY_SCHEDULE, &tz.schedule, sizeof(tz.schedule));
+        cached.schedule = tz.schedule;
+        cached.details = tz.details;
+        save(NVS_KEY_ZONE, &cached, sizeof(cached));
         tz.send_now = true;
     }
-    if (memcmp(leap, &tz.leap, sizeof(*leap)) != 0)
+    if (memcmp(&response->leap, &tz.leap, sizeof(tz.leap)) != 0)
     {
-        tz.leap = *leap;
+        tz.leap = response->leap;
         save(NVS_KEY_LEAP, &tz.leap, sizeof(tz.leap));
     }
 }
 
-static void print_schedule(Stream *output, const TzSchedule *schedule);
-static void print_leap(Stream *output, const TzLeap *leap);
-
+static void print_schedule(Stream *output, const TzinfoSchedule *schedule,
+                           const TzinfoDetails *details);
+static void print_leap(Stream *output, const TzinfoLeap *leap);
 
 // A lookup's result taken from the network task, applied (or, for a
 // check, printed).
 static void finish_lookup(void)
 {
     NetResult done;
-    TzSchedule result;
-    TzLeap leap;
+    TzinfoResponse response; // about 700 bytes, on loop()'s stack
     Stream *output = console_stream();
     bool ok;
 
@@ -447,7 +430,7 @@ static void finish_lookup(void)
         tz.next_lookup_ms = millis();
         return;
     }
-    ok = parse_result(&done, &result, &leap);
+    ok = parse_result(&done, &response);
     net_task_release(&done);
     if (tz.pending_check)
     {
@@ -456,8 +439,8 @@ static void finish_lookup(void)
             output->printf("tz lookup check failed: %s\n", tz.last_error);
             return;
         }
-        print_schedule(output, &result);
-        print_leap(output, &leap);
+        print_schedule(output, &response.schedule, &response.details);
+        print_leap(output, &response.leap);
         output->printf("(not applied: use \"tz lookup\")\n");
         return;
     }
@@ -467,14 +450,14 @@ static void finish_lookup(void)
     tz.used = tz.pending_position;
     if (ok)
     {
-        bool changed = !tz_schedule_same(&result, &tz.schedule);
+        bool changed = !tzinfo_schedule_same(&response.schedule, &tz.schedule);
 
         tz.last_error[0] = '\0';
-        apply(&result, &leap, output);
+        apply(&response, output);
         if (!changed && tz.pending_asked)
         {
-            output->printf("Time zone: %s (%s), unchanged\n", result.zone,
-                           pic_report_tz_source_name(result.source));
+            output->printf("Time zone: %s (%s), unchanged\n", response.schedule.zone,
+                           pic_report_tz_source_name(response.schedule.source));
         }
     }
     else
@@ -484,7 +467,6 @@ static void finish_lookup(void)
     }
     schedule_next(ok);
 }
-
 
 bool tzinfo_update(Stream *output)
 {
@@ -499,7 +481,8 @@ bool tzinfo_update(Stream *output)
     return true; // the result printed when it arrives (finish_lookup)
 }
 
-static void print_schedule(Stream *output, const TzSchedule *schedule)
+static void print_schedule(Stream *output, const TzinfoSchedule *schedule,
+                           const TzinfoDetails *details)
 {
     uint8_t index;
 
@@ -513,7 +496,7 @@ static void print_schedule(Stream *output, const TzSchedule *schedule)
     output->printf("\n");
     for (index = 0; index < schedule->count; index++)
     {
-        const TzEntry *entry = &schedule->entries[index];
+        const TzinfoEntry *entry = &schedule->entries[index];
 
         output->printf("%s ", index == 0 ? "From:    " : "         ");
         if (entry->utc_seconds == 0)
@@ -525,7 +508,7 @@ static void print_schedule(Stream *output, const TzSchedule *schedule)
             time_print_utc(output, entry->utc_seconds);
         }
         output->printf("  UTC");
-        time_print_offset(output, tz_entry_offset(entry));
+        time_print_offset(output, tzinfo_entry_offset(entry));
         output->printf(" (base ");
         time_print_offset(output, entry->base_offset_s);
         output->printf(", DST ");
@@ -533,7 +516,7 @@ static void print_schedule(Stream *output, const TzSchedule *schedule)
         output->printf(" %s)\n", entry->dst_active ? "on" : "off");
     }
     output->printf("Horizon:  ");
-    if (schedule->horizon_end_utc == 0xFFFFFFFFUL)
+    if (schedule->horizon_end_utc == TZINFO_FOREVER)
     {
         output->printf("open\n");
     }
@@ -543,25 +526,25 @@ static void print_schedule(Stream *output, const TzSchedule *schedule)
         output->printf("\n");
     }
     output->printf("Rule:     %s\n", schedule->posix[0] != '\0' ? schedule->posix : "none");
-    if (schedule->have_location)
+    if (details->have_location)
     {
-        output->printf("For:      %.4f, %.4f, within %lu m\n", (double)schedule->lat,
-                       (double)schedule->lon, (unsigned long)schedule->radius_m);
+        output->printf("For:      %.4f, %.4f, within %lu m\n", details->lat_e7 / 1e7,
+                       details->lon_e7 / 1e7, (unsigned long)details->radius_m);
     }
-    if (schedule->geoip_mismatch)
+    if (details->geoip_mismatch)
     {
         output->printf("GeoIP:    %s (the network's address is placed elsewhere)\n",
-                       schedule->geoip_zone[0] != '\0' ? schedule->geoip_zone : "another zone");
+                       details->geoip_zone[0] != '\0' ? details->geoip_zone : "another zone");
     }
-    if (schedule->tzdata[0] != '\0')
+    if (details->tzdata[0] != '\0')
     {
-        output->printf("Data:     tzdata %s, %s\n", schedule->tzdata,
-                       schedule->boundary[0] != '\0' ? schedule->boundary : "?");
+        output->printf("Data:     tzdata %s, %s\n", details->tzdata,
+                       details->boundary[0] != '\0' ? details->boundary : "?");
     }
 }
 
 // The server's leap object as received.
-static void print_leap(Stream *output, const TzLeap *leap)
+static void print_leap(Stream *output, const TzinfoLeap *leap)
 {
     output->printf("Leap:     ");
     if (!leap->present)
@@ -748,7 +731,7 @@ static void send_state(void)
         return;
     }
     have_now = esp_time_utc_now(&utc);
-    tz_schedule_state(&tz.schedule, have_now, utc, &state);
+    tz_state_from_schedule(&tz.schedule, have_now, utc, &state);
     pic_link_send(SML_CLASS_TZ, SML_TZ_STATE, &state);
     tz.send_now = false;
     tz.last_sent_ms = now;
@@ -784,12 +767,17 @@ void tzinfo_service(bool network_up)
     send_state();
 }
 
-const TzSchedule *tzinfo_schedule(void)
+const TzinfoSchedule *tzinfo_schedule(void)
 {
     return &tz.schedule;
 }
 
-const TzLeap *tzinfo_leap(void)
+const TzinfoDetails *tzinfo_details(void)
+{
+    return &tz.details;
+}
+
+const TzinfoLeap *tzinfo_leap(void)
 {
     return &tz.leap;
 }
@@ -832,7 +820,7 @@ bool tzinfo_local_now(uint32_t *local_seconds)
     }
     else if (tz.schedule.valid)
     {
-        offset = tz_entry_offset(tz_schedule_entry_at(&tz.schedule, utc));
+        offset = tzinfo_entry_offset(tzinfo_schedule_entry_at(&tz.schedule, utc));
     }
     *local_seconds = (uint32_t)((int64_t)utc + offset);
     return true;
@@ -841,8 +829,8 @@ bool tzinfo_local_now(uint32_t *local_seconds)
 // One line: the zone, its offset now and its next change.
 static void print_brief(Stream *output)
 {
+    const TzinfoEntry *next;
     uint32_t utc;
-    uint8_t index;
 
     output->printf("Zone:     ");
     if (!tz.schedule.valid)
@@ -856,15 +844,13 @@ static void print_brief(Stream *output)
         if (esp_time_utc_now(&utc))
         {
             output->printf(", UTC");
-            time_print_offset(output, tz_entry_offset(tz_schedule_entry_at(&tz.schedule, utc)));
-            for (index = 0; index < tz.schedule.count; index++)
+            time_print_offset(output,
+                              tzinfo_entry_offset(tzinfo_schedule_entry_at(&tz.schedule, utc)));
+            next = tzinfo_schedule_next(&tz.schedule, utc);
+            if (next != NULL)
             {
-                if (tz.schedule.entries[index].utc_seconds > utc)
-                {
-                    output->printf(", changes ");
-                    time_print_utc(output, tz.schedule.entries[index].utc_seconds);
-                    break;
-                }
+                output->printf(", changes ");
+                time_print_utc(output, next->utc_seconds);
             }
         }
     }
@@ -910,7 +896,7 @@ void tzinfo_print(Stream *output, bool verbose)
     }
     if (tz.schedule.valid)
     {
-        print_schedule(output, &tz.schedule);
+        print_schedule(output, &tz.schedule, &tz.details);
     }
     else
     {

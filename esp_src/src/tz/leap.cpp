@@ -11,9 +11,9 @@
 
 #define RESEND_MS 600000U
 
-static SML_TIME_LEAP_PAYLOAD gnss_held; // flags 0: none seen since start
-static SML_TIME_LEAP_PAYLOAD held;      // what the PIC is sent
-static TzLeapUse server_use = TZ_LEAP_ABSENT;
+static SML_TIME_LEAP_PAYLOAD gnss_held;                   // flags 0: none seen since start
+static SML_TIME_LEAP_PAYLOAD held;                        // what the PIC is sent
+static const char *server_state = "none from the server"; // why it is not used, or "usable"
 static bool disagree;
 static uint32_t disagreements;
 static bool changed;
@@ -36,7 +36,6 @@ static bool roll_on(SML_TIME_LEAP_PAYLOAD *leap)
     leap->event_utc = 0;
     return true;
 }
-
 
 static void take_gnss(void)
 {
@@ -62,20 +61,30 @@ static void take_gnss(void)
     gnss_held = leap;
 }
 
-
 // The source in use, and a line when GNSS and the server first differ.
 static void choose(void)
 {
     SML_TIME_LEAP_PAYLOAD server;
     SML_TIME_LEAP_PAYLOAD chosen;
     uint32_t utc = 0;
-    bool have_now = esp_time_utc_now(&utc);
+    bool usable = false;
     bool differ;
 
     (void)roll_on(&gnss_held);
-    server_use = tz_leap_payload(tzinfo_leap(), have_now, utc, &server);
-    tz_leap_choose((gnss_held.flags & SML_LEAP_VALID) ? &gnss_held : NULL,
-                   server_use == TZ_LEAP_USABLE ? &server : NULL, &chosen, &differ);
+    if (esp_time_utc_now(&utc) || !tzinfo_leap()->present)
+    {
+        TzinfoLeapUse use = tz_leap_payload(tzinfo_leap(), utc, &server);
+
+        usable = use == TZINFO_LEAP_USABLE;
+        server_state = tzinfo_leap_use_name(use);
+    }
+    else
+    {
+        memset(&server, 0, sizeof(server));
+        server_state = "time unknown"; // nothing to hold its expiry against
+    }
+    tz_leap_choose((gnss_held.flags & SML_LEAP_VALID) ? &gnss_held : NULL, usable ? &server : NULL,
+                   &chosen, &differ);
     if (differ && !disagree)
     {
         console_stream()->printf(
@@ -91,7 +100,6 @@ static void choose(void)
         changed = true;
     }
 }
-
 
 void leap_service(void)
 {
@@ -110,14 +118,12 @@ void leap_service(void)
     }
 }
 
-
 void leap_print(Stream *output, bool verbose)
 {
     output->printf("Leap:     ");
     if ((held.flags & SML_LEAP_VALID) == 0)
     {
-        output->printf("unknown (no GNSS leap data yet, server: %s)\n",
-                       tz_leap_use_name(server_use));
+        output->printf("unknown (no GNSS leap data yet, server: %s)\n", server_state);
         return;
     }
     output->printf("TAI-UTC %d s (%s)", held.tai_utc_s,
@@ -133,7 +139,7 @@ void leap_print(Stream *output, bool verbose)
     }
     if (verbose)
     {
-        output->printf(", server %s", tz_leap_use_name(server_use));
+        output->printf(", server %s", server_state);
         if (held.source == SML_LEAP_SOURCE_SERVER)
         {
             output->printf(" until ");

@@ -1,6 +1,5 @@
 #include "assist.h"
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -206,7 +205,7 @@ static bool sink(void *context, const uint8_t *data, size_t length)
 static bool build_url(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_position,
                       PositionSource *source)
 {
-    const TzSchedule *zone = tzinfo_schedule();
+    const TzinfoDetails *zone = tzinfo_details();
     int32_t lat_e7 = 0;
     int32_t lon_e7 = 0;
     char lat[16];
@@ -220,11 +219,11 @@ static bool build_url(const SML_GNSS_RECEIVER_PAYLOAD *receiver, bool without_po
         lat_e7 = receiver->latitude_e7;
         lon_e7 = receiver->longitude_e7;
     }
-    else if (!without_position && zone->valid && zone->have_location)
+    else if (!without_position && tzinfo_schedule()->valid && zone->have_location)
     {
         *source = POSITION_TZINFO;
-        lat_e7 = (int32_t)lround((double)zone->lat * 1e7);
-        lon_e7 = (int32_t)lround((double)zone->lon * 1e7);
+        lat_e7 = zone->lat_e7;
+        lon_e7 = zone->lon_e7;
     }
     // WIRE: content=ubx (the frames alone); the family's systems: an F10
     // has no MGA-GLO. An IPv6 literal server goes in brackets, as tz's.
@@ -517,18 +516,19 @@ static void run_session(uint32_t now_ms)
 // Once per receiver start, for a receiver with no record and no fix.
 static void maybe_hint(const SML_GNSS_RECEIVER_PAYLOAD *receiver, uint32_t now_ms)
 {
-    const TzSchedule *zone = tzinfo_schedule();
+    const TzinfoSchedule *zone = tzinfo_schedule();
+    const TzinfoDetails *details = tzinfo_details();
     uint64_t accuracy;
 
     if (a.hint_sent || (receiver->flags & SML_RECEIVER_POSITION_RECORDED) != 0U || !zone->valid ||
-        !zone->have_location || zone->radius_m == 0U || zone->source == SML_TZ_SOURCE_PINNED)
+        !details->have_location || details->radius_m == 0U || zone->source == SML_TZ_SOURCE_PINNED)
     {
         return;
     }
     memset(&a.hint, 0, sizeof(a.hint));
-    a.hint.latitude_e7 = (int32_t)lround((double)zone->lat * 1e7);
-    a.hint.longitude_e7 = (int32_t)lround((double)zone->lon * 1e7);
-    accuracy = 2ULL * zone->radius_m + ASSIST_HINT_MARGIN_M;
+    a.hint.latitude_e7 = details->lat_e7;
+    a.hint.longitude_e7 = details->lon_e7;
+    accuracy = 2ULL * details->radius_m + ASSIST_HINT_MARGIN_M;
     a.hint.accuracy_m = accuracy > UINT32_MAX ? UINT32_MAX : (uint32_t)accuracy;
     // A cached schedule keeps the location, not how it was had: GeoIP is
     // the coarser of the two.

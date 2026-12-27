@@ -6,8 +6,8 @@
  *      UBX-NAV-TIMELS), held after the receiver is lost, which is when the
  *      PIC needs it: its synchroniser uses TIME-LEAP whenever its selected
  *      source announces none.
- *   2. SERVER: the tzinfo response's leap object (tz_leap.h), only with the
- *      file valid, its hash right and its expiry ahead.
+ *   2. SERVER: the tzinfo response's leap object (lib/tzinfo_leap.h), only
+ *      with the file valid, its hash right and its expiry ahead.
  * When both are there and differ, GNSS is used and an event line says so,
  * once per difference.
  *

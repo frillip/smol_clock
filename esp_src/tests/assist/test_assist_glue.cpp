@@ -75,10 +75,15 @@ const char *pic_report_error_name(uint16_t error)
 
 // ---- tzinfo -----------------------------------------------------------------
 
-static TzSchedule zone;
-const TzSchedule *tzinfo_schedule(void)
+static TzinfoSchedule zone;
+static TzinfoDetails details;
+const TzinfoSchedule *tzinfo_schedule(void)
 {
     return &zone;
+}
+const TzinfoDetails *tzinfo_details(void)
+{
+    return &details;
 }
 
 // ---- The network task -------------------------------------------------------
@@ -375,12 +380,13 @@ static void cold_receiver(void)
 static void geoip_zone(void)
 {
     memset(&zone, 0, sizeof(zone));
+    memset(&details, 0, sizeof(details));
     zone.valid = true;
-    zone.have_location = true;
+    details.have_location = true;
     zone.source = SML_TZ_SOURCE_GEOIP;
-    zone.lat = 52.5f;
-    zone.lon = -1.2f;
-    zone.radius_m = 6509;
+    details.lat_e7 = 525000000;
+    details.lon_e7 = -12000000;
+    details.radius_m = 6509;
 }
 
 static void reset_world(void)
@@ -767,7 +773,7 @@ static void test_polls_and_failures(const std::string &body)
     CHECK(console.out.find("CANCELLED") != std::string::npos);
     // A pinned zone: no location, so no hint, and no position sent.
     reset_world();
-    zone.have_location = false;
+    details.have_location = false;
     zone.source = SML_TZ_SOURCE_PINNED;
     assist_service(true);
     CHECK(hints == 0 && strstr(job.url, "lat=") == NULL);

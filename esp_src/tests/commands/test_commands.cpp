@@ -446,9 +446,9 @@ void assist_print_orb(Stream *output)
     output->printf("held have send\n");
 }
 static int zone_lookups;
-static TzSchedule held_schedule;
+static TzinfoSchedule held_schedule;
 static const char *lookup_state = "";
-const TzSchedule *tzinfo_schedule(void)
+const TzinfoSchedule *tzinfo_schedule(void)
 {
     return &held_schedule;
 }

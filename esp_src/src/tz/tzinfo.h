@@ -21,6 +21,10 @@
  * The request carries the rounded position with its precision (prec), or
  * nothing (GeoIP). The answer's leap object is kept for leap.cpp.
  *
+ * The request, the reading of the answer, local time by the schedule and the
+ * judging of the leap seconds are smol_tzinfo's client_c, copied into lib/
+ * (tools/sync_common.py). Here: when to look up, what is kept, and the PIC.
+ *
  * The latest schedule and leap object are kept in the cache partition
  * (nvs_cache.h); the schedule is sent at start as source CACHE until a
  * lookup replaces it.
@@ -35,7 +39,9 @@
 #include <Arduino.h>
 #include <stdint.h>
 
-#include "tz_schedule.h"
+#include "lib/tzinfo_leap.h"
+#include "lib/tzinfo_response.h"
+#include "lib/tzinfo_schedule.h"
 
 void tzinfo_init(Stream *output);
 void tzinfo_service(bool network_up);
@@ -58,10 +64,13 @@ bool tzinfo_set_zone(const char *name);
 void tzinfo_lookup_state(char *text, size_t size);
 
 // The schedule held, valid or not.
-const TzSchedule *tzinfo_schedule(void);
+const TzinfoSchedule *tzinfo_schedule(void);
+// What its answer said of itself, the position it was for among it. Of the
+// schedule held: zeroed while there is none.
+const TzinfoDetails *tzinfo_details(void);
 // The server's leap object from the latest good lookup, or the cache;
-// present false if none (tz_leap.h judges it).
-const TzLeap *tzinfo_leap(void);
+// present false if none (tzinfo_leap_at() judges it).
+const TzinfoLeap *tzinfo_leap(void);
 bool tzinfo_last_ok(void);
 uint32_t tzinfo_updated_utc(void); // last successful lookup, 0 if none
 uint32_t tzinfo_refresh_utc(void); // next lookup due, 0 if unknown

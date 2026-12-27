@@ -8,6 +8,7 @@
   --smol-assist PATH       also smol_assist's client_c, from a checkout at
                            PATH (or $SMOL_ASSIST): copied, with the version
                            and commit recorded; with --check, compared
+  --smol-tzinfo PATH       the same for smol_tzinfo's (or $SMOL_TZINFO)
 
 The Arduino build compiles only what is inside the sketch, so the ESP keeps
 copies of the SML codec and the bootloader's layout from common/, and the
@@ -16,11 +17,12 @@ files, not symbolic links, so a checkout works anywhere (Windows included)
 without special settings. Edit the originals, then run this; the ESP's host
 tests run --check, so a copy left behind fails them.
 
-smol_assist's client_c (the assistance client's portable core) lives in
-another repository, so its copies in esp_src/src/assist/lib/ are refreshed
-only when a checkout is named. lib/SOURCE records where they came from and
-each file's SHA-256: without a checkout, --check compares the copies with
-those, so a copy edited here (instead of in smol_assist) fails the tests.
+The portable cores of two clients live in the repositories of the services
+they ask: smol_assist's client_c, copied to esp_src/src/assist/lib/, and
+smol_tzinfo's, to esp_src/src/tz/lib/. Each is refreshed only when a
+checkout is named. lib/SOURCE records where the copies came from and each
+file's SHA-256: without a checkout, --check compares the copies with those,
+so a copy edited here (instead of in its own repository) fails the tests.
 
 A copy git still holds as a symbolic link (mode 120000) is reported. On
 Windows, with core.symlinks false, git keeps that mode whenever such a file
@@ -53,11 +55,28 @@ COPIES = [
     ("esp_src/partitions.csv", "etc/i2cscanner/i2cscanner/partitions.csv"),
 ]
 
-# smol_assist's client_c: (original in a smol_assist checkout, copy here).
-CLIENT_C_FILES = ["assist_json.c", "assist_json.h", "assist_store.c", "assist_store.h",
-                  "assist_plan.c", "assist_plan.h"]
-CLIENT_C = [("client_c/" + name, "esp_src/src/assist/lib/" + name) for name in CLIENT_C_FILES]
-CLIENT_C_SOURCE = "esp_src/src/assist/lib/SOURCE"
+
+
+class ClientC:
+    """A repository's client_c: the files copied, where to, and its version's macro."""
+
+    def __init__(self, repository, folder, version_file, version_macro, modules):
+        self.repository = repository
+        self.option = "--" + repository.replace("_", "-")
+        self.source = folder + "/SOURCE"
+        self.version_file = version_file
+        self.version_macro = version_macro
+        # (original in a checkout, copy here)
+        self.files = [("client_c/" + module + suffix, folder + "/" + module + suffix)
+                      for module in modules for suffix in (".c", ".h")]
+
+
+CLIENT_CS = [
+    ClientC("smol_assist", "esp_src/src/assist/lib", "assist_store.h", "ASSIST_CLIENT_C_VERSION",
+            ["assist_json", "assist_store", "assist_plan"]),
+    ClientC("smol_tzinfo", "esp_src/src/tz/lib", "tzinfo_schedule.h", "TZINFO_CLIENT_C_VERSION",
+            ["tzinfo_json", "tzinfo_schedule", "tzinfo_leap", "tzinfo_response", "tzinfo_request"]),
+]
 
 
 def sha256(path):
@@ -65,10 +84,10 @@ def sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def read_source():
+def read_source(client):
     """{copy's name: sha256} and the line naming where they came from; ({}, None) if none."""
     try:
-        with open(os.path.join(ROOT, CLIENT_C_SOURCE)) as f:
+        with open(os.path.join(ROOT, client.source)) as f:
             lines = f.read().splitlines()
     except OSError:
         return {}, None
@@ -78,17 +97,17 @@ def read_source():
         if line.startswith("sha256 "):
             _, digest, name = line.split(None, 2)
             sums[name] = digest
-        elif line.startswith("smol_assist "):
+        elif line.startswith(client.repository + " "):
             origin = line
     return sums, origin
 
 
-def checkout_origin(checkout):
-    """'smol_assist <version> <commit>[+changes]' for the checkout's client_c."""
+def checkout_origin(client, checkout):
+    """'<repository> <version> <commit>[+changes]' for the checkout's client_c."""
     version = "unknown"
     try:
-        with open(os.path.join(checkout, "client_c", "assist_store.h")) as f:
-            found = re.search(r'#define ASSIST_CLIENT_C_VERSION "([^"]+)"', f.read())
+        with open(os.path.join(checkout, "client_c", client.version_file)) as f:
+            found = re.search(r'#define %s "([^"]+)"' % client.version_macro, f.read())
             version = found.group(1) if found else version
     except OSError:
         pass
@@ -102,22 +121,23 @@ def checkout_origin(checkout):
             commit += "+changes"
     except (OSError, subprocess.CalledProcessError):
         pass
-    return "smol_assist %s %s" % (version, commit)
+    return "%s %s %s" % (client.repository, version, commit)
 
 
-def write_source(origin):
-    lines = ["# smol_assist's client_c, copied by tools/sync_common.py --smol-assist PATH.",
-             "# Edit the originals in smol_assist, never these.", origin]
-    for _, copy in CLIENT_C:
+def write_source(client, origin):
+    lines = ["# %s's client_c, copied by tools/sync_common.py %s PATH."
+             % (client.repository, client.option),
+             "# Edit the originals in %s, never these." % client.repository, origin]
+    for _, copy in client.files:
         lines.append("sha256 %s %s" % (sha256(os.path.join(ROOT, copy)), os.path.basename(copy)))
-    with open(os.path.join(ROOT, CLIENT_C_SOURCE), "w", newline="\n") as f:
+    with open(os.path.join(ROOT, client.source), "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
 
 
-def client_c_edited():
+def client_c_edited(client):
     """Copies that no longer match lib/SOURCE (or all, if it is missing)."""
-    sums, _ = read_source()
-    return [copy for _, copy in CLIENT_C
+    sums, _ = read_source(client)
+    return [copy for _, copy in client.files
             if not os.path.isfile(os.path.join(ROOT, copy))
             or sums.get(os.path.basename(copy)) != sha256(os.path.join(ROOT, copy))]
 
@@ -161,17 +181,26 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", help="report copies that differ, change nothing")
     parser.add_argument("--fix", action="store_true",
                         help="also stage copies git holds as symbolic links again as plain files")
-    parser.add_argument("--smol-assist", metavar="PATH", default=os.environ.get("SMOL_ASSIST"),
-                        help="a smol_assist checkout: its client_c too (default $SMOL_ASSIST)")
+    for client in CLIENT_CS:
+        variable = client.repository.upper()
+        parser.add_argument(client.option, dest=client.repository, metavar="PATH",
+                            default=os.environ.get(variable),
+                            help="a %s checkout: its client_c too (default $%s)"
+                            % (client.repository, variable))
     args = parser.parse_args(argv)
     if args.check and args.fix:
         parser.error("--check changes nothing: not with --fix")
     pairs = [(os.path.join(ROOT, original), copy) for original, copy in COPIES]
-    if args.smol_assist:
-        checkout = os.path.abspath(os.path.expanduser(args.smol_assist))
-        if not os.path.isfile(os.path.join(checkout, "client_c", "assist_store.h")):
-            parser.error("%s is not a smol_assist checkout with client_c/" % args.smol_assist)
-        pairs += [(os.path.join(checkout, original), copy) for original, copy in CLIENT_C]
+    checkouts = {}
+    for client in CLIENT_CS:
+        named = getattr(args, client.repository)
+        if not named:
+            continue
+        checkout = os.path.abspath(os.path.expanduser(named))
+        if not os.path.isfile(os.path.join(checkout, "client_c", client.version_file)):
+            parser.error("%s is not a %s checkout with client_c/" % (named, client.repository))
+        checkouts[client] = checkout
+        pairs += [(os.path.join(checkout, original), copy) for original, copy in client.files]
     stale = []
     edited = []
     for source, copy in pairs:
@@ -185,19 +214,21 @@ def main(argv=None):
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copyfile(source, target)
             print("%s <- %s" % (copy, os.path.relpath(source, ROOT)))
-    if args.smol_assist:
-        origin = checkout_origin(checkout)
-        if not args.check and (any(copy in stale for _, copy in CLIENT_C) or client_c_edited()
-                               or read_source()[1] != origin):
-            write_source(origin)
-            print("%s: %s" % (CLIENT_C_SOURCE, origin))
-    else:
-        for copy in client_c_edited():
+    for client in CLIENT_CS:
+        if client in checkouts:
+            origin = checkout_origin(client, checkouts[client])
+            if not args.check and (any(copy in stale for _, copy in client.files)
+                                   or client_c_edited(client) or read_source(client)[1] != origin):
+                write_source(client, origin)
+                print("%s: %s" % (client.source, origin))
+            continue
+        for copy in client_c_edited(client):
             edited.append(copy)
-            print("sync_common: %s does not match %s: edit the original in smol_assist's "
-                  "client_c, then run tools/sync_common.py --smol-assist PATH"
-                  % (copy, CLIENT_C_SOURCE), file=sys.stderr)
-    links = stored_as_links([copy for _, copy in COPIES + CLIENT_C])
+            print("sync_common: %s does not match %s: edit the original in %s's client_c, then "
+                  "run tools/sync_common.py %s PATH"
+                  % (copy, client.source, client.repository, client.option), file=sys.stderr)
+    links = stored_as_links([copy for _, copy in
+                             COPIES + [pair for client in CLIENT_CS for pair in client.files]])
     if args.fix and links:
         fixed = len(links)
         links = fix_links(links)

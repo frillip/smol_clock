@@ -624,7 +624,7 @@ static void tz_precision(Stream *output, const Entry *entry, const Value *value)
 
 static void tz_zone(Stream *output, const Entry *entry, const Value *value)
 {
-    const TzSchedule *held = tzinfo_schedule();
+    const TzinfoSchedule *held = tzinfo_schedule();
     char state[160];
     bool pinned;
 

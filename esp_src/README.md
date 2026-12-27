@@ -26,11 +26,12 @@ Edit the originals in `common/` only, then refresh the copies:
 python3 tools/sync_common.py          # copies whatever differs
 python3 tools/sync_common.py --check  # changes nothing; fails, listing them, if any differ
 python3 tools/sync_common.py --smol-assist ../smol_assist   # also client_c, from a smol_assist checkout
+python3 tools/sync_common.py --smol-tzinfo ../smol_tzinfo   # the same from smol_tzinfo
 ```
 
-The GNSS assistance core in `src/assist/lib/` is a copy too, of smol_assist's `client_c`, which lives in that repository with the contract test that checks it against the service. Edit it there, then refresh the copies with `--smol-assist` and a smol_assist checkout; `lib/SOURCE` records the version and commit, and each file's SHA-256, so `--check` without a checkout still fails if a copy was edited here.
+The GNSS assistance core in `src/assist/lib/` and the tzinfo core in `src/tz/lib/` are copies too, of smol_assist's and smol_tzinfo's `client_c`, which live in those repositories with the contract tests that check them against their services. Edit them there, then refresh the copies with `--smol-assist` or `--smol-tzinfo` and a checkout; each `lib/SOURCE` records the version and commit, and each file's SHA-256, so `--check` without a checkout still fails if a copy was edited here.
 
-The ESP's host tests (`tests/commands`, `tests/pic_update`) run `--check` first, so a copy left behind fails them. The same tool keeps the helper sketches' copies of `partitions.csv` in `etc/`.
+The ESP's host tests (`tests/commands`, `tests/pic_update`, `tests/assist`, `tests/tz`) run `--check` first, so a copy left behind fails them. The same tool keeps the helper sketches' copies of `partitions.csv` in `etc/`.
 
 ## Tests and formatting
 
@@ -42,13 +43,13 @@ The portable parts of the firmware have host tests, built with gcc and g++ and r
 | `tests/net` | Dual-stack connections (the order addresses are tried in, a failed family held back and given back, URLs, the timing line and a failed handshake's TLS error) and the HTTP response parser, fed its bytes cut up every way |
 | `tests/ntp` | NTP packets, each server's statistics, the choice between servers that agree or not and their combination, the clock model and its bound against a simulated crystal and server, the crystal's temperature compensation and its learning, the phase statistics, and the NTP service against fake servers that agree, lie, go quiet, change and turn out to be one host |
 | `tests/settings` | The settings in NVS: kept from older firmware, repaired, and the NTP servers' defaults |
-| `tests/tz` | The tzinfo response, the two real ones from rubidium and every malformed variant, the horizon, and the server's leap seconds: when they are used, their change rolling on, and the choice against GNSS (needs the ArduinoJson submodule) |
+| `tests/tz` | The clock's side of tzinfo: what is asked for at each precision, by name and after a move, good and bad answers, the cache and its older layouts, what is printed, TZ-STATE from the schedule at each change, and the server's leap seconds: when they are used, their change rolling on, and the choice against GNSS. The parser and the rest of the core are tested in smol_tzinfo |
 | `tests/assist` | GNSS assistance: the streaming JSON reader fed byte by byte, the frame store against two real `/assist` responses (every frame checked, the family's rules, stale and damaged responses), the difference and its order, the session against a PIC that accepts, refuses, stays silent and gets a fix, and the client's timing (when it fetches, the 30 s refetch, back-offs, the hint) |
 | `tests/manifest` | The update manifest's parsing and selection (needs the ArduinoJson submodule) |
 | `tests/app_image` | The ESP image after an update: what a start finds (the new image pending or already valid, back from it after a crash, or for want of the network or the PIC), the confirmation's timing and its conditions, the version skipped, and the descriptor that says what a slot holds |
 | `tests/pic_update` | The `picfw` slots against a model of NOR flash, and the PIC's updates against the real SPL core from `dspic_spl`: frames lost and damaged, PIC resets and power cut at every step; the SPL's update end to end against the IPL's choice of what starts, the SPL core and the application's SPL writer, kept, rejected and put back |
 
-The commands and pic_update suites check the shared copies with `tools/sync_common.py --check` first.
+The commands, pic_update, assist and tz suites check the shared copies with `tools/sync_common.py --check` first.
 
 The sources follow the dsPIC's house style: clang-format with [.clang-format](.clang-format), then [dspic_src/tools/style.py](../dspic_src/tools/style.py) over the same files (`clang-format -i FILES && python3 ../dspic_src/tools/style.py FILES`).
 
@@ -60,7 +61,7 @@ The sources follow the dsPIC's house style: clang-format with [.clang-format](.c
 | `src/board.h`, `src/version.h` | Pin map and baud rates, firmware version |
 | `src/pic/` | The PIC link: SML framing, the PIC's console text, its held state, commands in both directions, pairing TIME-AUTH with the epoch edge. Also the PIC state report, and the PIC's updates: its files (`pic_file`), their staging in `picfw` (`pic_store`), the bootloader exchange (`pic_update`), the SPL's update (`spl_update`) and their console glue (`pic_boot`). `sml/` holds copies of the shared SML codec and boot layout (`tools/sync_common.py`) |
 | `src/timing/` | NTP client and packet handling, each server's statistics (`ntp_stats`), their selection and combination (`ntp_select`), the clock model (`esp_clock`), the crystal's temperature compensation (`temp_comp`), NTP against GNSS (`ntp_gnss`, `phase_stats`), ESP PPS output, PIC epoch and GNSS PPS capture |
-| `src/tz/` | tzinfo lookups and cache, TZ-STATE assembly, TIME-LEAP |
+| `src/tz/` | tzinfo lookups and cache (`tzinfo.cpp`), the schedule as TZ-STATE (`tz_state`), TIME-LEAP (`leap`, `tz_leap`). `lib/` holds a copy of smol_tzinfo's `client_c`: the streaming JSON reader (`tzinfo_json`), the response (`tzinfo_response`), the schedule (`tzinfo_schedule`), the leap seconds (`tzinfo_leap`) and the query (`tzinfo_request`), with `SOURCE` naming the smol_tzinfo version and commit (`tools/sync_common.py --smol-tzinfo PATH`) |
 | `src/assist/` | GNSS assistance from smol_assist: one session with the PIC (`assist_session`, portable C), GNSS-ORBITS as the core's held set (`assist_orbits`), and the client that runs them (`assist.cpp`). `lib/` holds a copy of smol_assist's `client_c`: the streaming JSON reader (`assist_json`), the frame store (`assist_store`) and what to send (`assist_plan`), with `SOURCE` naming the smol_assist version and commit (`tools/sync_common.py --smol-assist PATH`) |
 | `src/net/` | WiFi, NTP server from DHCP, dual-stack connections with fallback and our own HTTPS GET (`net_connect`, `http_response`), the network task that runs every HTTPS request (`net_task`), Telnet and its password, the update manifest and updates, the ESP image's confirmation and rollback (`app_image`), STAT-NET and STAT-UPDATE |
 | `src/console/` | Console line input and output, the command table |

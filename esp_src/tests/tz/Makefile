@@ -1,20 +1,35 @@
-# The tzinfo v1 response (tz_schedule.cpp) and the server's leap seconds
-# (tz_leap.cpp), with the real ArduinoJson (git submodule update --init).
-# Run: make
+# The clock's side of the time zone and leap seconds: test_tz, the SML
+# adapters (tz_state.cpp, tz_leap.cpp); test_tzinfo, tzinfo.cpp and leap.cpp
+# with the network, the PIC and NVS played. The client core in src/tz/lib is
+# smol_tzinfo's and tested there; fixtures/ are its two answers. Run: make
+CC ?= gcc
 CXX ?= g++
 SAN := -fsanitize=address,undefined -fno-omit-frame-pointer
+CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra $(SAN)
 CXXFLAGS ?= -std=gnu++17 -O1 -g -Wall -Wextra $(SAN)
 SRC := ../../src
-JSON := ../../libraries/ArduinoJson/src
-TZ := $(SRC)/tz/tz_schedule.cpp $(SRC)/tz/tz_leap.cpp
+TZ := $(SRC)/tz
+HEADERS := $(wildcard $(TZ)/lib/*.h $(TZ)/*.h stubs/*.h)
+LIB_O := tzinfo_json.o tzinfo_schedule.o tzinfo_leap.o tzinfo_response.o tzinfo_request.o
+ADAPTERS := $(TZ)/tz_state.cpp $(TZ)/tz_leap.cpp
 
-test: test_tz
+test: test_tz test_tzinfo
+	python3 ../../../tools/sync_common.py --check # the copies of shared files, client_c's included
 	./test_tz
+	./test_tzinfo
 
-test_tz: test_tz.cpp $(TZ) $(SRC)/tz/tz_schedule.h $(SRC)/tz/tz_leap.h
-	$(CXX) $(CXXFLAGS) -I $(JSON) -o $@ test_tz.cpp $(TZ)
+%.o: $(TZ)/lib/%.c $(HEADERS)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+test_tz: test_tz.cpp $(ADAPTERS) $(LIB_O) $(HEADERS)
+	$(CXX) $(CXXFLAGS) -o $@ test_tz.cpp $(ADAPTERS) $(LIB_O)
+
+test_tzinfo: test_tzinfo.cpp $(TZ)/tzinfo.cpp $(TZ)/leap.cpp $(ADAPTERS) $(SRC)/util/time_text.cpp \
+             $(LIB_O) $(HEADERS)
+	$(CXX) $(CXXFLAGS) -I stubs -o $@ test_tzinfo.cpp $(TZ)/tzinfo.cpp $(TZ)/leap.cpp $(ADAPTERS) \
+	    $(SRC)/util/time_text.cpp $(LIB_O)
 
 clean:
-	rm -f test_tz
+	rm -f test_tz test_tzinfo *.o
 
 .PHONY: test clean
