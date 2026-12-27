@@ -28,7 +28,8 @@
 #define HTTP_TIMEOUT_MS   8000U
 #define BODY_MAX_BYTES    8192U     // a v1 answer is under 1 KB
 #define NVS_NAMESPACE     "TZINFO"  // in the cache partition (nvs_cache.h)
-#define NVS_KEY_ZONE      "ZONE_V3" // CachedZone
+#define NVS_KEY_ZONE      "ZONE_V3" // CachedZone: the latest answer by position or GeoIP
+#define NVS_KEY_PIN       "PIN_V3"  // CachedZone: the latest answer for a pinned zone
 #define NVS_KEY_LEAP      "LEAP_V2" // TzinfoLeap
 // The layouts before, no longer read: removed at start.
 #define NVS_KEY_OLD_1 "SCHED_V1" // in the default partition
@@ -54,7 +55,7 @@ typedef struct
 } CachedZone;
 static_assert(TZINFO_SCHEDULE_LAYOUT == 1 && sizeof(TzinfoSchedule) == 236 &&
                   sizeof(TzinfoDetails) == 128,
-              "NVS_KEY_ZONE needs a new name");
+              "NVS_KEY_ZONE and NVS_KEY_PIN need new names");
 static_assert(sizeof(TzinfoLeap) == 28, "NVS_KEY_LEAP needs a new name");
 
 typedef struct
@@ -75,6 +76,8 @@ typedef struct
     uint32_t retry_s;
     uint32_t empty_retry_s; // ... while no schedule is held
     bool force;             // look up as soon as the network is up: no wait for a fix
+    bool force_asked;       // ... for someone at the console: its result always shown
+    bool kept;              // tz.schedule is a kept answer brought back, not said yet
     uint32_t last_move_check_ms;
     Position used; // the position of the latest lookup
     bool send_now;
@@ -86,6 +89,7 @@ typedef struct
     bool pending;
     uint32_t job;
     Position pending_position;
+    char pending_zone[TZ_ZONE_SIZE]; // the pin it asked for, "" for none
     bool pending_check;
     bool pending_asked;
     // Due, but the clock not set for certificates yet (net_task_clock_ready):
@@ -210,6 +214,7 @@ static bool start_lookup(const Position *position, bool check, bool asked, const
     }
     tz.pending = true;
     tz.pending_position = *position;
+    memcpy(tz.pending_zone, user_prefs_tz_zone, sizeof(tz.pending_zone));
     tz.pending_check = check;
     tz.pending_asked = asked;
     tz.lookups++;
@@ -298,12 +303,54 @@ static void forget(const char *key, const char *partition)
     }
 }
 
-static void load(Stream *output)
+// The answer kept for the zone setting as it is now, to tz.schedule: the
+// pinned zone's, or the latest by position or GeoIP. False, and nothing
+// changed, if there is none, or it is what is held (issued later, then: the
+// record is written only when an answer differs).
+static bool load_zone(void)
 {
     Preferences store;
     CachedZone cached;
+    bool have;
+
+    if (!nvs_cache_ready() || !store.begin(NVS_NAMESPACE, true, NVS_CACHE_PARTITION))
+    {
+        return false;
+    }
+    have = load_one(&store, pinned() ? NVS_KEY_PIN : NVS_KEY_ZONE, &cached, sizeof(cached));
+    store.end();
+    // TRUST: a cached record is checked as far as it can be; zone strings
+    // are terminated before use.
+    if (!have || !cached.schedule.valid || cached.schedule.count < 1 ||
+        cached.schedule.count > TZINFO_SCHEDULE_ENTRIES)
+    {
+        return false;
+    }
+    cached.schedule.zone[sizeof(cached.schedule.zone) - 1] = '\0';
+    cached.schedule.posix[sizeof(cached.schedule.posix) - 1] = '\0';
+    cached.details.geoip_zone[sizeof(cached.details.geoip_zone) - 1] = '\0';
+    cached.details.tzdata[sizeof(cached.details.tzdata) - 1] = '\0';
+    cached.details.boundary[sizeof(cached.details.boundary) - 1] = '\0';
+    // Another pin's; or a pin's under NVS_KEY_ZONE, where the first firmware
+    // with that key put both.
+    if (pinned() ? strcmp(cached.schedule.zone, user_prefs_tz_zone) != 0
+                 : cached.schedule.source == TZINFO_SOURCE_PINNED)
+    {
+        return false;
+    }
+    if (tzinfo_schedule_same(&cached.schedule, &tz.schedule))
+    {
+        return false;
+    }
+    tz.schedule = cached.schedule;
+    tz.details = cached.details;
+    return true;
+}
+
+static void load(Stream *output)
+{
+    Preferences store;
     TzinfoLeap leap;
-    bool have_zone;
     bool have_leap;
 
     forget(NVS_KEY_OLD_1, NULL);
@@ -312,28 +359,17 @@ static void load(Stream *output)
         forget(NVS_KEY_OLD_2, NVS_CACHE_PARTITION);
         forget(NVS_KEY_OLD_3, NVS_CACHE_PARTITION);
     }
+    if (load_zone())
+    {
+        tz.schedule.source = TZINFO_SOURCE_CACHE;
+        output->printf("Time zone: %s (cached)\n", tz.schedule.zone);
+    }
     if (!nvs_cache_ready() || !store.begin(NVS_NAMESPACE, true, NVS_CACHE_PARTITION))
     {
         return;
     }
-    have_zone = load_one(&store, NVS_KEY_ZONE, &cached, sizeof(cached));
     have_leap = load_one(&store, NVS_KEY_LEAP, &leap, sizeof(leap));
     store.end();
-    // TRUST: a cached record is checked as far as it can be; zone strings
-    // are terminated before use.
-    if (have_zone && cached.schedule.valid && cached.schedule.count >= 1 &&
-        cached.schedule.count <= TZINFO_SCHEDULE_ENTRIES)
-    {
-        cached.schedule.zone[sizeof(cached.schedule.zone) - 1] = '\0';
-        cached.schedule.posix[sizeof(cached.schedule.posix) - 1] = '\0';
-        cached.details.geoip_zone[sizeof(cached.details.geoip_zone) - 1] = '\0';
-        cached.details.tzdata[sizeof(cached.details.tzdata) - 1] = '\0';
-        cached.details.boundary[sizeof(cached.details.boundary) - 1] = '\0';
-        tz.schedule = cached.schedule;
-        tz.schedule.source = TZINFO_SOURCE_CACHE;
-        tz.details = cached.details;
-        output->printf("Time zone: %s (cached)\n", tz.schedule.zone);
-    }
     if (have_leap)
     {
         tz.leap = leap; // used only if still valid and unexpired (lib/tzinfo_leap.h)
@@ -392,7 +428,8 @@ static void apply(const TzinfoResponse *response, Stream *output)
                        pic_report_tz_source_name(result->source));
         cached.schedule = tz.schedule;
         cached.details = tz.details;
-        save(NVS_KEY_ZONE, &cached, sizeof(cached));
+        save(result->source == TZINFO_SOURCE_PINNED ? NVS_KEY_PIN : NVS_KEY_ZONE, &cached,
+             sizeof(cached));
         tz.send_now = true;
     }
     if (memcmp(&response->leap, &tz.leap, sizeof(tz.leap)) != 0)
@@ -430,6 +467,16 @@ static void finish_lookup(void)
         tz.next_lookup_ms = millis();
         return;
     }
+    if (!tz.pending_check && strcmp(tz.pending_zone, user_prefs_tz_zone) != 0)
+    {
+        // The zone setting changed while it ran: an answer to the old
+        // question, dropped, and the new one asked at once.
+        net_task_release(&done);
+        tz.looked_up = false;
+        tz.force = true;
+        tz.force_asked |= tz.pending_asked;
+        return;
+    }
     ok = parse_result(&done, &response);
     net_task_release(&done);
     if (tz.pending_check)
@@ -446,6 +493,7 @@ static void finish_lookup(void)
     }
     tz.looked_up = true;
     tz.force = false;
+    tz.force_asked = false;
     tz.last_ok = ok;
     tz.used = tz.pending_position;
     if (ok)
@@ -463,9 +511,13 @@ static void finish_lookup(void)
     else
     {
         tz.failures++;
-        output->printf("Time zone lookup failed: %s\n", tz.last_error);
     }
     schedule_next(ok);
+    if (!ok)
+    {
+        output->printf("Time zone lookup failed: %s, again in %lu s\n", tz.last_error,
+                       (unsigned long)((tz.next_lookup_ms - millis()) / 1000));
+    }
 }
 
 bool tzinfo_update(Stream *output)
@@ -630,9 +682,21 @@ bool tzinfo_set_zone(const char *name)
     {
         strlcpy(user_prefs_tz_zone, name, sizeof(user_prefs_tz_zone));
     }
-    // At once, by name or by position: the old answer is for the other.
+    // The answer held is for the other setting. The one kept for this, if
+    // any, serves until the server answers. WIRE: with its own source, not
+    // CACHE: the PIC takes a schedule older than its own only from another
+    // source, and a pin's and an automatic one always differ.
+    if (load_zone())
+    {
+        tz.kept = true;
+        tz.send_now = true;
+    }
+    // Asked for at once, by name or by position.
     tz.looked_up = false;
     tz.force = true;
+    tz.force_asked = true;
+    tz.retry_s = RETRY_FIRST_S; // a new question: no old back-off
+    tz.empty_retry_s = RETRY_EMPTY_S;
     tz.used.have = false;
     return true;
 }
@@ -745,6 +809,12 @@ void tzinfo_service(bool network_up)
     {
         return;
     }
+    if (tz.kept)
+    {
+        console_stream()->printf("Time zone: %s (%s), kept from an earlier lookup\n",
+                                 tz.schedule.zone, pic_report_tz_source_name(tz.schedule.source));
+        tz.kept = false;
+    }
     if (!network_up)
     {
         tz.network_since_ms = 0;
@@ -761,7 +831,7 @@ void tzinfo_service(bool network_up)
         if (!tz.waiting_clock)
         {
             // Busy (the updater's work): due still, so tried on a later pass.
-            (void)start_lookup(&position, false, false, &why);
+            (void)start_lookup(&position, false, tz.force_asked, &why);
         }
     }
     send_state();

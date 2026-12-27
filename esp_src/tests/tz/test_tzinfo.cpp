@@ -407,7 +407,7 @@ static void test_failures(void)
         const char *said;
     } cases[] = {
         {400, "{\"error\":{\"code\":\"unknown_zone\",\"message\":\"zone is not known\"}}",
-         ": unknown_zone\n"},
+         ": unknown_zone, again in 300 s\n"},
         {502, "<html>Bad gateway</html>", "HTTP 502, "},
         {200, "", "HTTP 200, "},
         {200, "{\"version\":2}", "HTTP 200, "},
@@ -432,6 +432,120 @@ static void test_failures(void)
     tzinfo_lookup_state(state, sizeof(state));
     CHECK(strstr(state, "last lookup failed (HTTP 200, ") != NULL);
     CHECK(nvs_writes == 2);
+}
+
+#define LIMITED "{\"error\":{\"code\":\"rate_limited\",\"message\":\"too many requests\"}}"
+
+static std::string pinned_answer(const char *zone)
+{
+    return replaced(replaced(london, "geoip\"", "pinned\""), "Europe/London", zone);
+}
+
+// As seen on a clock, 2026-12-27: pinned, then auto, and the server refuses.
+static void test_unpinned_refused(void)
+{
+    fresh();
+    fix(511788600, -18261760);
+    tzinfo_service(true);
+    answer(200, replaced(london, "geoip\"", "gnss\""));
+    CHECK(tzinfo_set_zone("Asia/Kathmandu"));
+    tzinfo_service(true);
+    CHECK(url() == BASE "?zone=Asia/Kathmandu" && states.size() == 1); // none kept for it yet
+    answer(200, replaced(pinned_answer("Asia/Kathmandu"), "1797280184", "1797280999"));
+    CHECK(states.size() == 2 && states[1].source == SML_TZ_SOURCE_PINNED);
+
+    // Back to automatic: the answer before the pin, at once.
+    console.out.clear();
+    CHECK(tzinfo_set_zone(NULL));
+    tzinfo_service(true);
+    CHECK(console.out == "Time zone: Europe/London (GNSS), kept from an earlier lookup\n");
+    CHECK(strcmp(tzinfo_schedule()->zone, "Europe/London") == 0 && tzinfo_details()->have_location);
+    // Older than the pin's, so the PIC takes it only as from another source.
+    CHECK(states.size() == 3 && states[2].source == SML_TZ_SOURCE_GNSS &&
+          states[2].issued_utc < states[1].issued_utc);
+    CHECK(job_running && url() == BASE "?lat=51.2&lon=-1.8&prec=1");
+    answer(429, LIMITED);
+    CHECK(printed("rate_limited, again in 300 s\n"));
+    CHECK(strcmp(tzinfo_schedule()->zone, "Europe/London") == 0);
+    // Asked again by itself, by position.
+    fake_millis += 299000;
+    tzinfo_service(true);
+    CHECK(!job_running);
+    fake_millis += 1000;
+    tzinfo_service(true);
+    CHECK(job_running && url() == BASE "?lat=51.2&lon=-1.8&prec=1");
+
+    // Each setting starts from its own answer, whatever was held last.
+    boot();
+    CHECK(console.out == "Time zone: Europe/London (cached)\n");
+    strcpy(user_prefs_tz_zone, "Asia/Kathmandu");
+    boot();
+    CHECK(console.out == "Time zone: Asia/Kathmandu (cached)\n");
+    strcpy(user_prefs_tz_zone, "Asia/Tokyo"); // never answered
+    boot();
+    CHECK(console.out.empty() && !tzinfo_schedule()->valid);
+}
+
+// A pin the server does not know leaves the automatic answer held, and going
+// back to automatic does not swap it for its own, older record.
+static void test_unpinned_after_unknown(void)
+{
+    fresh();
+    tzinfo_service(true);
+    answer(200, london);
+    CHECK(tzinfo_update(&console));
+    answer(200, replaced(london, "1797280184", "1797290184"));
+    CHECK(tzinfo_schedule()->generated_utc == 1797290184UL);
+    CHECK(tzinfo_set_zone("Mars/Base"));
+    tzinfo_service(true);
+    answer(404, "{\"error\":{\"code\":\"unknown_zone\",\"message\":\"zone is not known\"}}");
+    console.out.clear();
+    CHECK(tzinfo_set_zone(NULL));
+    tzinfo_service(true);
+    CHECK(tzinfo_schedule()->generated_utc == 1797290184UL && console.out.empty());
+    CHECK(job_running && url() == BASE);
+}
+
+// A pin's answer kept where the automatic one goes (the first firmware with
+// that key) is not taken for it.
+static void test_pin_under_old_key(void)
+{
+    fresh();
+    tzinfo_set_zone("Asia/Kathmandu");
+    tzinfo_service(true);
+    answer(200, pinned_answer("Asia/Kathmandu"));
+    fake_nvs["cache/ZONE_V3"] = fake_nvs["cache/PIN_V3"];
+    memset(user_prefs_tz_zone, 0, sizeof(user_prefs_tz_zone));
+    boot();
+    CHECK(!tzinfo_schedule()->valid && console.out.empty());
+    tzinfo_service(true);
+    CHECK(job_running && url() == BASE); // at once
+}
+
+// The setting changed while a lookup ran: its answer is not the new one's.
+static void test_changed_while_running(void)
+{
+    fresh();
+    tzinfo_service(true);
+    answer(200, london);
+    CHECK(tzinfo_set_zone("Asia/Kathmandu"));
+    tzinfo_service(true);
+    CHECK(tzinfo_set_zone(NULL));
+    console.out.clear();
+    answer(200, pinned_answer("Asia/Kathmandu"));
+    CHECK(strcmp(tzinfo_schedule()->zone, "Europe/London") == 0);
+    CHECK(fake_nvs.count("cache/PIN_V3") == 0);
+    CHECK(job_running && url() == BASE); // asked on the same pass
+    answer(200, london);
+    CHECK(printed("Time zone: Europe/London (GEOIP), unchanged\n"));
+    CHECK(!job_running && tzinfo_last_ok());
+
+    // Changed and changed back: the answer is the one wanted.
+    CHECK(tzinfo_set_zone("Asia/Kathmandu"));
+    tzinfo_service(true);
+    CHECK(tzinfo_set_zone(NULL) && tzinfo_set_zone("Asia/Kathmandu"));
+    answer(200, pinned_answer("Asia/Kathmandu"));
+    CHECK(strcmp(tzinfo_schedule()->zone, "Asia/Kathmandu") == 0 && !job_running);
 }
 
 static void test_check(void)
@@ -510,6 +624,10 @@ int main(void)
     test_moved();
     test_cache();
     test_failures();
+    test_unpinned_refused();
+    test_unpinned_after_unknown();
+    test_pin_under_old_key();
+    test_changed_while_running();
     test_check();
     test_local_time();
     test_leap();
