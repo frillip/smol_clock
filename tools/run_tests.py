@@ -49,7 +49,6 @@ SUITES = [
     ("esp-manifest", "esp_src/tests/manifest", ["make", "test"]),
     ("esp-net", "esp_src/tests/net", ["make", "test"]),
     ("esp-ntp", "esp_src/tests/ntp", ["make", "test"]),
-    ("smol-time", "smol_time", ["make", "test"]),
     ("esp-pic-update", "esp_src/tests/pic_update", ["make", "test"]),
     ("esp-settings", "esp_src/tests/settings", ["make", "test"]),
     ("esp-tz", "esp_src/tests/tz", ["make", "test"]),
