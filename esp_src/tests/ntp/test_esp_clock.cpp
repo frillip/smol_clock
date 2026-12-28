@@ -4,7 +4,7 @@
  * (within half the round trip, as NTP assumes), with the crystal wandering
  * and stepping in frequency, and Wi-Fi delaying some exchanges a lot, one
  * way. Each run twice: steered by the clock's own window (no estimate), and
- * by the server's line (ntp_stats.h) as ntp.cpp steers it, to compare the
+ * by the server's line (lib/smol_time_line.h) as ntp.cpp steers it, to compare the
  * true error.
  */
 #include <math.h>
@@ -12,7 +12,7 @@
 #include <stdlib.h>
 
 #include "../../src/timing/esp_clock.h"
-#include "../../src/timing/ntp_stats.h"
+#include "../../src/timing/lib/smol_time_line.h"
 
 static int failures, checks;
 #define CHECK(cond)                                          \
@@ -25,6 +25,9 @@ static int failures, checks;
             printf("  FAIL line %d: %s\n", __LINE__, #cond); \
         }                                                    \
     } while (0)
+
+#define COMPENSATED_SPAN_S 1800U // as ntp.cpp
+#define EPOCH_US 1800000000000000LL
 
 typedef struct
 {
@@ -43,7 +46,7 @@ typedef struct
     double shift_us;     // the path shifted by this, one way, ...
     int shift_polls;     // ... for this many polls ...
     int shift_every_s;   // ... this often (as seen 2026-11-22 on the LAN)
-    bool compensated;    // temp_comp active: lines at least NTP_STATS_MIN_SPAN_S long
+    bool compensated;    // temp_comp active: lines at least COMPENSATED_SPAN_S long
 } Scenario;
 
 typedef struct
@@ -63,19 +66,22 @@ static double uniform(void)
 
 static Result run(const Scenario *s, bool lines, unsigned seed)
 {
-    // Truth: UTC - local, in us, as the crystal runs.
-    double truth = 1.8e15;
+    // Truth: UTC - local less EPOCH_US, in us, as the crystal runs. Kept near
+    // zero, as a double near 1.8e15 moves in steps of 0.25 us: a crystal's 0.05 ppm
+    // a second was lost in them, and its wander ran in jumps.
+    double truth = 0.0;
     double squares = 0.0, bound_sum = 0.0;
     long seconds = 0;
     int64_t next_poll = 10;
     int polls = 0;
     int64_t local;
-    NtpStats stats;
+    SmolTimeLine line;
     Result result = {0.0, 0.0, 0.0, 0, 0.0};
 
     srand(seed);
     esp_clock_init();
-    ntp_stats_reset(&stats);
+    smol_time_line_reset(&line);
+    smol_time_line_set_least_span(&line, s->compensated ? COMPENSATED_SPAN_S : 0U);
     for (local = 1; local <= 86400; local++)
     {
         double ppm = s->ppm + s->wander_ppm * sin(2.0 * M_PI * local / s->wander_s) +
@@ -104,24 +110,22 @@ static Result run(const Scenario *s, bool lines, unsigned seed)
                 offset += (uniform() < 0.5 ? -0.5 : 0.5) * extra;
             }
             sample.local_us = local * 1000000LL;
-            sample.offset_us = (int64_t)llround(offset);
+            sample.offset_us = EPOCH_US + (int64_t)llround(offset);
             sample.delay_us = (int64_t)delay;
             sample.root_delay_us = 15;
             sample.root_dispersion_us = 15;
             sample.stratum = 1;
             if (lines)
             {
-                NtpStatsSample entry = {sample.local_us, sample.offset_us, (uint32_t)sample.delay_us,
-                                        15 / 2 + 15};
+                SmolTimeLineSample entry = {sample.local_us, sample.offset_us, (uint32_t)sample.delay_us,
+                                            15 / 2 + 15};
                 EspClockEstimate estimate;
 
-                stats.min_span_s = s->compensated ? NTP_STATS_MIN_SPAN_S : 0.0f;
-                ntp_stats_add(&stats, &entry);
-                estimate.offset_us = ntp_stats_offset_at(&stats, sample.local_us);
-                estimate.frequency_known = stats.fitted;
-                estimate.frequency_ppb = (int32_t)llround(stats.frequency_ppb);
-                estimate.skew_ppb =
-                    (int32_t)(stats.skew_ppb < 1e9 ? llround(stats.skew_ppb) : 1000000000LL);
+                smol_time_line_add(&line, &entry);
+                estimate.offset_us = smol_time_line_offset_at(&line, sample.local_us);
+                estimate.frequency_known = smol_time_line_samples(&line) > 0;
+                estimate.frequency_ppb = (int32_t)llround(smol_time_line_frequency_ppb(&line));
+                estimate.skew_ppb = (int32_t)llround(smol_time_line_frequency_bound_ppb(&line));
                 (void)esp_clock_update(&sample, sample.local_us, 2LL * s->interval_s * 1000000,
                                        esp_clock_is_valid() ? &estimate : NULL);
             }
@@ -137,7 +141,7 @@ static Result run(const Scenario *s, bool lines, unsigned seed)
         if (local > 3600)
         {
             int64_t now = local * 1000000LL;
-            double error = (double)esp_clock_utc_us(now) - (now + truth);
+            double error = (double)(esp_clock_utc_us(now) - now - EPOCH_US) - truth;
             double bound = esp_clock_uncertainty_ns(now) / 1000.0;
 
             seconds++;
@@ -187,9 +191,7 @@ int main(void)
         {"LAN, Wi-Fi bursts, slow wander, 512 s", -2.9, 0.2, 21600, 0.0, 2500, 500, 0.1, false, 0.1,
          10000, 512, 0.0, 0, 0, false},
         // As seen 2026-11-22: the path shifting by 200 us for a few polls,
-        // every hour or two, with the crystal compensated. Cut to the shift
-        // by the runs test, the lines rang the clock (with no least span:
-        // RMS 70 / 103 us, worst 274 / 433 us for 3 / 6 polls at 128 s).
+        // every hour or two, with the crystal compensated.
         {"LAN, path shifts 200 us x 3 polls, 128 s", -2.9, 0.2, 21600, 0.0, 2300, 800, 0.1, false,
          0.05, 10000, 128, 200, 3, 7200, true},
         {"LAN, path shifts 200 us x 6 polls, 128 s", -2.9, 0.2, 21600, 0.0, 2300, 800, 0.1, false,
@@ -214,7 +216,7 @@ int main(void)
         CHECK(line.violations == 0);
         // Where Wi-Fi holds exchanges up, the lines do much better. (With
         // the crystal wandering slowly through steady noise the window can
-        // do better: a line lags the wander, ntp_stats.h.)
+        // do better: a line lags the wander.)
         if (s.burst_share > 0.0)
         {
             CHECK(line.rms_us < window.rms_us * 0.9 && line.worst_us < window.worst_us * 0.7);

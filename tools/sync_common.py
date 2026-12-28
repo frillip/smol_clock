@@ -5,21 +5,22 @@
   sync_common.py --check   change nothing; exit 1, listing them, if any differ
   sync_common.py --fix     as with no option, then any copy git holds as a
                            symbolic link staged again as a plain file
-  --smol-assist PATH       also smol_assist's client_c, from a checkout at
+  --smol-assist PATH       also SmolAssist's client_c, from a checkout at
                            PATH (or $SMOL_ASSIST): copied, with the version
                            and commit recorded; with --check, compared
-  --smol-tzinfo PATH       the same for smol_tzinfo's (or $SMOL_TZINFO)
+  --smol-tzinfo PATH       the same for SmolTzinfo's (or $SMOL_TZINFO)
 
 The Arduino build compiles only what is inside the sketch, so the ESP keeps
-copies of the SML codec and the bootloader's layout from common/, and the
+copies of the SML codec and the bootloader's layout from common/, and of
+SmolTime from smol_time/, and the
 helper sketches in etc/ a copy of the ESP's partition table. They are plain
 files, not symbolic links, so a checkout works anywhere (Windows included)
 without special settings. Edit the originals, then run this; the ESP's host
 tests run --check, so a copy left behind fails them.
 
 The portable cores of two clients live in the repositories of the services
-they ask: smol_assist's client_c, copied to esp_src/src/assist/lib/, and
-smol_tzinfo's, to esp_src/src/tz/lib/. Each is refreshed only when a
+they ask: SmolAssist's client_c, copied to esp_src/src/assist/lib/, and
+SmolTzinfo's, to esp_src/src/tz/lib/. Each is refreshed only when a
 checkout is named. lib/SOURCE records where the copies came from and each
 file's SHA-256: without a checkout, --check compares the copies with those,
 so a copy edited here (instead of in its own repository) fails the tests.
@@ -51,6 +52,14 @@ COPIES = [
     ("common/boot_layout.h", "esp_src/src/pic/sml/boot_layout.h"),
     ("common/boot_crc.h", "esp_src/src/pic/sml/boot_crc.h"),
     ("common/boot_crc.c", "esp_src/src/pic/sml/boot_crc.c"),
+    ("smol_time/src/smol_time_line.c", "esp_src/src/timing/lib/smol_time_line.c"),
+    ("smol_time/src/smol_time_line.h", "esp_src/src/timing/lib/smol_time_line.h"),
+    ("smol_time/src/smol_time_line_t.h", "esp_src/src/timing/lib/smol_time_line_t.h"),
+    ("smol_time/src/smol_time_combine.c", "esp_src/src/timing/lib/smol_time_combine.c"),
+    ("smol_time/src/smol_time_combine.h", "esp_src/src/timing/lib/smol_time_combine.h"),
+    ("smol_time/src/smol_time_poll.c", "esp_src/src/timing/lib/smol_time_poll.c"),
+    ("smol_time/src/smol_time_poll.h", "esp_src/src/timing/lib/smol_time_poll.h"),
+    ("smol_time/LICENSE", "esp_src/src/timing/lib/LICENSE"),
     ("esp_src/partitions.csv", "etc/pic_uart_usb/partitions.csv"),
     ("esp_src/partitions.csv", "etc/i2cscanner/i2cscanner/partitions.csv"),
 ]

@@ -22,7 +22,7 @@
  * nothing (GeoIP). The answer's leap object is kept for leap.cpp.
  *
  * The request, the reading of the answer, local time by the schedule and the
- * judging of the leap seconds are smol_tzinfo's client_c, copied into lib/
+ * judging of the leap seconds are SmolTzinfo's client_c, copied into lib/
  * (tools/sync_common.py). Here: when to look up, what is kept, and the PIC.
  *
  * The latest schedule and leap object are kept in the cache partition

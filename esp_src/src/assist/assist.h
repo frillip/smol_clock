@@ -1,5 +1,5 @@
 /*
- * GNSS assistance from smol_assist (remote), on top of the PIC's own aiding
+ * GNSS assistance from SmolAssist (remote), on top of the PIC's own aiding
  * with its time and recorded position (local, the PIC's setting).
  *
  * The PIC tells the ESP what the receiver is (GNSS-RECEIVER) and what it

@@ -14,19 +14,20 @@
 #include "../settings/user_prefs.h"
 #include "../util/time_text.h"
 #include "esp_clock.h"
+#include "lib/smol_time_combine.h"
+#include "lib/smol_time_line.h"
+#include "lib/smol_time_poll.h"
 #include "ntp_client.h"
 #include "ntp_select.h"
-#include "ntp_stats.h"
 #include "pps.h"
 #include "temp_comp.h"
 
 #define LEARN_FIRST_S     64U
-#define POLL_MIN_S        128U // adaptive range, once learnt: from here ...
-#define POLL_START_S      256U
-#define POLL_TARGET       8U // samples in the followed server's line (chronyd's polltarget)
+#define POLL_MIN_S        128U // each server's interval adapts from here to ntp.interval
 #define RETRY_FIRST_S     60U
-// Kiss-o'-death (RFC 5905 7.4): RATE doubles that server's interval, up to
-// a day, halved again after RATE_EASE_POLLS good polls; DENY and RSTR stop
+// Kiss-o'-death (RFC 5905 7.4): RATE makes twice that server's interval the
+// shortest it is polled at, up to a day, halved again after every
+// RATE_EASE_POLLS good polls; DENY and RSTR stop
 // polling it until its setting changes, the network comes back, ntp sync,
 // or a week (NTP_REFRESH_S) has passed.
 #define RATE_MAX_S        86400U
@@ -45,12 +46,16 @@
 // address, which follows IPv4 by a few seconds: started on IPv4, the
 // frequency would be learnt on one path and continued on another.
 #define IPV6_WAIT_MS 15000U
-static_assert(ESP_CLOCK_YOUNG_SAMPLES == NTP_STATS_MIN_SAMPLES,
-              "a young window fit and a young line are the same number of samples");
+// With the crystal's temperature compensated it moves little in this time, so
+// no shorter line is used: a path shifted for a few polls would tilt it. Seen on
+// the LAN 2026-11-22 (200 us for 5 minutes at 128 s polls), the clock ringing
+// 600 us peak to peak for 20 minutes after. Uncompensated the crystal moves more
+// than such a line could follow, so none is asked for then.
+#define COMPENSATED_SPAN_S 1800U
 
-// The skew a young line's distance is ranked with (rank_distance_us): what
-// a crystal's frequency, once estimated, is close enough to for choosing.
-#define NTP_RANK_SKEW_PPB 5000
+static_assert(NTP_SLOTS <= SMOL_TIME_COMBINE_SLOTS && NTP_SLOTS <= NTP_SELECT_MAX,
+              "a slot for each server");
+
 #define FED_BY_OTHER (-2)
 // A server is usable while one of its last three polls was good ...
 #define REACH_RECENT 0x07U
@@ -94,7 +99,7 @@ typedef struct
     bool resolve;          // resolve again before the next poll
     uint32_t resolves;
     char address[48]; // the address last polled
-    char stats_address[48]; // the address its statistics are of
+    char stats_address[48]; // the address its line is of, "" with no samples
     EspClockSample sample; // the latest good one
     uint32_t count;        // good samples since reset
     uint32_t restarts;     // its statistics started again: another address, or a jump
@@ -129,9 +134,11 @@ typedef struct
     int64_t check_after_us; // ... its next check once this has passed
     uint8_t check_misses;   // checks in a row that did not match
     uint32_t checks;
-    // Kiss-o'-death: its interval doubled rate_shift times (RATE), and
+    SmolTimePoll poll;    // its poll interval
+    uint32_t line_span_s; // the least span its line was last given
+    // Kiss-o'-death: the shortest interval it has asked for (RATE, 0 none), and
     // whether it has refused (DENY, RSTR); counts of each code.
-    uint8_t rate_shift;
+    uint32_t rate_min_s;
     uint8_t good_since_rate;
     bool refused;
     char refused_code[5];
@@ -153,7 +160,7 @@ typedef struct
                  // yet, FED_BY_OTHER one since changed
     NtpSelection selection;
     uint32_t combined_updates; // clock updates from more than one server
-    uint8_t distant[NTP_SLOTS]; // ntp_combine()'s, chronyd's distant counts
+    SmolTimeCombine combine;    // which servers were combined last, for its hysteresis
     uint8_t combined_mask;        // the servers combined last, reported on change
     bool disagree;           // reported: the usable servers have no majority
     bool split;              // reported: a group of the others away from the followed side
@@ -161,8 +168,7 @@ typedef struct
     int split_count;         // the latest split's group, and its gap
     int64_t split_gap_us;
     uint32_t max_interval_s; // ntp.interval: the longest poll interval
-    uint32_t interval_s;     // the interval in use, adaptive below that
-    double poll_score;       // chronyd's: the interval doubles at 1, halves below 0
+    uint32_t longest_s;      // the longest now: that, or less while short polls are asked for
     TempCompPolls short_polls; // what was asked for at the last pass (temp_comp.h)
     bool report_ready;
     SML_TIME_NTP_PAYLOAD report;
@@ -182,9 +188,9 @@ typedef struct
 } Ntp;
 
 static Ntp ntp;
-// Each server's samples and fitted line, apart from the rest (they are
-// large, and NtpServer is reset by assignment).
-static NtpStats server_stats[NTP_SLOTS];
+// Each server's samples and fitted line (lib/smol_time_line.h), apart from the
+// rest: they are large, and NtpServer is reset by assignment.
+static SmolTimeLine server_lines[NTP_SLOTS];
 
 static void set_aside(int index, int other, SameHow how);
 static void release_twins_of(int index, const char *why);
@@ -220,6 +226,17 @@ static const char *slot_host(int index)
 }
 
 
+// A server's samples forgotten: its line and its poll interval start again.
+static void reset_line(int index)
+{
+    smol_time_line_reset(&server_lines[index]);
+    smol_time_poll_reset(&ntp.servers[index].poll, POLL_MIN_S, ntp.longest_s);
+    smol_time_combine_forget(&ntp.combine, index);
+    ntp.servers[index].stats_address[0] = '\0';
+    ntp.servers[index].line_span_s = 0;
+}
+
+
 static void reset_server(int index)
 {
     NtpServer *server = &ntp.servers[index];
@@ -230,8 +247,7 @@ static void reset_server(int index)
     server->due = true;
     server->retry_s = RETRY_FIRST_S;
     server->verdict = server->configured ? NTP_VERDICT_UNUSABLE : NTP_VERDICT_NONE;
-    ntp_stats_reset(&server_stats[index]);
-    ntp.distant[index] = 0;
+    reset_line(index);
     if (ntp.peer == index)
     {
         ntp.peer = -1;
@@ -254,13 +270,14 @@ void ntp_init(void)
     ntp.polling = -1;
     ntp.resolving = -1;
     ntp.fed_by = -1;
+    ntp.max_interval_s = user_prefs.fields.ntp.interval;
+    ntp.longest_s = ntp.max_interval_s;
+    ntp.short_polls = TEMP_COMP_POLLS_NORMAL;
+    smol_time_combine_reset(&ntp.combine);
     for (int index = 0; index < NTP_SLOTS; index++)
     {
         reset_server(index);
     }
-    ntp.max_interval_s = user_prefs.fields.ntp.interval;
-    ntp.interval_s = POLL_START_S < ntp.max_interval_s ? POLL_START_S : ntp.max_interval_s;
-    ntp.short_polls = TEMP_COMP_POLLS_NORMAL;
 }
 
 
@@ -301,7 +318,7 @@ bool ntp_set_asymmetry(int32_t us)
     user_prefs_ntp_asymmetry_us = us;
     for (int index = 0; index < NTP_SLOTS; index++)
     {
-        ntp_stats_shift(&server_stats[index], delta);
+        smol_time_line_shift(&server_lines[index], delta);
         ntp.servers[index].sample.offset_us += delta;
     }
     // The clock's own window holds the old samples: start it again. The
@@ -324,7 +341,7 @@ bool ntp_set_offset(int server, int32_t us)
     user_prefs_ntp_offset_us[server] = us;
     if (delta != 0)
     {
-        ntp_stats_shift(&server_stats[server], delta);
+        smol_time_line_shift(&server_lines[server], delta);
         ntp.servers[server].sample.offset_us += delta;
         esp_clock_new_reference(); // as for ntp.asymmetry
         note_reference(SML_ESP_CHANGE_SETTING);
@@ -397,104 +414,43 @@ static void set_system_time(void)
 static uint32_t short_polls_s(TempCompPolls polls)
 {
     uint32_t cap = temp_comp_polls_s(polls);
-    uint32_t shortest = POLL_MIN_S < ntp.max_interval_s ? POLL_MIN_S : ntp.max_interval_s;
 
     if (cap == 0)
     {
         return 0;
     }
     cap = cap < ntp.max_interval_s ? cap : ntp.max_interval_s;
-    return cap > shortest ? cap : shortest;
+    return cap > POLL_MIN_S ? cap : POLL_MIN_S; // ntp.interval is never less (NTP_INTERVAL_MIN)
+}
+
+
+static uint32_t shortest_poll_s(const NtpServer *server)
+{
+    return server->rate_min_s > POLL_MIN_S ? server->rate_min_s : POLL_MIN_S;
 }
 
 
 /*
- * The poll interval adapts between POLL_MIN_S and ntp.interval as chronyd
- * adapts it (ntp_core.c), on each sample from the server followed:
- *
- *   - If the sample is further from the server's line than its own
- *     distance (half the round trip), the line is not tracking it:
- *     -log2(error / distance) is added to the score.
- *   - Else the score moves by (samples in the line / POLL_TARGET - 1) /
- *     POLL_TARGET, twice that when below the target. The runs test keeps
- *     the line short while the crystal wanders, so the polls shorten; a
- *     steady crystal lets it grow, and they lengthen.
- *
- * A score of 1 doubles the interval, one below 0 halves it. Every server
- * is polled at the interval.
+ * This server's interval. Each has its own (lib/smol_time_poll.h), longer while
+ * its line predicts its samples well and shorter while it does not, between
+ * POLL_MIN_S and ntp.longest_s. The limits as they stand are applied here, as the
+ * interval itself follows them only at its next sample. What a server has asked
+ * for (RATE) comes before the longest.
  */
-static void adapt_interval(int64_t error_us, int64_t distance_us, unsigned samples)
+static uint32_t server_interval_s(const NtpServer *server)
 {
-    uint32_t longest = ntp.max_interval_s;
-    uint32_t shortest = POLL_MIN_S < longest ? POLL_MIN_S : longest;
+    uint32_t interval_s = smol_time_poll_interval_s(&server->poll);
+    uint32_t shortest_s = shortest_poll_s(server);
 
-    // While the temperature compensation starts out, or the temperature
-    // moves: shorter polls (temp_comp.h).
-    uint32_t cap = short_polls_s(temp_comp_short_polls(now_us()));
-
-    if (cap != 0)
-    {
-        longest = cap;
-    }
-    uint32_t interval;
-    double adjust;
-
-    if (error_us < 0)
-    {
-        error_us = -error_us;
-    }
-    if (distance_us < 1)
-    {
-        distance_us = 1;
-    }
-    if (error_us > distance_us)
-    {
-        adjust = -log2((double)error_us / (double)distance_us);
-    }
-    else
-    {
-        adjust = ((double)samples / POLL_TARGET - 1.0) / POLL_TARGET;
-        if (samples < POLL_TARGET)
-        {
-            adjust *= 2.0;
-        }
-    }
-    ntp.poll_score += adjust;
-    interval = ntp.interval_s;
-    while (ntp.poll_score >= 1.0)
-    {
-        interval *= 2;
-        ntp.poll_score -= 1.0;
-    }
-    while (ntp.poll_score < 0.0)
-    {
-        interval /= 2;
-        ntp.poll_score += 1.0;
-    }
-    // Held at the ends as chronyd holds them: at the shortest, the score
-    // from nothing; at the longest, one step from lengthening.
-    if (interval < shortest)
-    {
-        interval = shortest;
-        ntp.poll_score = 0.0;
-    }
-    else if (interval > longest)
-    {
-        interval = longest;
-        ntp.poll_score = 1.0;
-    }
-    ntp.interval_s = interval;
+    interval_s = interval_s < ntp.longest_s ? interval_s : ntp.longest_s;
+    return interval_s > shortest_s ? interval_s : shortest_s;
 }
 
 
-// The interval for this server: ntp.interval_s, doubled for each RATE kiss
-// still in force, at most RATE_MAX_S.
-static uint32_t server_interval_s(const NtpServer *server)
+// The followed server's; coasting, the longest.
+static uint32_t followed_interval_s(void)
 {
-    uint64_t interval = (uint64_t)ntp.interval_s << server->rate_shift;
-
-    return interval > RATE_MAX_S ? (ntp.interval_s > RATE_MAX_S ? ntp.interval_s : RATE_MAX_S)
-                                 : (uint32_t)interval;
+    return ntp.peer >= 0 ? server_interval_s(&ntp.servers[ntp.peer]) : ntp.longest_s;
 }
 
 
@@ -505,16 +461,16 @@ static uint32_t next_delay_s(NtpServer *server, bool good)
     if (!good)
     {
         delay_s = server->retry_s;
-        server->retry_s =
-            server->retry_s * 2 > ntp.interval_s ? ntp.interval_s : server->retry_s * 2;
+        server->retry_s = server->retry_s * 2U < server_interval_s(server) ? server->retry_s * 2U
+                                                                           : server_interval_s(server);
         return delay_s;
     }
     server->retry_s = RETRY_FIRST_S;
     if (esp_clock_status()->frequency_samples < 2 && server->learn_step < 3 &&
-        server->rate_shift == 0)
+        server->rate_min_s == 0)
     {
         delay_s = LEARN_FIRST_S << server->learn_step++;
-        return delay_s < ntp.interval_s ? delay_s : ntp.interval_s;
+        return delay_s < server_interval_s(server) ? delay_s : server_interval_s(server);
     }
     return server_interval_s(server);
 }
@@ -613,61 +569,76 @@ static int64_t against_clock(const EspClockSample *sample)
 }
 
 
-// The server's line (ntp_stats.h) run on to now, against the clock: its
+// The server's line run on to now, against the clock: its
 // view of our error now.
 static int64_t line_against_clock(int index, int64_t now)
 {
-    return now + ntp_stats_offset_at(&server_stats[index], now) - esp_clock_model_utc_us(now);
+    return now + smol_time_line_offset_at(&server_lines[index], now) - esp_clock_model_utc_us(now);
+}
+
+
+// A line rather than the latest sample alone: three samples.
+static bool has_line(int index)
+{
+    return smol_time_line_samples(&server_lines[index]) > 0;
 }
 
 
 /*
- * Root distance, as chronyd has it for selection: half the round trip and
- * half the server's own root delay (the path's asymmetry could be all of
- * it) and its root dispersion, of the sample that gives the least, the
- * skew of the server's line over the time since that sample; and, as NTP
- * adds its jitter, the samples' spread about the line.
+ * How far the truth may be from the server's line at now: at least half the
+ * round trip (the path's lopsidedness could be all of it), half the server's root
+ * delay and its root dispersion, and more as its samples age
+ * (lib/smol_time_line.h).
  */
 static int64_t root_distance_us(int index, int64_t now)
 {
-    const NtpStats *stats = &server_stats[index];
-    int64_t distance = ntp_stats_distance_us(stats, now) + (int64_t)llround(stats->sd_us);
+    int64_t distance = smol_time_line_distance_us(&server_lines[index], now);
 
     return distance > 0 ? distance : 1;
 }
 
 
 /*
- * What the followed server is chosen by: its root distance, but for a young
- * line (fewer than NTP_STATS_MIN_SAMPLES) with the skew taken as at most
- * NTP_RANK_SKEW_PPB. A line of 3-5 samples has a skew of hundreds or
- * thousands of ppm (Student's t at 1-3 degrees of freedom), so its distance is mostly skew x time since its last
- * poll, and whichever server was polled last looked closest: at power-on an
- * Internet server 1.3 ms off was followed over the LAN one for minutes,
- * and the clock took half an hour to come back. Capped, the choice goes by
- * the round trip, the server's own error and the jitter, which are known
- * from the first samples. The distance itself (agreement, combining) is
- * not changed.
+ * What the followed server is chosen by: its root distance, but for a line not
+ * yet settled the distance as it was at its latest sample. While samples are few
+ * and minutes apart they say little of the crystal's rate, so the distance grows
+ * by up to 20 us a second between polls and whichever server was polled last
+ * would look closest: at power-on an Internet server 1.3 ms off was once followed
+ * over the LAN one for minutes. The distance itself (agreement) is not changed.
  */
 static int64_t rank_distance_us(int index, int64_t now)
 {
-    const NtpStats *stats = &server_stats[index];
-    int64_t distance;
+    int64_t latest_us = ntp.servers[index].sample.local_us;
 
-    if (stats->samples >= NTP_STATS_MIN_SAMPLES)
-    {
-        return 0; // the root distance
-    }
-    distance = ntp_stats_distance_capped_us(stats, now, NTP_RANK_SKEW_PPB) +
-               (int64_t)llround(stats->sd_us);
-    return distance > 0 ? distance : 1;
+    return root_distance_us(index, smol_time_line_settled(&server_lines[index], now) ? now : latest_us);
+}
+
+
+/*
+ * The distance to agree by while the servers disagree: no more than it was at the
+ * latest sample. A line whose samples contradict each other (its server's clock
+ * was moved) has a distance that grows by 20 us a second, and soon overlaps
+ * anything: with two servers 20 ms apart, the one followed moving by 6 ms was
+ * taken for agreeing with the other, and the clock went over to that one with only
+ * its small bound (test_ntp). Doubt is not agreement: to end a disagreement the
+ * servers have to say the same when heard.
+ */
+static int64_t sure_distance_us(int index, int64_t now)
+{
+    int64_t at_latest = root_distance_us(index, ntp.servers[index].sample.local_us);
+    int64_t distance = root_distance_us(index, now);
+
+    return at_latest < distance ? at_latest : distance;
 }
 
 
 static bool reachable(int index, int64_t now)
 {
     const NtpServer *server = &ntp.servers[index];
-    int64_t limit_us = (2LL * ntp.max_interval_s + SYNC_SLACK_S) * 1000000;
+    // Its own interval may be longer than ntp.interval (RATE).
+    uint32_t interval_s = server_interval_s(server);
+    int64_t limit_us = (2LL * (interval_s > ntp.max_interval_s ? interval_s : ntp.max_interval_s) +
+                        SYNC_SLACK_S) * 1000000;
 
     return server->configured && server->count != 0 && (server->reach & REACH_RECENT) != 0 &&
            now - latest(server)->local_us <= limit_us;
@@ -675,22 +646,20 @@ static bool reachable(int index, int64_t now)
 
 
 /*
- * A server can be selected once it has a line (three samples), as chronyd
- * selects a source only once its regression is good: before that its
- * distance is the worst case (2000 ppm of skew), growing 2 ms a second, so
- * whichever had answered last looked best and the clock hopped between
- * them for the first few minutes. Until any server has a line, the one
- * that set the clock is kept (select_server).
+ * A server can be selected once it has a line (three samples): before that its
+ * distance is mostly the time since it was polled, so whichever had answered last
+ * looked best and the clock hopped between them for the first few minutes. Until
+ * any server has a line, the one that set the clock is kept (select_server).
  */
 static bool usable(int index, int64_t now)
 {
-    return reachable(index, now) && server_stats[index].fitted;
+    return reachable(index, now) && has_line(index);
 }
 
 
 /*
  * The server's latest sample to the clock, unless it has had it, with the
- * estimate to steer by: the servers' combined offset now (ntp_combine(),
+ * estimate to steer by: the servers' combined offset now (combine_servers(),
  * each server's line run on to now) and their combined frequency once
  * there is a line. The first sample of all sets the clock by itself.
  */
@@ -715,9 +684,7 @@ static void apply(int index)
         estimate.offset_us = ntp.selection.combined_offset_us + esp_clock_model_utc_us(now) - now;
         estimate.frequency_known = ntp.selection.frequency_known;
         estimate.frequency_ppb = (int32_t)llround(ntp.selection.combined_frequency_ppb);
-        estimate.skew_ppb = (int32_t)(ntp.selection.combined_skew_ppb < 1e9
-                                          ? llround(ntp.selection.combined_skew_ppb)
-                                          : 1000000000LL);
+        estimate.skew_ppb = (int32_t)llround(ntp.selection.combined_bound_ppb); // at most 7.4e6
         if (ntp.selection.combined > 1)
         {
             ntp.combined_updates++;
@@ -734,7 +701,7 @@ static void apply(int index)
     server->applied_local_us = sample->local_us;
     // A gentle correction is spread over about two polls: the next sample
     // replaces what is left of it.
-    action = esp_clock_update(sample, now, (int64_t)ntp.interval_s * 2000000,
+    action = esp_clock_update(sample, now, (int64_t)followed_interval_s() * 2000000,
                               estimated ? &estimate : NULL);
     set_system_time();
     if (action == ESP_CLOCK_STEPPED)
@@ -773,6 +740,7 @@ static void apply(int index)
  */
 static void note_combined(void);
 static void note_split(void);
+static void combine_servers(int64_t now, bool followed_alone);
 
 
 static void select_server(int fresh)
@@ -780,6 +748,7 @@ static void select_server(int fresh)
     NtpCandidate candidates[NTP_SLOTS];
     int64_t now = now_us();
     int previous = ntp.peer;
+    bool followed_alone = false;
     bool disagree;
 
     if (!esp_clock_is_valid())
@@ -796,26 +765,25 @@ static void select_server(int fresh)
     {
         NtpServer *server = &ntp.servers[index];
 
-        const NtpStats *stats = &server_stats[index];
+        const SmolTimeLine *line = &server_lines[index];
 
         candidates[index].configured = server->configured && server->same_as == 0;
         candidates[index].usable = server->same_as == 0 && usable(index, now);
         if (server->count != 0)
         {
-            server->jitter_us = (int64_t)llround(stats->sd_us);
+            server->jitter_us = (int64_t)llround(smol_time_line_scatter_us(line));
             server->offset_us = line_against_clock(index, now);
             server->distance_us = root_distance_us(index, now);
         }
         candidates[index].offset_us = server->offset_us;
         candidates[index].distance_us = server->distance_us;
+        if (ntp.disagree && server->count != 0)
+        {
+            candidates[index].distance_us = sure_distance_us(index, now);
+        }
         candidates[index].rank_us = server->count != 0 ? rank_distance_us(index, now) : 0;
-        candidates[index].fitted = server->count != 0 && stats->fitted;
-        candidates[index].frequency_ppb = stats->frequency_ppb;
-        candidates[index].frequency_sd_ppb = stats->frequency_sd_ppb;
-        candidates[index].skew_ppb = stats->skew_ppb;
-        candidates[index].young = stats->samples < NTP_STATS_MIN_SAMPLES;
-        candidates[index].short_line = candidates[index].young;
-        candidates[index].sd_us = server->count != 0 ? stats->sd_us : 0;
+        candidates[index].short_line = !smol_time_line_settled(line, now);
+        candidates[index].sd_us = server->count != 0 ? smol_time_line_scatter_us(line) : 0;
     }
     ntp_select(candidates, NTP_SLOTS, ntp.peer, &ntp.selection);
     if (ntp.selection.usable == 0 && previous >= 0 && reachable(previous, now))
@@ -830,20 +798,16 @@ static void select_server(int fresh)
          ntp.selection.verdict[DHCP_SLOT] == NTP_VERDICT_SELECTED))
     {
         // DHCP's server preferred, as chronyd's prefer: followed while it
-        // agrees with the majority, and the others not combined with it
-        // (marked young for ntp_combine: left out, gaining no distant count).
+        // agrees with the majority, and the others not combined with it.
         if (ntp.selection.selected >= 0 && ntp.selection.selected != DHCP_SLOT)
         {
             ntp.selection.verdict[ntp.selection.selected] = NTP_VERDICT_CANDIDATE;
         }
         ntp.selection.selected = DHCP_SLOT;
         ntp.selection.verdict[DHCP_SLOT] = NTP_VERDICT_SELECTED;
-        for (int index = 0; index < NTP_SLOTS; index++)
-        {
-            candidates[index].young = candidates[index].young || index != DHCP_SLOT;
-        }
+        followed_alone = true;
     }
-    ntp_combine(candidates, NTP_SLOTS, ntp.distant, &ntp.selection);
+    combine_servers(now, followed_alone);
     ntp_split(candidates, NTP_SLOTS, &ntp.selection);
     note_combined();
     for (int index = 0; index < NTP_SLOTS; index++)
@@ -878,6 +842,50 @@ static void select_server(int fresh)
         ntp_event(disagree ? "servers DISAGREE, no majority\n" : "servers agree\n");
     }
     note_split();
+}
+
+
+/*
+ * The selection's combined fields, from the servers that agree
+ * (lib/smol_time_combine.h): those settled and not far worse than the best, each
+ * weighed by its scatter and its round trip. One that has joined leaves only at a
+ * wider limit, so one near it does not come and go. Without a majority, or before
+ * any is settled, the followed server alone.
+ */
+static void combine_servers(int64_t now, bool followed_alone)
+{
+    NtpSelection *selection = &ntp.selection;
+    SmolTimeCombineInput input = {};
+    SmolTimeCombineResult result;
+
+    for (int index = 0; index < NTP_SLOTS; index++)
+    {
+        NtpVerdict verdict = selection->verdict[index];
+
+        input.lines[index] = ntp.servers[index].count != 0 ? &server_lines[index] : NULL;
+        input.agrees[index] = (verdict == NTP_VERDICT_SELECTED || verdict == NTP_VERDICT_CANDIDATE) &&
+                              (!followed_alone || index == selection->selected);
+    }
+    input.followed = selection->selected; // -1, none followed: no answer
+    input.majority = selection->majority;
+    input.local_us = now;
+    if (!smol_time_combine_update(&ntp.combine, &input, &result))
+    {
+        return;
+    }
+    selection->frequency_known = true;
+    for (int index = 0; index < NTP_SLOTS; index++)
+    {
+        if (result.used & (1U << index))
+        {
+            selection->in_combined[index] = true;
+            selection->combined++;
+            selection->frequency_known = selection->frequency_known && has_line(index);
+        }
+    }
+    selection->combined_offset_us = now + result.offset_us - esp_clock_model_utc_us(now);
+    selection->combined_frequency_ppb = result.frequency_ppb;
+    selection->combined_bound_ppb = result.frequency_bound_ppb;
 }
 
 
@@ -919,7 +927,7 @@ static void note_split(void)
 
 
 // "NTP: combining 1, 2" (server numbers) when the set combined changes,
-// "NTP: combining 2 alone" when it falls to the followed server.
+// "NTP: combining 2 alone" when it falls to one: usually the followed server.
 static void note_combined(void)
 {
     uint8_t mask = 0;
@@ -944,11 +952,6 @@ static void note_combined(void)
     {
         return;
     }
-    if (ntp.selection.combined == 1)
-    {
-        ntp_event("combining %d alone\n", ntp.selection.selected);
-        return;
-    }
     {
         char list[4 * NTP_SLOTS] = "";
         size_t used = 0;
@@ -961,44 +964,40 @@ static void note_combined(void)
                                          used != 0 ? ", " : "", index);
             }
         }
-        ntp_event("combining %s\n", list);
+        ntp_event("combining %s%s\n", list, ntp.selection.combined == 1 ? " alone" : "");
     }
 }
 
 
 /*
- * A good sample to the server's statistics. They start again for another
- * address (another server behind the name, another path), or a sample off
- * the server's line by more than a step (the server's time jumped): the
- * old samples would hold the line, and the clock, where it was.
+ * A good sample to the server's line and poll interval. They start again for
+ * another address (another server behind the name, another path), or a sample off
+ * the server's line by more than a step (the server's time jumped): the old
+ * samples would hold the line, and the clock, where it was.
  */
-// True with *off_line_us, the sample against the line before it, if it
-// joined a line.
-static bool add_to_stats(int index, const EspClockSample *sample, int64_t *off_line_us)
+static void add_to_line(int index, const EspClockSample *sample)
 {
     NtpServer *server = &ntp.servers[index];
-    NtpStats *stats = &server_stats[index];
-    NtpStatsSample entry;
-    bool joined = false;
+    SmolTimeLine *line = &server_lines[index];
+    SmolTimeLineSample entry;
+    // With the crystal compensated: COMPENSATED_SPAN_S.
+    uint32_t span_s = temp_comp_status()->state == TEMP_COMP_ACTIVE ? COMPENSATED_SPAN_S : 0U;
 
-    if (stats->samples != 0)
+    if (server->stats_address[0] != '\0') // it has samples
     {
-        *off_line_us = sample->offset_us - ntp_stats_offset_at(stats, sample->local_us);
-        joined = stats->fitted;
-        if (strcmp(server->stats_address, server->address) != 0)
+        int64_t off_line_us = sample->offset_us - smol_time_line_offset_at(line, sample->local_us);
+        bool moved = strcmp(server->stats_address, server->address) != 0;
+
+        if (moved)
         {
             // Another host, most likely (a pool's next address): any set
             // aside as this one's host are no longer known to be.
             release_twins_of(index, "that one now has another address");
         }
-        if (strcmp(server->stats_address, server->address) != 0 ||
-            *off_line_us > ESP_CLOCK_STEP_US || *off_line_us < -ESP_CLOCK_STEP_US)
+        if (moved || off_line_us > ESP_CLOCK_STEP_US || off_line_us < -ESP_CLOCK_STEP_US)
         {
-            bool moved = strcmp(server->stats_address, server->address) != 0;
-
-            ntp_stats_reset(stats);
+            reset_line(index);
             server->restarts++;
-            joined = false;
             if (ntp.peer == index)
             {
                 note_reference(moved ? SML_ESP_CHANGE_ADDRESS : SML_ESP_CHANGE_RESTART);
@@ -1017,12 +1016,16 @@ static bool add_to_stats(int index, const EspClockSample *sample, int64_t *off_l
     entry.local_us = sample->local_us;
     entry.offset_us = sample->offset_us;
     entry.delay_us = sample->delay_us < 0 ? 0U : (uint32_t)sample->delay_us;
-    entry.server_us = sample->root_delay_us / 2U + sample->root_dispersion_us;
-    // With the crystal compensated, it moves little in half an hour: no
-    // shorter line, which a few polls over a shifted path would tilt.
-    stats->min_span_s = temp_comp_status()->state == TEMP_COMP_ACTIVE ? NTP_STATS_MIN_SPAN_S : 0.0f;
-    ntp_stats_add(stats, &entry);
-    return joined;
+    entry.server_error_us = sample->root_delay_us / 2U + sample->root_dispersion_us;
+    if (span_s != server->line_span_s)
+    {
+        server->line_span_s = span_s;
+        smol_time_line_set_least_span(line, span_s); // fits the line again: only when it changes
+    }
+    // The interval first: it compares the sample with what the line says without it.
+    smol_time_poll_set_limits(&server->poll, shortest_poll_s(server), ntp.longest_s);
+    smol_time_poll_update(&server->poll, line, &entry);
+    smol_time_line_add(line, &entry);
 }
 
 
@@ -1037,10 +1040,9 @@ static bool kissed(NtpServer *server, const char *code)
     if (strcmp(code, "RATE") == 0)
     {
         server->kisses_rate++;
-        if (((uint64_t)ntp.interval_s << (server->rate_shift + 1)) <= RATE_MAX_S)
-        {
-            server->rate_shift++;
-        }
+        uint32_t interval_s = server_interval_s(server);
+
+        server->rate_min_s = interval_s < RATE_MAX_S / 2U ? interval_s * 2U : RATE_MAX_S;
         server->good_since_rate = 0;
         server->next_poll_us = now_us() + (int64_t)server_interval_s(server) * 1000000;
         server->due = false;
@@ -1270,9 +1272,7 @@ static void start_checks_of(int index)
 static void handle_poll(int index, const NtpPollResult *poll)
 {
     NtpServer *server = &ntp.servers[index];
-    int64_t off_line_us = 0;
     EspClockSample sample;
-    bool joined;
 
     if (server->same_as != 0 && server->same_how == SAME_HOST)
     {
@@ -1322,10 +1322,10 @@ static void handle_poll(int index, const NtpPollResult *poll)
         return; // its sample is the other's, and set_aside has scheduled its check
     }
     start_checks_of(index);
-    if (server->rate_shift != 0 && ++server->good_since_rate >= RATE_EASE_POLLS)
+    if (server->rate_min_s != 0 && ++server->good_since_rate >= RATE_EASE_POLLS)
     {
-        // Answered at the slower rate for a while: try the next faster one.
-        server->rate_shift--;
+        // Answered at the slower rate for a while: the next faster one allowed.
+        server->rate_min_s = server->rate_min_s / 2U > POLL_MIN_S ? server->rate_min_s / 2U : 0U;
         server->good_since_rate = 0;
     }
     // ntp.asymmetry: the ESP's own end of every path; ntp offset: this
@@ -1342,13 +1342,8 @@ static void handle_poll(int index, const NtpPollResult *poll)
     server->measured_us = esp_clock_is_valid() ? against_clock(&sample) : 0;
     server->sample = sample;
     server->count++;
-    joined = add_to_stats(index, &sample, &off_line_us);
+    add_to_line(index, &sample);
     select_server(index);
-    if (joined && index == ntp.peer && esp_clock_status()->frequency_samples >= 2)
-    {
-        adapt_interval(off_line_us, sample.delay_us / 2 + (int64_t)NTP_STATS_PRECISION_US,
-                       server_stats[index].samples);
-    }
     schedule_next(server, true);
 }
 
@@ -1516,9 +1511,9 @@ static void build_report(const PpsEdge *edge)
     report->source = ntp_is_synced() ? SML_SOURCE_NTP : SML_SOURCE_ESP;
     if (ntp_is_synced())
     {
-        // LOCKED once the server followed has a full line (its frequency is
+        // LOCKED once the server followed has a settled line (its frequency is
         // known, not guessed from two or three samples).
-        bool mature = ntp.peer >= 0 ? server_stats[ntp.peer].samples >= NTP_STATS_MIN_SAMPLES
+        bool mature = ntp.peer >= 0 ? smol_time_line_settled(&server_lines[ntp.peer], now_us())
                                     : status->frequency_samples != 0;
 
         report->lock_state = status->frequency_samples != 0 && mature ? SML_LOCK_LOCKED
@@ -1538,7 +1533,7 @@ static void build_report(const PpsEdge *edge)
     report->pps_sequence = edge->sequence;
     report->last_update_utc = (uint32_t)(status->last_update_utc_us / 1000000);
     report->update_age_ms = age_ms > 65535 ? 65535 : (uint16_t)(age_ms < 0 ? 0 : age_ms);
-    report->update_interval_s = ntp.interval_s;
+    report->update_interval_s = followed_interval_s();
     report->round_trip_us = (uint32_t)status->last.delay_us;
     report->last_offset_us = (int32_t)status->last_error_us;
     // Positive: the ESP's clock runs fast.
@@ -1587,34 +1582,55 @@ static void start_poll(int index, const IPAddress *address)
 
 
 /*
- * The interval cut from old_s to new_s (ntp.interval lowered, or short
- * polls asked for): polls already scheduled under the old one would
- * otherwise stand (a day, say, after going to 128 s). Each one still to
- * come is brought in by the ratio of the two, so they keep their order and
- * spread rather than all falling due at once, and none is left further off
- * than its interval now; retries' back-off is capped at it.
+ * The longest interval changed (ntp.interval set, or short polls asked for). Cut,
+ * polls already scheduled would otherwise stand (a day, say, after going to
+ * 128 s). Each one still to come is brought in by the ratio of its server's
+ * interval now to before, so they keep their spread rather than all falling due at
+ * once, and none is left further off than its interval; retries' back-off is
+ * capped at it. Raised, nothing moves: each interval lengthens by its usual rule.
  */
-static void pull_polls_forward(uint32_t old_s, uint32_t new_s)
+static void set_longest_poll(uint32_t longest_s)
 {
+    uint32_t before_s[NTP_SLOTS];
     int64_t now = now_us();
 
+    if (longest_s == ntp.longest_s)
+    {
+        return;
+    }
+    for (int index = 0; index < NTP_SLOTS; index++)
+    {
+        before_s[index] = server_interval_s(&ntp.servers[index]);
+    }
+    ntp.longest_s = longest_s;
     for (int index = 0; index < NTP_SLOTS; index++)
     {
         NtpServer *server = &ntp.servers[index];
-        int64_t limit_us = (int64_t)server_interval_s(server) * 1000000;
+        uint32_t interval_s = server_interval_s(server);
+        int64_t limit_us = (int64_t)interval_s * 1000000;
         int64_t left_us = server->next_poll_us - now;
 
-        if (server->retry_s > ntp.interval_s)
+        if (interval_s >= before_s[index])
         {
-            server->retry_s = ntp.interval_s;
+            continue;
         }
+        server->retry_s = server->retry_s < interval_s ? server->retry_s : interval_s;
         if (server->refused || left_us <= 0)
         {
             continue; // a refusal's week stands; overdue ones are due anyway
         }
-        left_us = left_us * (int64_t)new_s / (int64_t)old_s;
+        left_us = left_us * (int64_t)interval_s / (int64_t)before_s[index];
         server->next_poll_us = now + (left_us < limit_us ? left_us : limit_us);
     }
+}
+
+
+// ntp.interval, or less while the temperature compensation wants short polls.
+static void update_longest_poll(void)
+{
+    uint32_t cap = short_polls_s(ntp.short_polls);
+
+    set_longest_poll(cap != 0 ? cap : ntp.max_interval_s);
 }
 
 
@@ -1623,17 +1639,8 @@ static void check_settings(void)
 {
     if (ntp.max_interval_s != user_prefs.fields.ntp.interval)
     {
-        uint32_t old_max_s = ntp.max_interval_s;
-
         ntp.max_interval_s = user_prefs.fields.ntp.interval;
-        if (ntp.interval_s > ntp.max_interval_s)
-        {
-            ntp.interval_s = ntp.max_interval_s;
-        }
-        if (ntp.max_interval_s < old_max_s)
-        {
-            pull_polls_forward(old_max_s, ntp.max_interval_s);
-        }
+        update_longest_poll();
     }
     for (int index = 0; index < NTP_SLOTS; index++)
     {
@@ -1809,8 +1816,7 @@ static void set_aside(int index, int other, SameHow how)
     server->count = 0;
     server->reach = 0;
     server->verdict = NTP_VERDICT_NONE;
-    ntp_stats_reset(&server_stats[index]);
-    ntp.distant[index] = 0;
+    reset_line(index);
     if (ntp.peer == index)
     {
         ntp.peer = -1;
@@ -1880,8 +1886,8 @@ static int next_due(void)
 
 
 // Short polls asked for (temp_comp.h): in at once, not from the next
-// adaptation, which could be an interval away. Their end needs nothing:
-// the interval lengthens from the next sample by the usual rule.
+// adaptation, which could be an interval away. After their end each
+// interval lengthens by the usual rule.
 static void short_polls_now(void)
 {
     TempCompPolls polls = temp_comp_short_polls(now_us());
@@ -1899,14 +1905,7 @@ static void short_polls_now(void)
         }
         ntp.short_polls = polls;
     }
-    if (cap != 0 && ntp.interval_s > cap)
-    {
-        uint32_t old_s = ntp.interval_s;
-
-        ntp.interval_s = cap;
-        ntp.poll_score = 0.0;
-        pull_polls_forward(old_s, cap);
-    }
+    update_longest_poll();
 }
 
 
@@ -2245,7 +2244,8 @@ static void print_us(Stream *output, int64_t us, bool plus)
 
 /*
  * Like chronyc sources: * the server followed, + one that agrees and is
- * combined with it, - one that agrees but is too far to combine, x one
+ * combined, - one that agrees but is not (not settled, or far worse than the best;
+ * the followed one may be left out so too: ntp tracking), x one
  * the others outvote (or, without a majority, do not vouch for), ? one
  * without a recent good sample. Reach is the last eight polls in octal, as
  * chronyc shows it (377: all good). Offset is the latest sample's, against
@@ -2282,7 +2282,7 @@ void ntp_print_sources(Stream *output, bool verbose)
                        index, server->host);
         if (server->count == 0)
         {
-            output->printf(" %2s %5lus %5o %6s %10s %10s", "-", (unsigned long)ntp.interval_s,
+            output->printf(" %2s %5lus %5o %6s %10s %10s", "-", (unsigned long)server_interval_s(server),
                            server->reach, "-", "-", "-");
             if (verbose)
             {
@@ -2294,7 +2294,7 @@ void ntp_print_sources(Stream *output, bool verbose)
             const EspClockSample *sample = latest(server);
 
             time_format_age(age, (uint32_t)((now - sample->local_us) / 1000000));
-            output->printf(" %2u %5lus %5o %6s", sample->stratum, (unsigned long)ntp.interval_s,
+            output->printf(" %2u %5lus %5o %6s", sample->stratum, (unsigned long)server_interval_s(server),
                            server->reach, age);
             print_us(output, server->measured_us, true);
             print_us(output, server->distance_us, false);
@@ -2355,9 +2355,9 @@ void ntp_print_sources(Stream *output, bool verbose)
                            (unsigned long)server->kisses_rate, (unsigned long)server->kisses_refused,
                            (unsigned long)server->kisses_other);
         }
-        if (server->rate_shift != 0)
+        if (server->rate_min_s != 0)
         {
-            output->printf("; polled every %lu s (RATE)", (unsigned long)server_interval_s(server));
+            output->printf("; at least %lu s between polls (RATE)", (unsigned long)server->rate_min_s);
         }
         if (server->refused)
         {
@@ -2388,43 +2388,51 @@ void ntp_print_sources(Stream *output, bool verbose)
 }
 
 
+// From the oldest sample in the line to the newest. The library has no call for
+// it, so this reads its private fields.
+static int64_t line_span_us(const SmolTimeLine *line)
+{
+    return line->used > 0 ? line->samples[line->held - 1].local_us -
+                                line->samples[line->held - line->used].local_us
+                          : 0;
+}
+
+
 /*
- * Like chronyc sourcestats: each server's line. Kept: samples in the line,
- * Runs: the runs among their residuals, Span: from the oldest in the line
- * to the latest, Freq: the line's slope as the ESP's frequency error
- * (+ = fast), Skew: its bound, Offset: the line now against the clock,
- * SD: the samples' spread about the line.
+ * Each server's line. Used: samples in the line, Span: from the oldest of them to
+ * the latest, Freq: the line's slope as the ESP's frequency error (+ = fast),
+ * Bound: how far off that may be for the samples' noise, Offset: the line now
+ * against the clock, Scatter: the typical error of one fast exchange about it.
  */
 void ntp_print_stats(Stream *output)
 {
     int64_t now = now_us();
 
-    output->printf("  # %-24s %4s %4s %6s %10s %10s %10s %10s\n", "Server", "Kept", "Runs", "Span",
-                   "Freq ppm", "Skew ppm", "Offset", "SD");
+    output->printf("  # %-24s %4s %6s %10s %10s %10s %10s\n", "Server", "Used", "Span", "Freq ppm",
+                   "Bound ppm", "Offset", "Scatter");
     for (int index = 0; index < NTP_SLOTS; index++)
     {
         const NtpServer *server = &ntp.servers[index];
-        const NtpStats *stats = &server_stats[index];
+        const SmolTimeLine *line = &server_lines[index];
         char span[TIME_AGE_TEXT];
 
-        if (!server->configured || stats->samples == 0)
+        if (!server->configured || server->count == 0)
         {
             continue;
         }
-        time_format_age(span, (uint32_t)(ntp_stats_span_us(stats) / 1000000));
-        output->printf("  %d %-24.24s %4u %4u %6s", index, server->host, stats->samples,
-                       stats->runs, span);
-        if (stats->fitted)
+        time_format_age(span, (uint32_t)(line_span_us(line) / 1000000));
+        output->printf("  %d %-24.24s %4d %6s", index, server->host, smol_time_line_samples(line), span);
+        if (has_line(index))
         {
-            output->printf(" %+10.3f %10.3f", -stats->frequency_ppb / 1000.0,
-                           stats->skew_ppb / 1000.0);
+            output->printf(" %+10.3f %10.3f", -smol_time_line_frequency_ppb(line) / 1000.0,
+                           smol_time_line_frequency_bound_ppb(line) / 1000.0);
         }
         else
         {
             output->printf(" %10s %10s", "-", "-");
         }
         print_us(output, esp_clock_is_valid() ? line_against_clock(index, now) : 0, true);
-        print_us(output, stats->fitted ? (int64_t)llround(stats->sd_us) : 0, false);
+        print_us(output, has_line(index) ? server->jitter_us : 0, false);
         output->printf("\n");
     }
 }
@@ -2464,9 +2472,10 @@ void ntp_print_tracking(Stream *output)
     }
     print_agreement(output);
     output->printf("\n");
-    if (ntp.selection.combined > 1)
+    if (ntp.selection.combined > 1 || (ntp.peer >= 0 && !ntp.selection.in_combined[ntp.peer]))
     {
-        output->printf("Combined:  %d servers, offset ", ntp.selection.combined);
+        output->printf("Combined:  %d server%s, offset ", ntp.selection.combined,
+                       ntp.selection.combined == 1 ? "" : "s");
         time_print_ns(output, ntp.selection.combined_offset_us * 1000);
         output->printf(" (the followed one's ");
         time_print_ns(output, ntp.servers[ntp.peer].offset_us * 1000);
@@ -2521,7 +2530,7 @@ void ntp_print_tracking(Stream *output)
     output->printf(" (%lu fast)\n", (unsigned long)status->fast_slews);
     TempCompPolls polls = temp_comp_short_polls(now_us());
 
-    output->printf("Interval:  %lu s (adaptive, at most %lu s", (unsigned long)ntp.interval_s,
+    output->printf("Interval:  %lu s (adaptive, at most %lu s", (unsigned long)followed_interval_s(),
                    (unsigned long)ntp.max_interval_s);
     if (polls != TEMP_COMP_POLLS_NORMAL)
     {

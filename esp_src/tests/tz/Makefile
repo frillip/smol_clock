@@ -1,7 +1,7 @@
 # The clock's side of the time zone and leap seconds: test_tz, the SML
 # adapters (tz_state.cpp, tz_leap.cpp); test_tzinfo, tzinfo.cpp and leap.cpp
 # with the network, the PIC and NVS played. The client core in src/tz/lib is
-# smol_tzinfo's and tested there; fixtures/ are its two answers. Run: make
+# SmolTzinfo's and tested there; fixtures/ are its two answers. Run: make
 CC ?= gcc
 CXX ?= g++
 SAN := -fsanitize=address,undefined -fno-omit-frame-pointer

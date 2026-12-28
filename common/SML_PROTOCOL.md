@@ -302,7 +302,7 @@ _ESP network time. ESP→PIC, 42 bytes._
 | 16 | pps_sequence | u32 | ESP PPS edge count |
 | 20 | last_update_utc | u32 | UTC of the last NTP exchange (`UPDATE_VALID`) |
 | 24 | update_age_ms | u16 | Age of that exchange; saturates as a matter of course with long poll intervals |
-| 26 | update_interval_s | u32 | NTP poll interval in use, s (adaptive on the ESP) |
+| 26 | update_interval_s | u32 | Poll interval of the server followed, s (adaptive on the ESP) |
 | 30 | round_trip_us | u32 | Last round trip, µs |
 | 34 | last_offset_us | i32 | Last NTP offset (estimated UTC minus ESP time), µs |
 | 38 | frequency_estimate_ppt | i32 | ESP clock frequency error, 10⁻¹² |

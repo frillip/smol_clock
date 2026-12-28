@@ -1,6 +1,6 @@
 /*
  * What assistance needs from the receiver, ahead of the ephemerides the ESP
- * will bring from smol_assist:
+ * will bring from SmolAssist:
  *
  *   ACK-aiding  CFG-NAVSPG-ACKAIDING read from the receiver's RAM layer when
  *               it is identified, set there if off, and read back. RAM only:

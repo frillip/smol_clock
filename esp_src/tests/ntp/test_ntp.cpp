@@ -404,13 +404,13 @@ int main(void)
         ntp_print_tracking(&out);
         CHECK(contains(out.out, "Combined:  3 servers"));
         // Steered by the servers' lines, the polls lengthening as the
-        // lines grow (chronyd's poll rule), from the shortest after learning.
+        // lines grow, from the shortest after learning.
         CHECK(contains(out.out, "the servers' lines") && esp_clock_status()->skew_ppb >= 0);
         CHECK(contains(out.out, "Interval:  256 s") || contains(out.out, "Interval:  512 s"));
         out.out.clear();
         ntp_print_stats(&out);
         printf("%s", out.out.c_str());
-        CHECK(contains(out.out, "Kept") && contains(out.out, "  1 s1.example") &&
+        CHECK(contains(out.out, "Scatter") && contains(out.out, "  1 s1.example") &&
               contains(out.out, "  3 s3.example"));
     }
     CHECK(fake[2].polls >= 4 && fake[3].polls >= 4);
@@ -731,7 +731,10 @@ int main(void)
             }
         }
         printf("  slewing 6 ms: bound under the true error in %d of 1500 seconds\n", under);
+        // Still the same one, too: its line's doubt meanwhile (its samples
+        // contradict each other) is not taken for agreeing with the other.
         CHECK(under == 0 && ntp_servers_disagree());
+        CHECK(contains(sources(), followed == 6 ? "* 1 " : "* 2 "));
         fake[followed].bias_us -= 6000;
         run_s(2000);
         // TIME-NTP's last update: the sample's own UTC, the true time then.
@@ -770,7 +773,7 @@ int main(void)
         pps_on = false;
     }
 
-    printf("Kiss-o'-death RATE: that server polled half as often, then eased back\n");
+    printf("Kiss-o'-death RATE: that server polled at most half as often, then eased back\n");
     {
         Stream out;
 
@@ -822,24 +825,26 @@ int main(void)
         CHECK(!contains(out.out, "REFUSED"));
     }
 
-    printf("ntp.interval lowered: polls already scheduled come in, in order\n");
+    printf("ntp.interval lowered: polls already scheduled come in, but no sooner than a server asked\n");
     {
         user_prefs.fields.ntp.interval = 86400;
         ntp_init();
-        run_s(600);
-        fake[5].kiss = "RATE"; // a long wait for server 2: 1024 s and up
-        run_s(1100);
-        fake[5].kiss = NULL;
+        run_s(3 * 86400); // both predict well: long intervals
+        uint32_t at_6 = fake[6].polls;
+        run_s(8000);
+        CHECK(fake[6].polls - at_6 <= 1);
         fake[5].kiss = "RATE";
-        run_s(2200);
+        ntp_resync();
+        run_s(30);
         fake[5].kiss = NULL;
-        Stream out;
-        ntp_print(&out, true);
+        CHECK(contains(console, "s5.example asks to be polled less often (RATE): every "));
         uint32_t at = fake[5].polls;
+        at_6 = fake[6].polls;
         user_prefs.fields.ntp.interval = 128;
         run_s(128 * 4 + 64);
-        printf("  after lowering to 128 s: %u polls of server 2 in 576 s\n", fake[5].polls - at);
-        CHECK(fake[5].polls > at);
+        printf("  after lowering to 128 s: %u polls of server 1 in 576 s, %u of server 2\n",
+               fake[6].polls - at_6, fake[5].polls - at);
+        CHECK(fake[6].polls - at_6 >= 4 && fake[5].polls == at);
         user_prefs.fields.ntp.interval = 512;
     }
 

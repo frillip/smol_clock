@@ -22,7 +22,7 @@
  *     correcting (SML_NTP_CORRECTING) until done: the PIC cannot follow it
  *     in any case, so it might as well be quick.
  *   - With an estimate from the caller (the servers' fitted lines,
- *     ntp_stats.h), the correction is that estimate's offset at the update
+ *     lib/smol_time_combine.h), the correction is that estimate's offset at the update
  *     against the model, and the frequency is the estimate's.
  *   - Without one, or before it knows the frequency: the sample's offset,
  *     and a least-squares line through the raw offsets of the latest
@@ -69,8 +69,7 @@
 #define ESP_CLOCK_DRIFT_MAX_PPB     2000
 #define ESP_CLOCK_DRIFT_YOUNG_PPB   20000 // the cap on the lines' skew + floor
 // A window fit of fewer samples is young too: its 3 x standard error + floor
-// capped at ESP_CLOCK_DRIFT_YOUNG_PPB, not ESP_CLOCK_DRIFT_MAX_PPB. As
-// NTP_STATS_MIN_SAMPLES (ntp.cpp checks they agree).
+// capped at ESP_CLOCK_DRIFT_YOUNG_PPB, not ESP_CLOCK_DRIFT_MAX_PPB.
 #define ESP_CLOCK_YOUNG_SAMPLES     6
 
 typedef struct

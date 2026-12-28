@@ -4,7 +4,7 @@
 /*
  * GNSS-ORBITS (SML, from the PIC) as client_c's AssistHeld: what the
  * receiver holds, for assist_plan. The clock's only link between SML and the
- * synced core in lib/ (smol_assist client_c, tools/sync_common.py), which
+ * synced core in lib/ (SmolAssist client_c, tools/sync_common.py), which
  * knows nothing of SML.
  */
 

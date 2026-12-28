@@ -1175,7 +1175,7 @@ static const Entry gnss_entries[] = {
 
 // ---- GNSS assistance ------------------------------------------------------------
 // Local: the PIC's own time and recorded position (gnss_aid.h there, its
-// setting). Remote: smol_assist's orbit data, sent by the ESP (assist.h).
+// setting). Remote: SmolAssist's orbit data, sent by the ESP (assist.h).
 
 static void bare_assist(Stream *output, bool verbose)
 {

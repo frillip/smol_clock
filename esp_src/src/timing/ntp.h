@@ -8,9 +8,9 @@
  * kept (the first record lwIP returns for each family, preferred family
  * first, the other if the first never answers), again only after two failed
  * polls, on network return, or weekly (resolve_if_needed in ntp.cpp), and
- * keeps its own reach and statistics: up to 16 samples and a weighted line
- * through them, as chronyd keeps them
- * (ntp_stats.h), so each path is judged on its own. They start again when
+ * keeps its own reach, up to 48 samples with a weighted line through the
+ * latest of them (lib/smol_time_line.h) and its own poll interval, so each path
+ * is judged on its own. They start again when
  * the server's address changes, or a sample is off its line by more than a
  * step. Two servers may resolve to the same address. The first good sample
  * of all sets the clock; after that, after every poll, each server's line
@@ -21,13 +21,12 @@
  * clock's own sample window (esp_clock_new_reference), which its
  * uncertainty, and its frequency before any server has a line, come from.
  *
- * Polling: each server at once when Wi-Fi comes up, then after 64, 128, 256 s while the
+ * Polling: each server at once when Wi-Fi comes up, then after 64, 128, 128 s while the
  * frequency is being learnt, then adaptively from 128 s up to ntp.interval
- * by chronyd's rule: longer while the followed server's line holds more
- * than 8 samples, shorter while the runs test keeps it shorter (the
- * crystal wandering) or a sample falls well off it; every server is polled
- * at that interval. A failed poll is retried after 60 s, doubling up to
- * the interval.
+ * (lib/smol_time_poll.h), each server at its own interval: it doubles after
+ * eight samples in a row that its line predicted, and falls to 128 s after three
+ * in a row that it did not (the crystal moving). A failed poll is retried after
+ * 60 s, doubling up to the interval.
  *
  * Each correction is slewed in by the clock model (esp_clock.h): gently,
  * over about two polls, so the ESP PPS moves slowly enough for the PIC to
@@ -64,7 +63,7 @@ void ntp_board_temperature(int32_t centic);
 bool ntp_set_asymmetry(int32_t us);
 // The same for one server's ntp offset (0 DHCP's, 1 to 4), its own samples.
 bool ntp_set_offset(int server, int32_t us);
-// The servers steering the clock (followed and combined), bit n for server
+// The servers steering the clock (those combined), bit n for server
 // n (0 DHCP's, 1 to 4 those set). 0 if none.
 uint8_t ntp_servers_in_use(void);
 // UTC now, whole seconds, if the clock is set.
@@ -97,7 +96,7 @@ bool ntp_servers_split(void);
 void ntp_print(Stream *output, bool verbose);
 // Every server, as chronyc sources; verbose adds ntp_print_stats.
 void ntp_print_sources(Stream *output, bool verbose);
-// Each server's fitted line, as chronyc sourcestats.
+// Each server's fitted line.
 void ntp_print_stats(Stream *output);
 // The server followed and the clock, as chronyc tracking.
 void ntp_print_tracking(Stream *output);

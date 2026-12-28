@@ -170,7 +170,7 @@ extern char user_prefs_tz_zone[TZ_ZONE_SIZE];
 // empty or "." or "..". Says nothing of whether the zone exists.
 bool user_prefs_tz_zone_valid(const char *name);
 
-// GNSS assistance from smol_assist (assist/assist.h): remote on or off, 1 or
+// GNSS assistance from SmolAssist (assist/assist.h): remote on or off, 1 or
 // 0, the server and the path. On by default, as tzinfo (proven on hardware
 // 2026-12-22: cold starts 12-17 s against 98 s). The PIC's own aiding (time
 // and position) is the PIC's setting. Stored under its own key.
