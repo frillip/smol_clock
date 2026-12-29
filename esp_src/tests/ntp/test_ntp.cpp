@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <vector>
 
 #include "../../src/console/console.h"
 #include "../../src/net/dhcp_ntp.h"
@@ -393,6 +394,7 @@ int main(void)
 {
     std::string table;
 
+    ntp_set_event_handler(ntp_print_event, NULL); // as setup() does
     user_prefs_set_string(user_prefs.fields.ntp.server, "s1.example");
     user_prefs.fields.ntp.interval = 1024;
     for (int n = 0; n < 10; n++)
@@ -677,6 +679,36 @@ int main(void)
         CHECK(contains(sources(), " 4 192.0.2.6") && !contains(sources(), " 1 "));
         run_s(6000); // the clock's own settings again
         CHECK(contains(sources(), " 1 192.0.2.6") && !contains(sources(), " 4 "));
+    }
+
+    printf("Events: a line of text each to the handler, whole on the console, or to nobody\n");
+    {
+        std::vector<std::string> events;
+        std::string name(90, 'n');
+        const auto keep = [](const char *text, void *context)
+        { static_cast<std::vector<std::string> *>(context)->push_back(text); };
+
+        ntp_set_event_handler(keep, &events);
+        console.clear();
+        user_prefs_set_string(user_prefs_ntp_server(2), name.c_str());
+        run_s(20); // no such name: the poll fails
+        CHECK(events.size() == 1 && events[0].find("poll of nnn") == 0 &&
+              contains(events[0], "failed (DNS lookup failed)") && !contains(events[0], "\n"));
+        CHECK(console.empty());
+        ntp_set_event_handler(NULL, NULL);
+        run_s(100); // fails again, unheard
+        CHECK(events.size() == 1 && console.empty());
+        ntp_set_event_handler(ntp_print_event, NULL);
+        run_s(300);
+        CHECK(contains(console, "Z NTP: poll of nnn") && console.back() == '\n');
+        std::string longest(NTP_EVENT_TEXT - 1, 'x');
+        console.clear();
+        ntp_print_event(longest.c_str(), NULL);
+        // Whole, with its newline, in console_printf()'s 256 bytes.
+        CHECK(console.size() < 256 && console.back() == '\n');
+        user_prefs_set_string(user_prefs_ntp_server(2), "");
+        run_s(1);
+        console.clear();
     }
 
     printf("A server with no line yet: its offset as measured, however the clock moves\n");

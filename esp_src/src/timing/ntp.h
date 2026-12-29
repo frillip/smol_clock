@@ -22,7 +22,7 @@
  * uncertainty, and its frequency before any server has a line, come from.
  *
  * It is configured by ntp_config.h's struct and says how it is in
- * ntp_status.h's: it reads no settings and prints no tables itself.
+ * ntp_status.h's: it reads no settings and prints nothing itself.
  *
  * Polling: each server at once when Wi-Fi comes up, then after 64, 128, 128 s while the
  * frequency is being learnt, then adaptively from 128 s up to ntp.interval
@@ -49,6 +49,14 @@
 #include "ntp_config.h"
 #include "ntp_status.h"
 
+// What happens in the client, a line of text for each event, no newline:
+// "following pool.example (192.0.2.10)". For a log or a console. Called from
+// within ntp_service() and the calls below, as it happens, so it should be
+// quick, and may ask for the time or a status but not configure. NULL for
+// none, as at first. Set it before ntp_init() to miss nothing.
+#define NTP_EVENT_TEXT 224 // the longest, with the NUL: longer ones are cut
+typedef void (*NtpEventHandler)(const char *text, void *context);
+void ntp_set_event_handler(NtpEventHandler handler, void *context);
 // Starts the client. False, and nothing started, if config is out of range
 // (ntp_config.h).
 bool ntp_init(const NtpConfig *config);

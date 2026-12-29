@@ -8,7 +8,6 @@
 #include <strings.h>
 #include <sys/time.h>
 
-#include "../console/console.h"
 #include "../net/dhcp_ntp.h"
 #include "../net/net_connect.h"
 #include "../util/time_text.h"
@@ -185,6 +184,8 @@ typedef struct
 } Ntp;
 
 static Ntp ntp;
+static NtpEventHandler event_handler;
+static void *event_context;
 // As last configured (ntp_configure), its names in config_hosts.
 static NtpConfig config;
 static char config_hosts[NTP_SERVERS][NTP_HOST_SIZE];
@@ -293,6 +294,13 @@ static void keep_config(const NtpConfig *wanted)
                  wanted->server[index] != NULL ? wanted->server[index] : "");
         config.server[index] = config_hosts[index];
     }
+}
+
+
+void ntp_set_event_handler(NtpEventHandler handler, void *context)
+{
+    event_handler = handler;
+    event_context = context;
 }
 
 
@@ -564,31 +572,21 @@ static const char *poll_failure(const NtpPollResult *poll)
 
 // ---- Samples and selection -----------------------------------------------------
 
-/*
- * An event to the console, led by the NTP clock's UTC time of day
- * ("12:34:56Z NTP: following ..."), so a session log can be lined up with
- * "ntp gnss -v"; "--:--:--Z" before the clock is set.
- */
+// An event, to whoever asked for them (ntp_set_event_handler).
 static void ntp_event(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static void ntp_event(const char *format, ...)
 {
-    char text[160];
+    char text[NTP_EVENT_TEXT];
     va_list args;
 
+    if (event_handler == NULL)
+    {
+        return;
+    }
     va_start(args, format);
     vsnprintf(text, sizeof(text), format, args);
     va_end(args);
-    if (esp_clock_is_valid())
-    {
-        uint32_t day_s = (uint32_t)((uint64_t)(esp_clock_utc_us(now_us()) / 1000000) % 86400U);
-
-        console_printf("%02u:%02u:%02uZ NTP: %s", (unsigned)(day_s / 3600U),
-                       (unsigned)(day_s / 60U % 60U), (unsigned)(day_s % 60U), text);
-    }
-    else
-    {
-        console_printf("--:--:--Z NTP: %s", text);
-    }
+    event_handler(text, event_context);
 }
 
 
@@ -749,12 +747,12 @@ static void apply(int index)
         if (status->steps == 1)
         {
             // The first: nothing before it to have stepped from.
-            ntp_event("clock set from %s\n", server_text(server, name));
+            ntp_event("clock set from %s", server_text(server, name));
         }
         else
         {
             time_format_ns(step, status->last_correction_us * 1000, true);
-            ntp_event("clock stepped by %s from %s (%u steps)\n", step,
+            ntp_event("clock stepped by %s from %s (%u steps)", step,
                            server_text(server, name), (unsigned)status->steps);
         }
         start_pps();
@@ -764,7 +762,7 @@ static void apply(int index)
         char slew[TIME_NS_TEXT];
 
         time_format_ns(slew, status->slew_us * 1000, true);
-        ntp_event("correcting %s at %d ppm\n", slew, ESP_CLOCK_FAST_SLEW_PPM);
+        ntp_event("correcting %s at %d ppm", slew, ESP_CLOCK_FAST_SLEW_PPM);
     }
 }
 
@@ -861,11 +859,11 @@ static void select_server(int fresh)
     {
         char name[NTP_SERVER_TEXT];
 
-        ntp_event("following %s\n", server_text(&ntp.servers[ntp.peer], name));
+        ntp_event("following %s", server_text(&ntp.servers[ntp.peer], name));
     }
     else if (ntp.peer < 0 && previous >= 0)
     {
-        ntp_event("no server usable, coasting\n");
+        ntp_event("no server usable, coasting");
     }
     if (ntp.peer >= 0)
     {
@@ -876,7 +874,7 @@ static void select_server(int fresh)
     if (disagree != ntp.disagree)
     {
         ntp.disagree = disagree;
-        ntp_event(disagree ? "servers DISAGREE, no majority\n" : "servers agree\n");
+        ntp_event(disagree ? "servers DISAGREE, no majority" : "servers agree");
     }
     note_split();
 }
@@ -953,12 +951,12 @@ static void note_split(void)
     ntp.split = now;
     if (now)
     {
-        ntp_event("servers SPLIT: %d others agree %+.3f ms from the clock; bound widened\n",
+        ntp_event("servers SPLIT: %d others agree %+.3f ms from the clock; bound widened",
                   ntp.split_count, (double)ntp.split_gap_us / 1000.0);
     }
     else
     {
-        ntp_event("servers no longer split\n");
+        ntp_event("servers no longer split");
     }
 }
 
@@ -1001,7 +999,7 @@ static void note_combined(void)
                                          used != 0 ? ", " : "", index);
             }
         }
-        ntp_event("combining %s%s\n", list, ntp.selection.combined == 1 ? " alone" : "");
+        ntp_event("combining %s%s", list, ntp.selection.combined == 1 ? " alone" : "");
     }
 }
 
@@ -1083,7 +1081,7 @@ static bool kissed(NtpServer *server, const char *code)
         server->good_since_rate = 0;
         server->next_poll_us = now_us() + (int64_t)server_interval_s(server) * 1000000;
         server->due = false;
-        ntp_event("%s asks to be polled less often (RATE): every %lu s\n", server->host,
+        ntp_event("%s asks to be polled less often (RATE): every %lu s", server->host,
                   (unsigned long)server_interval_s(server));
         return true;
     }
@@ -1095,7 +1093,7 @@ static bool kissed(NtpServer *server, const char *code)
         server->next_poll_us = now_us() + (int64_t)NTP_REFRESH_S * 1000000;
         server->due = false;
         ntp_event("%s refuses to serve (%s): not polled again for a week, or until its "
-                  "setting changes, the network returns or ntp sync\n",
+                  "setting changes, the network returns or ntp sync",
                   server->host, code);
         return true;
     }
@@ -1195,7 +1193,7 @@ static void release_same_host(int index, const char *why)
 {
     NtpServer *server = &ntp.servers[index];
 
-    ntp_event("server %d is no longer taken for the same host as server %d: %s\n", index,
+    ntp_event("server %d is no longer taken for the same host as server %d: %s", index,
               server->same_as - 1, why);
     server->same_as = 0;
     server->twin = 0;
@@ -1337,7 +1335,7 @@ static void handle_poll(int index, const NtpPollResult *poll)
             select_server(-1);
             return;
         }
-        ntp_event("poll of %s failed (%s%s%s)\n", server->host, poll_failure(poll),
+        ntp_event("poll of %s failed (%s%s%s)", server->host, poll_failure(poll),
                   poll->kiss[0] != '\0' ? " " : "", poll->kiss);
         schedule_next(server, false);
         if (!reachable(index, now_us()))
@@ -1645,7 +1643,7 @@ static void take_result(bool network_up)
     {
         server->target++;
         server->fallbacks++;
-        ntp_event("no reply from %s, trying %s\n", poll.address,
+        ntp_event("no reply from %s, trying %s", poll.address,
                        server->targets[server->target].toString().c_str());
         start_poll(index, &server->targets[server->target]);
         return;
@@ -1796,12 +1794,12 @@ static void set_aside(int index, int other, SameHow how)
         server->aside_at = server->targets[server->target];
         schedule_check(server);
         ntp_event("%s is the same host as server %d (its replies match): not used, checked "
-                  "every %u h\n",
+                  "every %u h",
                   server_text(server, name), other, SAME_HOST_CHECK_S / 3600U);
     }
     else
     {
-        ntp_event("%s is the same address as server %d: not polled\n", server_text(server, name),
+        ntp_event("%s is the same address as server %d: not polled", server_text(server, name),
                   other);
     }
     // Any set aside as this one's host: found again against the one kept.
@@ -1810,7 +1808,7 @@ static void set_aside(int index, int other, SameHow how)
     {
         // One path, two corrections: server other's is the one used. Not
         // carried over, so which applies never depends on what DHCP offers.
-        ntp_event("server %d's offset %+ld us is not used: server %d's (%+ld us) is\n", index,
+        ntp_event("server %d's offset %+ld us is not used: server %d's (%+ld us) is", index,
                   (long)config.offset_us[index], other, (long)config.offset_us[other]);
     }
 }
@@ -1862,11 +1860,11 @@ static void short_polls_now(void)
     {
         if (polls != TEMP_COMP_POLLS_NORMAL)
         {
-            ntp_event("short polls: %s, %lu s\n", temp_comp_polls_name(polls), (unsigned long)cap);
+            ntp_event("short polls: %s, %lu s", temp_comp_polls_name(polls), (unsigned long)cap);
         }
         else
         {
-            ntp_event("short polls end\n");
+            ntp_event("short polls end");
         }
         ntp.short_polls = polls;
     }
@@ -1880,7 +1878,7 @@ bool ntp_take_learnt(int32_t *ppb_per_c, int32_t *estimates)
     {
         return false;
     }
-    ntp_event("crystal %+ld ppb/C learnt (%ld estimates)\n", (long)*ppb_per_c, (long)*estimates);
+    ntp_event("crystal %+ld ppb/C learnt (%ld estimates)", (long)*ppb_per_c, (long)*estimates);
     return true;
 }
 
@@ -2018,7 +2016,7 @@ static void poll_now(int index)
     }
     if (server->same_as != 0 && server->same_how == SAME_ADDRESS)
     {
-        ntp_event("server %d is no longer the same address as server %d\n", index,
+        ntp_event("server %d is no longer the same address as server %d", index,
                   server->same_as - 1);
         server->same_as = 0;
     }

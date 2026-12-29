@@ -24,6 +24,7 @@
 #include "src/board.h"
 #include "src/console/commands.h"
 #include "src/console/console.h"
+#include "src/console/ntp_print.h"
 #include "src/net/app_image.h"
 #include "src/net/net_status.h"
 #include "src/net/net_task.h"
@@ -75,6 +76,7 @@ void setup()
     pic_boot_init(&Serial);
     wifi_link_init(&Serial);
     telnet_init(&Serial);
+    ntp_set_event_handler(ntp_print_event, NULL);
     if (!ntp_settings_init())
     {
         Serial.print("NTP: settings out of range, NOT STARTED\n");

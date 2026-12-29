@@ -6,6 +6,7 @@
 #include "../timing/ntp.h"
 #include "../timing/pps.h"
 #include "../util/time_text.h"
+#include "console.h"
 
 // How the servers stand together, after "; ": nothing with only one.
 static void print_agreement(Stream *output, const NtpStatus *ntp)
@@ -434,5 +435,24 @@ void ntp_print(Stream *output, bool verbose)
         output->printf("Last edge: UTC + ");
         time_print_ns(output, ntp.last_edge_phase_ns);
         output->printf("\n");
+    }
+}
+
+
+void ntp_print_event(const char *text, void *context)
+{
+    uint32_t utc;
+
+    (void)context;
+    if (ntp_utc_now(&utc))
+    {
+        uint32_t day_s = utc % 86400U;
+
+        console_printf("%02u:%02u:%02uZ NTP: %s\n", (unsigned)(day_s / 3600U),
+                       (unsigned)(day_s / 60U % 60U), (unsigned)(day_s % 60U), text);
+    }
+    else
+    {
+        console_printf("--:--:--Z NTP: %s\n", text);
     }
 }

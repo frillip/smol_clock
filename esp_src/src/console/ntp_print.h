@@ -1,6 +1,6 @@
 /*
  * The NTP client's status (timing/ntp_status.h) on the console: the ntp
- * commands' tables, and its lines in the status.
+ * commands' tables, its lines in the status, and its events.
  */
 #ifndef NTP_PRINT_H
 #define NTP_PRINT_H
@@ -15,5 +15,10 @@ void ntp_print_sources(Stream *output, bool verbose);
 void ntp_print_stats(Stream *output);
 // The server followed and the clock, as chronyc tracking.
 void ntp_print_tracking(Stream *output);
+
+// The client's events (ntp_set_event_handler) to the console, led by the NTP
+// clock's UTC time of day ("12:34:56Z NTP: following ..."), so a session log
+// can be lined up with "ntp gnss -v"; "--:--:--Z" before the clock is set.
+void ntp_print_event(const char *text, void *context);
 
 #endif // NTP_PRINT_H
