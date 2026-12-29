@@ -18,6 +18,7 @@
 #include "../../src/pic/pic_boot.h"
 #include "../../src/pic/pic_link.h"
 #include "../../src/pic/pic_report.h"
+#include "../../src/settings/ntp_settings.h"
 #include "../../src/settings/user_prefs.h"
 #include "../../src/timing/ntp.h"
 #include "../../src/timing/pps.h"
@@ -321,16 +322,9 @@ const char *user_prefs_ntp_dhcp_name(int32_t mode)
     return mode == NTP_DHCP_DISABLED ? "disable" : mode == NTP_DHCP_PREFERRED ? "prefer" : "enable";
 }
 int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
-bool ntp_set_offset(int server, int32_t us)
+bool ntp_settings_apply(void)
 {
-    called("ntp-offset");
-    user_prefs_ntp_offset_us[server] = us;
-    return true;
-}
-bool ntp_set_asymmetry(int32_t us)
-{
-    called("ntp-asymmetry");
-    user_prefs_ntp_asymmetry_us = us;
+    called("ntp-settings");
     return true;
 }
 

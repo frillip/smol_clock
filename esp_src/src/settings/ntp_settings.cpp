@@ -1,0 +1,77 @@
+#include "ntp_settings.h"
+
+#include <esp_timer.h>
+
+#include "../timing/ntp.h"
+#include "user_prefs.h"
+
+#define LEARNT_SAVE_US (3600LL * 1000000)
+
+static_assert(NTP_HOST_SIZE >= USER_PREFS_STORED_STRING_SIZE, "a stored name fits the client");
+
+static void config_from_settings(NtpConfig *config)
+{
+    *config = NtpConfig();
+    for (int index = 0; index < NTP_SERVERS; index++)
+    {
+        config->server[index] = user_prefs_ntp_server(index);
+    }
+    config->dhcp = (NtpDhcpMode)user_prefs_ntp_dhcp;
+    config->interval_s = user_prefs.fields.ntp.interval;
+    config->asymmetry_us = user_prefs_ntp_asymmetry_us;
+    for (int server = 0; server <= NTP_SERVERS; server++)
+    {
+        config->offset_us[server] = user_prefs_ntp_offset_us[server];
+    }
+    config->temp_comp = user_prefs_esp_tcomp.enabled != 0;
+    config->temp_comp_ppb_per_c = user_prefs_esp_tcomp.set_ppb_per_c;
+    config->temp_comp_learnt_ppb_per_c = user_prefs_esp_tcomp.learnt_ppb_per_c;
+    config->temp_comp_learnt_estimates = user_prefs_esp_tcomp.learnt_estimates;
+}
+
+bool ntp_settings_init(void)
+{
+    NtpConfig config;
+
+    config_from_settings(&config);
+    return ntp_init(&config);
+}
+
+bool ntp_settings_apply(void)
+{
+    NtpConfig config;
+
+    config_from_settings(&config);
+    return ntp_configure(&config);
+}
+
+static void keep_learnt(void)
+{
+    static int64_t saved_us;
+    static bool pending;
+    int64_t now = esp_timer_get_time();
+    int32_t ppb_per_c, estimates;
+
+    if (ntp_take_learnt(&ppb_per_c, &estimates))
+    {
+        user_prefs_esp_tcomp.learnt_ppb_per_c = ppb_per_c;
+        user_prefs_esp_tcomp.learnt_estimates = estimates;
+        pending = true;
+        if (estimates == 1)
+        {
+            saved_us = now - LEARNT_SAVE_US;
+        }
+    }
+    if (pending && now - saved_us >= LEARNT_SAVE_US)
+    {
+        user_prefs_save_tcomp_learnt();
+        saved_us = now;
+        pending = false;
+    }
+}
+
+void ntp_settings_service(void)
+{
+    ntp_settings_apply();
+    keep_learnt();
+}

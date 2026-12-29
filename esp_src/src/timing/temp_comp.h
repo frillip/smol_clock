@@ -62,7 +62,7 @@
  * from the default (the first) or from what was learnt by the estimate's
  * difference over n (up to TEMP_COMP_LEARN_WEIGHT), at most
  * TEMP_COMP_LEARN_STEP_PPB a time, so no one window carries it far. Kept in
- * NVS (ntp.cpp). Learning goes on after; a change of followed server, or
+ * NVS (ntp_settings.cpp). Learning goes on after; a change of followed server, or
  * the temperature lost, starts the window again.
  *
  * Short polls (ntp.cpp), from temp_comp_short_polls(): more samples through

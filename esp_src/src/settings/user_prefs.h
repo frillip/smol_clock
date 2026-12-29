@@ -16,6 +16,8 @@
 #include <Arduino.h>
 #include <stdint.h>
 
+#include "../timing/ntp_config.h" // NTP_SERVERS, the limits, NtpDhcpMode
+
 // "SMOL". Settings saved under any other header, including V2's and up to
 // 0.3.0's (0xC0FFEEEE), are not taken: the clock starts from its defaults.
 #define USER_PREFS_HEADER_VALUE       0x534D4F4CUL
@@ -34,14 +36,11 @@
 // 48-byte request every 32 s on average. Server 1 is always set; 2 to 4
 // are optional (empty). The defaults, one per server, "" for none: three
 // independent sources, so that one going wrong is outvoted.
-#define NTP_SERVERS 4
 #define NTP_SERVER_DEFAULTS                                                \
     {                                                                      \
         "rubidium.darksky.io", "time.cloudflare.com", "ntp1.npl.co.uk", "" \
     }
 #define NTP_INTERVAL_DEFAULT 512
-#define NTP_INTERVAL_MIN     128
-#define NTP_INTERVAL_MAX     86400
 
 // Remote tzinfo (protocol v1). gnss_accuracy is the number of decimal places
 // of the coordinates sent (0: 111 km ... 6: 11 cm), or -1 to send none, in
@@ -123,7 +122,6 @@ static_assert(sizeof(UserPrefs) == 652, "the stored layout must not change");
 // same for every server; a path's own asymmetry it cannot fix. Stored under
 // its own key, so the layouts above do not change.
 #define NTP_ASYMMETRY_DEFAULT_US 0
-#define NTP_ASYMMETRY_MAX_US     10000
 
 // NTP: a correction for one server's path, as chronyd's "offset" on its
 // server line, us, added to that server's samples on top of ntp.asymmetry:
@@ -132,7 +130,6 @@ static_assert(sizeof(UserPrefs) == 652, "the stored layout must not change");
 // us (a slow uplink's queue puts the clock ahead). Indexed by server
 // number, 0 DHCP's; a new host for a server clears its offset. Stored
 // under its own key.
-#define NTP_OFFSET_MAX_US 10000
 
 // The ESP crystal's temperature compensation (timing/temp_comp.h): on or
 // off; a coefficient set by hand, ppb/C (+ = the crystal runs fast when
@@ -152,12 +149,6 @@ typedef struct
 // others) or preferred (followed alone while it agrees with the others, as
 // chronyd's prefer). Enabled by default: a router's own NTP server is
 // usually the nearest there is. Stored under its own key.
-typedef enum
-{
-    NTP_DHCP_DISABLED = 0,
-    NTP_DHCP_ENABLED = 1,
-    NTP_DHCP_PREFERRED = 2,
-} NtpDhcpMode;
 #define NTP_DHCP_DEFAULT NTP_DHCP_ENABLED
 
 // tzinfo: a zone pinned by name (IANA, as "Europe/London"), looked up with

@@ -11,6 +11,7 @@
 #include "../../src/console/console.h"
 #include "../../src/net/dhcp_ntp.h"
 #include "../../src/net/net_connect.h"
+#include "../../src/settings/ntp_settings.h"
 #include "../../src/settings/user_prefs.h"
 #include "../../src/timing/esp_clock.h"
 #include "../../src/timing/ntp.h"
@@ -311,6 +312,7 @@ static void run_s(int seconds)
     {
         fake_now_us += 1000000;
         fake_millis += 1000;
+        ntp_settings_service(); // as loop() does
         ntp_service(true);
         ntp_service(true); // the result, taken
     }
@@ -332,6 +334,35 @@ static uint32_t all_polls(void)
 static bool contains(const std::string &text, const char *part)
 {
     return text.find(part) != std::string::npos;
+}
+
+
+// As the commands set them. False if the client refuses, the setting put back.
+static bool set_asymmetry(int32_t us)
+{
+    int32_t before = user_prefs_ntp_asymmetry_us;
+
+    user_prefs_ntp_asymmetry_us = us;
+    if (ntp_settings_apply())
+    {
+        return true;
+    }
+    user_prefs_ntp_asymmetry_us = before;
+    return false;
+}
+
+
+static bool set_offset(int server, int32_t us)
+{
+    int32_t before = user_prefs_ntp_offset_us[server];
+
+    user_prefs_ntp_offset_us[server] = us;
+    if (ntp_settings_apply())
+    {
+        return true;
+    }
+    user_prefs_ntp_offset_us[server] = before;
+    return false;
 }
 
 
@@ -370,7 +401,7 @@ int main(void)
     fake[1].bias_us = 300;
 
     printf("One server sets the clock\n");
-    ntp_init();
+    ntp_settings_init();
     run_s(3);
     CHECK(fake[1].polls == 1 && esp_clock_is_valid() && magnitude(error_us() - 300) < 10);
     CHECK(contains(console, "NTP: clock set from s1.example (192.0.2.1)"));
@@ -521,7 +552,7 @@ int main(void)
     }
     user_prefs_set_string(user_prefs.fields.ntp.server, "192.0.2.6");
     console.clear();
-    ntp_init();
+    ntp_settings_init();
     run_s(3);
     CHECK(contains(console, "Z NTP: clock set from 192.0.2.6\n"));
     {
@@ -581,8 +612,8 @@ int main(void)
 
         run_s(2000);
         before = error_us();
-        CHECK(ntp_set_asymmetry(300) && user_prefs_ntp_asymmetry_us == 300);
-        CHECK(!ntp_set_asymmetry(NTP_ASYMMETRY_MAX_US + 1) && user_prefs_ntp_asymmetry_us == 300);
+        CHECK(set_asymmetry(300) && user_prefs_ntp_asymmetry_us == 300);
+        CHECK(!set_asymmetry(NTP_ASYMMETRY_MAX_US + 1) && user_prefs_ntp_asymmetry_us == 300);
         run_s(3000);
         printf("  clock error %+lld us before, %+lld us after +300\n", (long long)before,
                (long long)error_us());
@@ -590,7 +621,60 @@ int main(void)
         ntp_print(&out, true);
         CHECK(!contains(out.out, "statistics restarted 1 times") ||
               contains(out.out, "pool.example")); // only the pool's earlier restart
-        ntp_set_asymmetry(0);
+        set_asymmetry(0);
+    }
+
+    printf("Corrections put back as defaults does, in the settings alone: the kept samples too\n");
+    {
+        int64_t before;
+        uint32_t changes;
+
+        run_s(6000);
+        before = error_us();
+        CHECK(set_asymmetry(2000));
+        run_s(6000);
+        changes = ntp_reference_changes();
+        user_prefs_ntp_asymmetry_us = 0; // user_prefs_reset()
+        run_s(1);
+        CHECK(ntp_reference_changes() == changes + 1);
+        run_s(9000);
+        printf("  clock error %+lld us before, %+lld us after\n", (long long)before,
+               (long long)error_us());
+        CHECK(magnitude(error_us() - before) < 75);
+        changes = ntp_reference_changes();
+        CHECK(set_asymmetry(0) && ntp_reference_changes() == changes); // the same again
+    }
+
+    printf("A configuration: names copied, out of range refused whole\n");
+    {
+        char name[NTP_HOST_SIZE + 1];
+        NtpConfig wanted = NtpConfig();
+
+        user_prefs.fields.ntp.interval = NTP_INTERVAL_MIN - 1;
+        CHECK(!set_asymmetry(50));
+        user_prefs.fields.ntp.interval = NTP_INTERVAL_MAX + 1;
+        CHECK(!set_asymmetry(50));
+        user_prefs.fields.ntp.interval = 1024;
+        run_s(1);
+        Stream out;
+        ntp_print_tracking(&out);
+        CHECK(contains(out.out, "Asymmetry: +0 us")); // nothing taken of those refused
+        CHECK(!set_asymmetry(-NTP_ASYMMETRY_MAX_US - 1) && !set_offset(0, -NTP_OFFSET_MAX_US - 1));
+
+        wanted.interval_s = 1024;
+        wanted.temp_comp_ppb_per_c = TEMP_COMP_NOT_SET;
+        memset(name, 'a', sizeof name);
+        name[NTP_HOST_SIZE] = '\0';
+        wanted.server[3] = name; // one too long; the rest NULL, no servers
+        CHECK(!ntp_configure(&wanted) && !ntp_init(&wanted));
+        CHECK(contains(sources(), " 1 192.0.2.6")); // as it was
+        snprintf(name, sizeof name, "192.0.2.6");
+        CHECK(ntp_configure(&wanted));
+        memset(name, 'b', NTP_HOST_SIZE); // the caller's string, used for something else
+        ntp_service(true);
+        CHECK(contains(sources(), " 4 192.0.2.6") && !contains(sources(), " 1 "));
+        run_s(6000); // the clock's own settings again
+        CHECK(contains(sources(), " 1 192.0.2.6") && !contains(sources(), " 4 "));
     }
 
     printf("ntp offset: each server's own samples moved, the clock with them\n");
@@ -601,22 +685,21 @@ int main(void)
         before = error_us();
         for (int server = 0; server <= NTP_SERVERS; server++)
         {
-            CHECK(ntp_set_offset(server, 300) && user_prefs_ntp_offset_us[server] == 300);
+            CHECK(set_offset(server, 300) && user_prefs_ntp_offset_us[server] == 300);
         }
-        CHECK(!ntp_set_offset(1, NTP_OFFSET_MAX_US + 1) && user_prefs_ntp_offset_us[1] == 300);
-        CHECK(!ntp_set_offset(NTP_SERVERS + 1, 0));
-        ntp_set_offset(2, -120);
+        CHECK(!set_offset(1, NTP_OFFSET_MAX_US + 1) && user_prefs_ntp_offset_us[1] == 300);
+        set_offset(2, -120);
         Stream out;
         ntp_print_tracking(&out);
         CHECK(contains(out.out, "Asymmetry: +0 us, server 0 +300 us, server 1 +300 us, server 2 -120 us"));
-        ntp_set_offset(2, 300);
+        set_offset(2, 300);
         run_s(6000);
         printf("  clock error %+lld us before, %+lld us after +300 on each\n", (long long)before,
                (long long)error_us());
         CHECK(magnitude(error_us() - (before + 300)) < 75);
         for (int server = 0; server <= NTP_SERVERS; server++)
         {
-            ntp_set_offset(server, 0);
+            set_offset(server, 0);
         }
     }
 
@@ -629,7 +712,7 @@ int main(void)
     fake[7] = (FakeServer){true, 0, 2000, 0, NULL, 0, 0};
     fake[8] = (FakeServer){true, 0, 2000, 0, NULL, 0, 0};
     pool_lookups = 0;
-    ntp_init();
+    ntp_settings_init();
     run_s(3000);
     CHECK(esp_clock_window_samples() == ESP_CLOCK_WINDOW);
     fake[7].answers = false; // its first address, kept until it fails
@@ -649,7 +732,7 @@ int main(void)
     fake[6] = (FakeServer){true, 0, 2000, 0, NULL, 0, 0};
     user_prefs_set_string(user_prefs.fields.ntp.server, "192.0.2.6");
     user_prefs_set_string(user_prefs_ntp_server(1), "s6.example");
-    ntp_init();
+    ntp_settings_init();
     console.clear();
     run_s(1500);
     {
@@ -764,7 +847,7 @@ int main(void)
         SML_TIME_NTP_PAYLOAD report;
 
         user_prefs_set_string(user_prefs_ntp_server(1), "");
-        ntp_init();
+        ntp_settings_init();
         run_s(10);
         CHECK(ntp_take_report(&report) && report.lock_state == SML_LOCK_ACQUIRING);
         CHECK(esp_clock_drift_ppb() == 50000); // no frequency yet
@@ -789,7 +872,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(1), "s5.example");
         fake[5] = (FakeServer){true, 0, 2000, 0, NULL, 0, 0};
         fake[6] = (FakeServer){true, 0, 2000, 0, NULL, 0, 0};
-        ntp_init();
+        ntp_settings_init();
         run_s(3000);
         uint32_t before = fake[5].polls;
         fake[5].kiss = "RATE";
@@ -837,7 +920,7 @@ int main(void)
     printf("ntp.interval lowered: polls already scheduled come in, but no sooner than a server asked\n");
     {
         user_prefs.fields.ntp.interval = 86400;
-        ntp_init();
+        ntp_settings_init();
         run_s(3 * 86400); // both predict well: long intervals
         uint32_t at_6 = fake[6].polls;
         run_s(8000);
@@ -864,7 +947,7 @@ int main(void)
         fake[5] = (FakeServer){true, 0, 2000, 0, NULL, 0, 0};
         fake[6] = (FakeServer){true, 5000000, 2000, 0, NULL, 0, 0}; // 5 s off
         user_prefs_set_string(user_prefs_ntp_server(1), "s6.example");
-        ntp_init();
+        ntp_settings_init();
         user_prefs_set_string(user_prefs_ntp_server(1), "s5.example");
         user_prefs_set_string(user_prefs_ntp_server(2), "s6.example");
         pps_on = true;
@@ -885,7 +968,7 @@ int main(void)
         user_prefs_esp_tcomp.learnt_ppb_per_c = -190; // learnt: no start's short polls
         user_prefs_esp_tcomp.learnt_estimates = 3;
         user_prefs.fields.ntp.interval = 1024;
-                ntp_init();
+                ntp_settings_init();
         run_s(4 * 3600);
         Stream before;
         ntp_print_tracking(&before);
@@ -924,7 +1007,7 @@ int main(void)
 
         printf("  Not learnt yet: 128 s\n");
         user_prefs_esp_tcomp.learnt_estimates = 1;
-        ntp_init();
+        ntp_settings_init();
         run_s(4 * 3600);
         console.clear();
         for (int t = 0; t < 1200; t += 5)
@@ -991,7 +1074,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(1), "s6.example");
         user_prefs_set_string(user_prefs_ntp_server(2), "s7.example");
         user_prefs_set_string(user_prefs_ntp_server(3), "");
-        ntp_init();
+        ntp_settings_init();
         console.clear();
         run_s(4000);
         table = sources();
@@ -1046,7 +1129,7 @@ int main(void)
         }
         fake[5].host = fake[6].host = 1;
         fake[5].reference_period_s = fake[6].reference_period_s = 1;
-        ntp_init();
+        ntp_settings_init();
         console.clear();
         run_s(4 * 3600);
         CHECK(!contains(sources(), "= 2") && !contains(console, "same host"));
@@ -1059,7 +1142,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(1), "pool.example");
         user_prefs_set_string(user_prefs_ntp_server(2), "");
         pool_lookups = 0;
-        ntp_init();
+        ntp_settings_init();
         run_s(4000);
         CHECK(contains(sources(), "= 2 pool.example") &&
               contains(sources(), "192.0.2.7, same host as server 1\n"));
@@ -1074,7 +1157,7 @@ int main(void)
         user_prefs_set_string(user_prefs.fields.ntp.server, "pool.example");
         user_prefs_set_string(user_prefs_ntp_server(1), "s9.example");
         pool_lookups = 0;
-        ntp_init();
+        ntp_settings_init();
         run_s(4000);
         CHECK(contains(sources(), "= 2 s9.example") &&
               contains(sources(), "192.0.2.9, same host as server 1\n"));
@@ -1087,7 +1170,7 @@ int main(void)
         user_prefs_set_string(user_prefs.fields.ntp.server, "s5.example");
         user_prefs_set_string(user_prefs_ntp_server(1), "s6.example");
         fake[5].reference_period_s = fake[6].reference_period_s = 1024;
-        ntp_init();
+        ntp_settings_init();
         run_s(4000);
 
         printf("  Three servers one host: both higher numbers set aside, as server 1's\n");
@@ -1100,7 +1183,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(1), "s6.example");
         user_prefs_set_string(user_prefs_ntp_server(2), "s7.example");
         user_prefs_set_string(user_prefs_ntp_server(3), "s8.example");
-        ntp_init();
+        ntp_settings_init();
         console.clear();
         run_s(6000);
         table = sources();
@@ -1125,7 +1208,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(1), "s6.example");
         user_prefs_set_string(user_prefs_ntp_server(2), "s7.example");
         user_prefs_set_string(user_prefs_ntp_server(3), "s8.example");
-        ntp_init();
+        ntp_settings_init();
         console.clear();
         run_s(6000);
         table = sources();
@@ -1148,7 +1231,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(3), "");
         fake[5].host = fake[6].host = 1;
         run_s(5);
-        ntp_init();
+        ntp_settings_init();
         run_s(4000);
 
         printf("  Server 1 changed: the one set aside as its host polled again\n");
@@ -1173,7 +1256,7 @@ int main(void)
             user_prefs_set_string(user_prefs_ntp_server(n), "");
         }
         lookup_hold = true;
-        ntp_init();
+        ntp_settings_init();
         run_s(30);
         // A slow lookup holds back only this server's poll, not the loop.
         CHECK(lookup_pending && fake[5].polls == 0);
@@ -1215,7 +1298,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(1), "s2.example");
         user_prefs_set_string(user_prefs_ntp_server(2), "s3.example");
         user_prefs_set_string(user_prefs_ntp_server(3), "s4.example");
-        ntp_init();
+        ntp_settings_init();
         run_s(4000);
         CHECK(contains(sources(), "* 1 s1.example") && !ntp_servers_split());
         // Its reference lost: it carries on, claiming as little error as before.

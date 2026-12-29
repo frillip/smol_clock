@@ -11,7 +11,6 @@
 #include "../console/console.h"
 #include "../net/dhcp_ntp.h"
 #include "../net/net_connect.h"
-#include "../settings/user_prefs.h"
 #include "../util/time_text.h"
 #include "esp_clock.h"
 #include "lib/smol_time_combine.h"
@@ -79,7 +78,7 @@ typedef enum
 
 typedef struct
 {
-    char host[USER_PREFS_STORED_STRING_SIZE]; // as configured when last reset
+    char host[NTP_HOST_SIZE]; // as configured when last reset
     bool configured;
     int64_t next_poll_us;
     bool due;    // poll as soon as the link allows (start, link up, resync)
@@ -149,13 +148,14 @@ typedef struct
 
 typedef struct
 {
+    bool started; // ntp_init() took its configuration
     NtpServer servers[NTP_SLOTS];
     int peer;    // the server the clock follows, -1 if none
     int polling; // the server with a poll in flight, -1 if none
     // The server whose name the client task is looking up (-1 if none),
     // and the name, to tell its result from a setting changed meanwhile.
     int resolving;
-    char resolving_host[USER_PREFS_STORED_STRING_SIZE];
+    char resolving_host[NTP_HOST_SIZE];
     int fed_by;  // the server whose samples the frequency window holds: -1 none
                  // yet, FED_BY_OTHER one since changed
     NtpSelection selection;
@@ -188,6 +188,9 @@ typedef struct
 } Ntp;
 
 static Ntp ntp;
+// As last configured (ntp_configure), its names in config_hosts.
+static NtpConfig config;
+static char config_hosts[NTP_SERVERS][NTP_HOST_SIZE];
 // Each server's samples and fitted line (lib/smol_time_line.h), apart from the
 // rest: they are large, and NtpServer is reset by assignment.
 static SmolTimeLine server_lines[NTP_SLOTS];
@@ -220,9 +223,9 @@ static const char *slot_host(int index)
 {
     if (index == DHCP_SLOT)
     {
-        return user_prefs_ntp_dhcp != NTP_DHCP_DISABLED ? DHCP_HOST : "";
+        return config.dhcp != NTP_DHCP_DISABLED ? DHCP_HOST : "";
     }
-    return user_prefs_ntp_server(index - 1);
+    return config.server[index - 1];
 }
 
 
@@ -260,17 +263,58 @@ static void reset_server(int index)
 }
 
 
-void ntp_init(void)
+static bool config_ok(const NtpConfig *wanted)
 {
+    for (int index = 0; index < NTP_SERVERS; index++)
+    {
+        if (wanted->server[index] != NULL && strlen(wanted->server[index]) >= NTP_HOST_SIZE)
+        {
+            return false;
+        }
+    }
+    for (int server = 0; server < NTP_SLOTS; server++)
+    {
+        if (wanted->offset_us[server] < -NTP_OFFSET_MAX_US ||
+            wanted->offset_us[server] > NTP_OFFSET_MAX_US)
+        {
+            return false;
+        }
+    }
+    return wanted->interval_s >= NTP_INTERVAL_MIN && wanted->interval_s <= NTP_INTERVAL_MAX &&
+           wanted->asymmetry_us >= -NTP_ASYMMETRY_MAX_US &&
+           wanted->asymmetry_us <= NTP_ASYMMETRY_MAX_US;
+}
+
+
+// wanted taken on as config, its names copied.
+static void keep_config(const NtpConfig *wanted)
+{
+    config = *wanted;
+    for (int index = 0; index < NTP_SERVERS; index++)
+    {
+        snprintf(config_hosts[index], NTP_HOST_SIZE, "%s",
+                 wanted->server[index] != NULL ? wanted->server[index] : "");
+        config.server[index] = config_hosts[index];
+    }
+}
+
+
+bool ntp_init(const NtpConfig *wanted)
+{
+    if (!config_ok(wanted))
+    {
+        return false;
+    }
+    keep_config(wanted);
     esp_clock_init();
     temp_comp_init();
-    temp_comp_restore(user_prefs_esp_tcomp.learnt_ppb_per_c, user_prefs_esp_tcomp.learnt_estimates);
+    temp_comp_restore(config.temp_comp_learnt_ppb_per_c, config.temp_comp_learnt_estimates);
     ntp_client_init();
     ntp.peer = -1;
     ntp.polling = -1;
     ntp.resolving = -1;
     ntp.fed_by = -1;
-    ntp.max_interval_s = user_prefs.fields.ntp.interval;
+    ntp.max_interval_s = config.interval_s;
     ntp.longest_s = ntp.max_interval_s;
     ntp.short_polls = TEMP_COMP_POLLS_NORMAL;
     smol_time_combine_reset(&ntp.combine);
@@ -278,6 +322,8 @@ void ntp_init(void)
     {
         reset_server(index);
     }
+    ntp.started = true;
+    return true;
 }
 
 
@@ -307,43 +353,34 @@ static uint32_t update_age_s(void)
 }
 
 
-bool ntp_set_asymmetry(int32_t us)
+// The rest is taken up from config as it is used: the servers' names and the
+// interval by check_settings().
+bool ntp_configure(const NtpConfig *wanted)
 {
-    int64_t delta = (int64_t)us - user_prefs_ntp_asymmetry_us;
+    bool moved = false;
 
-    if (us < -NTP_ASYMMETRY_MAX_US || us > NTP_ASYMMETRY_MAX_US)
+    if (!config_ok(wanted))
     {
         return false;
     }
-    user_prefs_ntp_asymmetry_us = us;
     for (int index = 0; index < NTP_SLOTS; index++)
     {
-        smol_time_line_shift(&server_lines[index], delta);
-        ntp.servers[index].sample.offset_us += delta;
+        int64_t delta = ((int64_t)wanted->asymmetry_us + wanted->offset_us[index]) -
+                        ((int64_t)config.asymmetry_us + config.offset_us[index]);
+
+        if (delta != 0)
+        {
+            smol_time_line_shift(&server_lines[index], delta);
+            ntp.servers[index].sample.offset_us += delta;
+            moved = true;
+        }
     }
-    // The clock's own window holds the old samples: start it again. The
-    // next update slews the clock by the change.
-    esp_clock_new_reference();
-    note_reference(SML_ESP_CHANGE_SETTING);
-    return true;
-}
-
-
-bool ntp_set_offset(int server, int32_t us)
-{
-    int64_t delta;
-
-    if (server < 0 || server >= NTP_SLOTS || us < -NTP_OFFSET_MAX_US || us > NTP_OFFSET_MAX_US)
+    keep_config(wanted);
+    if (moved)
     {
-        return false;
-    }
-    delta = (int64_t)us - user_prefs_ntp_offset_us[server];
-    user_prefs_ntp_offset_us[server] = us;
-    if (delta != 0)
-    {
-        smol_time_line_shift(&server_lines[server], delta);
-        ntp.servers[server].sample.offset_us += delta;
-        esp_clock_new_reference(); // as for ntp.asymmetry
+        // The clock's own window holds the old samples: start it again. The
+        // next update slews the clock by the change.
+        esp_clock_new_reference();
         note_reference(SML_ESP_CHANGE_SETTING);
     }
     return true;
@@ -496,7 +533,7 @@ static void start_pps(void)
 
 // The server as named, and the address it was polled at unless that is
 // its name: "pool.example (192.0.2.10)", "192.0.2.10".
-#define SERVER_TEXT (USER_PREFS_STORED_STRING_SIZE + 52)
+#define SERVER_TEXT (NTP_HOST_SIZE + 52)
 static const char *server_text(const NtpServer *server, char *text)
 {
     if (server->address[0] == '\0' || strcasecmp(server->address, server->host) == 0)
@@ -793,7 +830,7 @@ static void select_server(int fresh)
         ntp.selection.selected = previous;
         ntp.selection.verdict[previous] = NTP_VERDICT_SELECTED;
     }
-    if (user_prefs_ntp_dhcp == NTP_DHCP_PREFERRED &&
+    if (config.dhcp == NTP_DHCP_PREFERRED &&
         (ntp.selection.verdict[DHCP_SLOT] == NTP_VERDICT_CANDIDATE ||
          ntp.selection.verdict[DHCP_SLOT] == NTP_VERDICT_SELECTED))
     {
@@ -1331,7 +1368,7 @@ static void handle_poll(int index, const NtpPollResult *poll)
     // ntp.asymmetry: the ESP's own end of every path; ntp offset: this
     // server's path.
     sample = poll->sample;
-    sample.offset_us += user_prefs_ntp_asymmetry_us + user_prefs_ntp_offset_us[index];
+    sample.offset_us += config.asymmetry_us + config.offset_us[index];
     if (index == ntp.peer)
     {
         temp_comp_learn(sample.local_us, sample.offset_us, sample.delay_us, index);
@@ -1637,9 +1674,9 @@ static void update_longest_poll(void)
 // A server's setting changed (ntp server, defaults): it starts again.
 static void check_settings(void)
 {
-    if (ntp.max_interval_s != user_prefs.fields.ntp.interval)
+    if (ntp.max_interval_s != config.interval_s)
     {
-        ntp.max_interval_s = user_prefs.fields.ntp.interval;
+        ntp.max_interval_s = config.interval_s;
         update_longest_poll();
     }
     for (int index = 0; index < NTP_SLOTS; index++)
@@ -1841,12 +1878,12 @@ static void set_aside(int index, int other, SameHow how)
     }
     // Any set aside as this one's host: found again against the one kept.
     release_twins_of(index, "that one is set aside too");
-    if (user_prefs_ntp_offset_us[index] != user_prefs_ntp_offset_us[other])
+    if (config.offset_us[index] != config.offset_us[other])
     {
         // One path, two corrections: server other's is the one used. Not
         // carried over, so which applies never depends on what DHCP offers.
         ntp_event("server %d's offset %+ld us is not used: server %d's (%+ld us) is\n", index,
-                  (long)user_prefs_ntp_offset_us[index], other, (long)user_prefs_ntp_offset_us[other]);
+                  (long)config.offset_us[index], other, (long)config.offset_us[other]);
     }
 }
 
@@ -1909,34 +1946,14 @@ static void short_polls_now(void)
 }
 
 
-// What the temperature compensation learns, into NVS: the first at once,
-// then at most hourly (flash wear), the latest then.
-#define TCOMP_SAVE_US (3600LL * 1000000)
-
-static void keep_learnt(int64_t now)
+bool ntp_take_learnt(int32_t *ppb_per_c, int32_t *estimates)
 {
-    static int64_t saved_us;
-    static bool pending;
-    int32_t ppb_per_c, estimates;
-
-    if (temp_comp_take_learnt(&ppb_per_c, &estimates))
+    if (!temp_comp_take_learnt(ppb_per_c, estimates))
     {
-        user_prefs_esp_tcomp.learnt_ppb_per_c = ppb_per_c;
-        user_prefs_esp_tcomp.learnt_estimates = estimates;
-        ntp_event("crystal %+ld ppb/C learnt (%ld estimates)\n", (long)ppb_per_c,
-                  (long)estimates);
-        pending = true;
-        if (estimates == 1)
-        {
-            saved_us = now - TCOMP_SAVE_US;
-        }
+        return false;
     }
-    if (pending && now - saved_us >= TCOMP_SAVE_US)
-    {
-        user_prefs_save_tcomp_learnt();
-        saved_us = now;
-        pending = false;
-    }
+    ntp_event("crystal %+ld ppb/C learnt (%ld estimates)\n", (long)*ppb_per_c, (long)*estimates);
+    return true;
 }
 
 
@@ -1983,9 +2000,12 @@ void ntp_service(bool network_up)
     int index;
     int64_t now = now_us();
 
-    temp_comp_configure(now, user_prefs_esp_tcomp.enabled != 0, user_prefs_esp_tcomp.set_ppb_per_c);
+    if (!ntp.started)
+    {
+        return;
+    }
+    temp_comp_configure(now, config.temp_comp, config.temp_comp_ppb_per_c);
     temp_comp_service(now);
-    keep_learnt(now);
     short_polls_now();
     check_settings();
     take_result(network_up);
@@ -2312,11 +2332,11 @@ void ntp_print_sources(Stream *output, bool verbose)
             output->printf(server->same_how == SAME_HOST ? ", same host as server %d"
                                                          : ", as server %d",
                            other);
-            if (user_prefs_ntp_offset_us[index] != user_prefs_ntp_offset_us[other])
+            if (config.offset_us[index] != config.offset_us[other])
             {
                 output->printf(" (its offset %+ld us used, not %+ld)",
-                               (long)user_prefs_ntp_offset_us[other],
-                               (long)user_prefs_ntp_offset_us[index]);
+                               (long)config.offset_us[other],
+                               (long)config.offset_us[index]);
             }
         }
         output->printf("\n");
@@ -2561,12 +2581,12 @@ void ntp_print_tracking(Stream *output)
         }
     }
     output->printf("\n");
-    output->printf("Asymmetry: %+ld us", (long)user_prefs_ntp_asymmetry_us);
+    output->printf("Asymmetry: %+ld us", (long)config.asymmetry_us);
     for (int server = 0; server < NTP_SLOTS; server++)
     {
-        if (user_prefs_ntp_offset_us[server] != 0)
+        if (config.offset_us[server] != 0)
         {
-            output->printf(", server %d %+ld us", server, (long)user_prefs_ntp_offset_us[server]);
+            output->printf(", server %d %+ld us", server, (long)config.offset_us[server]);
         }
     }
     output->printf(" (+ = clock later)\n");

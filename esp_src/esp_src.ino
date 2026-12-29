@@ -32,6 +32,7 @@
 #include "src/net/wifi_link.h"
 #include "src/pic/pic_boot.h"
 #include "src/pic/pic_link.h"
+#include "src/settings/ntp_settings.h"
 #include "src/settings/nvs_cache.h"
 #include "src/settings/user_prefs.h"
 #include "src/timing/ntp.h"
@@ -73,7 +74,10 @@ void setup()
     pic_boot_init(&Serial);
     wifi_link_init(&Serial);
     telnet_init(&Serial);
-    ntp_init();
+    if (!ntp_settings_init())
+    {
+        Serial.print("NTP: settings out of range, NOT STARTED\n");
+    }
     net_task_init(); // HTTPS off loop(): tzinfo's and the updater's (net_task.h)
     tzinfo_init(&Serial);
     assist_init(&Serial); // GNSS assistance (assist/assist.h)
@@ -96,6 +100,12 @@ static void service_temperature(void)
     {
         ntp_board_temperature(env.board_temperature_centic);
     }
+}
+
+static void service_ntp(bool network_up)
+{
+    ntp_settings_service(); // the settings to the client, what it learns kept
+    ntp_service(network_up);
 }
 
 static void service_ntp_report(void)
@@ -144,7 +154,7 @@ void loop()
     TIMED("wifi", wifi_link_service());
     network_up = wifi_link_is_up();
     TIMED("temperature", service_temperature());
-    TIMED("ntp", ntp_service(network_up));
+    TIMED("ntp", service_ntp(network_up));
     TIMED("ntp_report", service_ntp_report());
     TIMED("tzinfo", tzinfo_service(network_up));
     TIMED("assist", assist_service(network_up));

@@ -21,6 +21,8 @@
  * clock's own sample window (esp_clock_new_reference), which its
  * uncertainty, and its frequency before any server has a line, come from.
  *
+ * It is configured by ntp_config.h's struct, and reads no settings itself.
+ *
  * Polling: each server at once when Wi-Fi comes up, then after 64, 128, 128 s while the
  * frequency is being learnt, then adaptively from 128 s up to ntp.interval
  * (lib/smol_time_poll.h), each server at its own interval: it doubles after
@@ -47,22 +49,29 @@ extern "C"
 {
 #include "../pic/sml/sml.h"
 }
+#include "ntp_config.h"
 
-void ntp_init(void);
+// Starts the client. False, and nothing started, if config is out of range
+// (ntp_config.h).
+bool ntp_init(const NtpConfig *config);
+// A new configuration, in whole: only what differs from the one in force has
+// any effect, so it may be called with the same one at any time. A server
+// whose name changes starts again. A correction that changes moves the
+// samples kept with it, so the lines carry on. False, and nothing changed, if
+// out of range.
+bool ntp_configure(const NtpConfig *config);
 void ntp_service(bool network_up);
 // Poll now (ntp sync, SML_USER_ESP_NTP_SYNC).
 void ntp_resync(void);
 
 bool ntp_is_valid(void);  // the clock has been set
 bool ntp_is_synced(void); // ... and recently updated
-// ntp.asymmetry (user_prefs.h) set: every sample from now on, and those
-// kept, moved by it, so the lines carry on. Out of range: false.
 // The board's temperature (the PIC's BME280, STAT-ENV), 0.01 C, as it
 // arrives: for the ESP crystal's temperature compensation (temp_comp.h).
 void ntp_board_temperature(int32_t centic);
-bool ntp_set_asymmetry(int32_t us);
-// The same for one server's ntp offset (0 DHCP's, 1 to 4), its own samples.
-bool ntp_set_offset(int server, int32_t us);
+// A new coefficient learnt from it since the last call: true, with it and the
+// estimates behind it, to keep for the next start's configuration.
+bool ntp_take_learnt(int32_t *ppb_per_c, int32_t *estimates);
 // The servers steering the clock (those combined), bit n for server
 // n (0 DHCP's, 1 to 4 those set). 0 if none.
 uint8_t ntp_servers_in_use(void);

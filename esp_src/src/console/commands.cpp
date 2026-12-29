@@ -16,6 +16,7 @@
 #include "../pic/pic_link.h"
 #include "../pic/pic_report.h"
 #include "../settings/nvs_cache.h"
+#include "../settings/ntp_settings.h"
 #include "../settings/user_prefs.h"
 #include "../timing/ntp.h"
 #include "../timing/ntp_gnss.h"
@@ -1471,7 +1472,8 @@ static bool ntp_server_offset(Stream *output, int server, const char *words)
                        NTP_OFFSET_MAX_US, NTP_OFFSET_MAX_US);
         return true;
     }
-    ntp_set_offset(server, (int32_t)us);
+    user_prefs_ntp_offset_us[server] = (int32_t)us;
+    ntp_settings_apply();
     output->printf("ntp server %d offset: %+ld us\n", server, us);
     return true;
 }
@@ -1601,7 +1603,8 @@ static void ntp_server(Stream *output, const Entry *entry, const Value *value)
         // Another path: the offset was for the old one.
         output->printf("ntp server %d offset: %+ld us cleared\n", index + 1,
                        (long)user_prefs_ntp_offset_us[index + 1]);
-        ntp_set_offset(index + 1, 0);
+        user_prefs_ntp_offset_us[index + 1] = 0;
+        ntp_settings_apply();
     }
     user_prefs_set_string(user_prefs_ntp_server(index), host);
     output->printf("ntp server %d: %s%s\n", index + 1, host[0] != '\0' ? host : "NONE",
@@ -1667,7 +1670,8 @@ static void ntp_asymmetry(Stream *output, const Entry *entry, const Value *value
     (void)entry;
     if (value->given)
     {
-        ntp_set_asymmetry((int32_t)value->number);
+        user_prefs_ntp_asymmetry_us = (int32_t)value->number;
+        ntp_settings_apply();
     }
     output->printf("ntp asymmetry: %+ld us\n", (long)user_prefs_ntp_asymmetry_us);
 }
