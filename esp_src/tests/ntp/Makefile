@@ -7,7 +7,7 @@ SRC := ../../src
 NTP := $(SRC)/timing/ntp.cpp $(SRC)/timing/esp_clock.cpp $(SRC)/timing/temp_comp.cpp \
        $(SRC)/timing/ntp_select.cpp \
        $(SRC)/timing/ntp_packet.cpp $(SRC)/util/time_text.cpp \
-       $(SRC)/settings/ntp_settings.cpp
+       $(SRC)/settings/ntp_settings.cpp $(SRC)/console/ntp_print.cpp $(SRC)/pic/ntp_report.cpp
 
 SMOL_TIME := smol_time_line.o smol_time_combine.o smol_time_poll.o
 
@@ -24,7 +24,7 @@ test_ntp_select: test_ntp_select.cpp $(SRC)/timing/ntp_select.cpp $(SRC)/timing/
 smol_time_%.o: $(SRC)/timing/lib/smol_time_%.c $(wildcard $(SRC)/timing/lib/*.h)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-test_ntp: test_ntp.cpp $(NTP) $(SMOL_TIME) $(wildcard stubs/*.h $(SRC)/timing/*.h $(SRC)/settings/*.h)
+test_ntp: test_ntp.cpp $(NTP) $(SMOL_TIME) $(wildcard stubs/*.h $(SRC)/timing/*.h $(SRC)/settings/*.h $(SRC)/console/*.h $(SRC)/pic/*.h)
 	$(CXX) $(CXXFLAGS) -I stubs -I $(SRC)/pic/sml -o $@ test_ntp.cpp $(NTP) $(SMOL_TIME)
 
 test_esp_clock: test_esp_clock.cpp $(SRC)/timing/esp_clock.cpp $(SRC)/timing/esp_clock.h \

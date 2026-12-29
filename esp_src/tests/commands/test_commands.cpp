@@ -20,6 +20,8 @@
 #include "../../src/pic/pic_report.h"
 #include "../../src/settings/ntp_settings.h"
 #include "../../src/settings/user_prefs.h"
+#include "../../src/console/ntp_print.h"
+#include "../../src/pic/ntp_report.h"
 #include "../../src/timing/ntp.h"
 #include "../../src/timing/pps.h"
 #include "../../src/tz/leap.h"

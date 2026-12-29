@@ -12,6 +12,7 @@
 #include "../net/telnet_auth.h"
 #include "../net/updater.h"
 #include "../net/wifi_link.h"
+#include "../pic/ntp_report.h"
 #include "../pic/pic_boot.h"
 #include "../pic/pic_link.h"
 #include "../pic/pic_report.h"
@@ -29,6 +30,7 @@
 #include "../util/time_text.h"
 #include "../util/watchdog.h"
 #include "../version.h"
+#include "ntp_print.h"
 
 // The PIC's limits, checked again there: offsets and the manual brightness.
 #define OFFSET_LIMIT_S    86399

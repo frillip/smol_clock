@@ -30,6 +30,7 @@
 #include "src/net/telnet.h"
 #include "src/net/updater.h"
 #include "src/net/wifi_link.h"
+#include "src/pic/ntp_report.h"
 #include "src/pic/pic_boot.h"
 #include "src/pic/pic_link.h"
 #include "src/settings/ntp_settings.h"

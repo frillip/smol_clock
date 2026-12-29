@@ -40,7 +40,6 @@
 #define NTP_SPLIT_SELECTIONS 3U      // selections in a row to report a split, or its end
 #define SYNC_SLACK_S      300U
 #define FREE_RUN_AFTER_S  86400U
-#define PPS_SYNC_LIMIT_NS 1000000 // phase within which the edge marks its second
 // The first poll on a link waits this long at most for SLAAC's global IPv6
 // address, which follows IPv4 by a few seconds: started on IPv4, the
 // frequency would be learnt on one path and continued on another.
@@ -97,7 +96,7 @@ typedef struct
     uint8_t failures;      // polls in a row with no good sample
     bool resolve;          // resolve again before the next poll
     uint32_t resolves;
-    char address[48]; // the address last polled
+    char address[NTP_ADDRESS_SIZE]; // the address last polled
     char stats_address[48]; // the address its line is of, "" with no samples
     EspClockSample sample; // the latest good one
     uint32_t count;        // good samples since reset
@@ -170,18 +169,16 @@ typedef struct
     uint32_t max_interval_s; // ntp.interval: the longest poll interval
     uint32_t longest_s;      // the longest now: that, or less while short polls are asked for
     TempCompPolls short_polls; // what was asked for at the last pass (temp_comp.h)
-    bool report_ready;
-    SML_TIME_NTP_PAYLOAD report;
-    SML_TIME_ESP_PAYLOAD esp_report;
+    bool edge_ready; // edge is new since it was last taken
+    NtpEdge edge;    // the latest ESP PPS edge
     // The clock's reference: changes since start (another server followed,
     // its address or line, the combined set, a step, a setting), the
-    // latest's cause and UTC (TIME-ESP).
+    // latest's cause and UTC.
     uint32_t reference_changes;
-    uint8_t change_cause;
+    NtpChange change_cause;
     uint32_t reference_changed_utc;
     uint32_t steps_seen;
     uint32_t edges;
-    int64_t last_edge_utc_us;
     bool polled_on_link; // a poll has been started since the network came up
     bool network_was_up;
     uint32_t network_up_ms; // when it came up
@@ -200,9 +197,9 @@ static void release_twins_of(int index, const char *why);
 
 static int64_t now_us(void);
 
-// The clock's reference changed: the PIC leaves the minutes after out of
-// its oscillator's measurement (TIME-ESP).
-static void note_reference(uint8_t cause)
+// The clock's reference changed: what measures by it (the clock's PIC) leaves
+// the minutes after out.
+static void note_reference(NtpChange cause)
 {
     ntp.reference_changes++;
     ntp.change_cause = cause;
@@ -381,7 +378,7 @@ bool ntp_configure(const NtpConfig *wanted)
         // The clock's own window holds the old samples: start it again. The
         // next update slews the clock by the change.
         esp_clock_new_reference();
-        note_reference(SML_ESP_CHANGE_SETTING);
+        note_reference(NTP_CHANGE_SETTING);
     }
     return true;
 }
@@ -531,20 +528,23 @@ static void start_pps(void)
 }
 
 
-// The server as named, and the address it was polled at unless that is
-// its name: "pool.example (192.0.2.10)", "192.0.2.10".
-#define SERVER_TEXT (NTP_HOST_SIZE + 52)
-static const char *server_text(const NtpServer *server, char *text)
+const char *ntp_server_text(const char *host, const char *address, char text[NTP_SERVER_TEXT])
 {
-    if (server->address[0] == '\0' || strcasecmp(server->address, server->host) == 0)
+    if (address[0] == '\0' || strcasecmp(address, host) == 0)
     {
-        snprintf(text, SERVER_TEXT, "%s", server->host);
+        snprintf(text, NTP_SERVER_TEXT, "%s", host);
     }
     else
     {
-        snprintf(text, SERVER_TEXT, "%s (%s)", server->host, server->address);
+        snprintf(text, NTP_SERVER_TEXT, "%s (%s)", host, address);
     }
     return text;
+}
+
+
+static const char *server_text(const NtpServer *server, char *text)
+{
+    return ntp_server_text(server->host, server->address, text);
 }
 
 
@@ -744,7 +744,7 @@ static void apply(int index)
     if (action == ESP_CLOCK_STEPPED)
     {
         char step[TIME_NS_TEXT];
-        char name[SERVER_TEXT];
+        char name[NTP_SERVER_TEXT];
 
         if (status->steps == 1)
         {
@@ -855,11 +855,11 @@ static void select_server(int fresh)
     ntp.peer = ntp.selection.selected;
     if (ntp.peer >= 0 && previous >= 0 && ntp.peer != previous)
     {
-        note_reference(SML_ESP_CHANGE_FOLLOWED);
+        note_reference(NTP_CHANGE_FOLLOWED);
     }
     if (ntp.peer >= 0 && ntp.peer != previous)
     {
-        char name[SERVER_TEXT];
+        char name[NTP_SERVER_TEXT];
 
         ntp_event("following %s\n", server_text(&ntp.servers[ntp.peer], name));
     }
@@ -982,7 +982,7 @@ static void note_combined(void)
     }
     if (ntp.combined_mask != 0 && mask != 0)
     {
-        note_reference(SML_ESP_CHANGE_COMBINED);
+        note_reference(NTP_CHANGE_COMBINED);
     }
     ntp.combined_mask = mask;
     if (mask == 0)
@@ -1037,7 +1037,7 @@ static void add_to_line(int index, const EspClockSample *sample)
             server->restarts++;
             if (ntp.peer == index)
             {
-                note_reference(moved ? SML_ESP_CHANGE_ADDRESS : SML_ESP_CHANGE_RESTART);
+                note_reference(moved ? NTP_CHANGE_ADDRESS : NTP_CHANGE_RESTART);
             }
             if (ntp.fed_by == index)
             {
@@ -1385,12 +1385,11 @@ static void handle_poll(int index, const NtpPollResult *poll)
 }
 
 
-// ---- TIME-NTP and the ESP PPS ---------------------------------------------------
+// ---- The ESP PPS ----------------------------------------------------------------
 
 /*
  * The clock's bound at local_us, ns (esp_clock_uncertainty_ns()); UINT32_MAX
- * when it is not bounded within 4.29 s (TIME-NTP then clears
- * UNCERTAINTY_VALID, rather than give a smaller bound than the truth).
+ * when it is not bounded within 4.29 s.
  *
  * While the usable servers disagree (no majority), the truth is in one of
  * their intervals but which is not known: the clock may be as far off as
@@ -1443,109 +1442,8 @@ static uint32_t ntp_uncertainty_ns(int64_t local_us)
 }
 
 
-static int16_t clamp16(int64_t value)
+static NtpLock lock_now(const EspClockStatus *status)
 {
-    return value > INT16_MAX ? INT16_MAX : value < INT16_MIN ? INT16_MIN : (int16_t)value;
-}
-
-
-static int32_t clamp32(int64_t value)
-{
-    return value > INT32_MAX ? INT32_MAX : value < INT32_MIN ? INT32_MIN : (int32_t)value;
-}
-
-
-// TIME-ESP, for the same edge as TIME-NTP.
-static void build_esp_report(const PpsEdge *edge, const EspClockStatus *status)
-{
-    SML_TIME_ESP_PAYLOAD *report = &ntp.esp_report;
-    const TempCompStatus *comp = temp_comp_status();
-    int64_t now = now_us();
-
-    // A step after the first (which set the clock) moves the reference too.
-    if (status->steps > ntp.steps_seen)
-    {
-        if (ntp.steps_seen != 0)
-        {
-            note_reference(SML_ESP_CHANGE_STEP);
-        }
-        ntp.steps_seen = status->steps;
-    }
-    memset(report, 0, sizeof(*report));
-    report->pps_sequence = edge->sequence;
-    report->followed = SML_ESP_FOLLOWED_NONE;
-    if (ntp.peer >= 0)
-    {
-        report->flags |= SML_ESP_FOLLOWING;
-        report->followed = (uint8_t)ntp.peer;
-    }
-    if (ntp.disagree)
-    {
-        report->flags |= SML_ESP_DISAGREE;
-    }
-    if (ntp.split)
-    {
-        report->flags |= SML_ESP_SPLIT;
-    }
-    if (status->frequency_samples != 0)
-    {
-        report->flags |= SML_ESP_FREQUENCY_VALID;
-    }
-    report->combined = ntp_servers_in_use();
-    for (int index = 0; index < NTP_SLOTS; index++)
-    {
-        if (usable(index, now))
-        {
-            report->usable = (uint8_t)(report->usable | (1U << index));
-        }
-    }
-    report->change_cause = ntp.change_cause;
-    report->reference_changes = (uint16_t)ntp.reference_changes;
-    report->reference_changed_utc = ntp.reference_changed_utc;
-    // Both + = local slow here; + = fast on the wire, as TIME-NTP's.
-    report->crystal_ppb = clamp32(-((int64_t)status->frequency_ppb + comp->rate_ppb));
-    report->tcomp_ppb = clamp32(-comp->rate_ppb);
-    if (comp->enabled)
-    {
-        report->flags |= SML_ESP_TCOMP_ON;
-    }
-    if (comp->state == TEMP_COMP_ACTIVE)
-    {
-        report->flags |= SML_ESP_TCOMP_ACTIVE;
-    }
-    report->tcomp_ppb_per_c = clamp16(comp->ppb_per_c);
-    report->tcomp_reference_centic = comp->reference_known ? clamp16(comp->reference_centic) : 0;
-    report->tcomp_source = comp->source == TEMP_COMP_LEARNT ? SML_ESP_TCOMP_LEARNT
-                           : comp->source == TEMP_COMP_SET  ? SML_ESP_TCOMP_SET
-                                                            : SML_ESP_TCOMP_DEFAULT;
-}
-
-
-static void build_report(const PpsEdge *edge)
-{
-    SML_TIME_NTP_PAYLOAD *report = &ntp.report;
-    const EspClockStatus *status = esp_clock_status();
-    int64_t utc = esp_clock_utc_us(edge->local_us);
-    int64_t second = (utc + 500000) / 1000000;
-    int64_t phase_ns = (utc - second * 1000000) * 1000;
-    uint32_t age_s = update_age_s();
-    int64_t age_ms = (now_us() - status->last_update_local_us) / 1000;
-
-    memset(report, 0, sizeof(*report));
-    report->flags = SML_NTP_TIME_VALID | SML_NTP_UNCERTAINTY_VALID;
-    if (status->updates != 0)
-    {
-        report->flags |= SML_NTP_UPDATE_VALID;
-    }
-    if (phase_ns < PPS_SYNC_LIMIT_NS && phase_ns > -PPS_SYNC_LIMIT_NS)
-    {
-        report->flags |= SML_NTP_PPS_SYNC | SML_NTP_SCHEDULER_SYNC;
-    }
-    if (esp_clock_correcting(edge->local_us))
-    {
-        report->flags |= SML_NTP_CORRECTING;
-    }
-    report->source = ntp_is_synced() ? SML_SOURCE_NTP : SML_SOURCE_ESP;
     if (ntp_is_synced())
     {
         // LOCKED once the server followed has a settled line (its frequency is
@@ -1553,31 +1451,61 @@ static void build_report(const PpsEdge *edge)
         bool mature = ntp.peer >= 0 ? smol_time_line_settled(&server_lines[ntp.peer], now_us())
                                     : status->frequency_samples != 0;
 
-        report->lock_state = status->frequency_samples != 0 && mature ? SML_LOCK_LOCKED
-                                                                      : SML_LOCK_ACQUIRING;
+        return status->frequency_samples != 0 && mature ? NTP_LOCK_LOCKED : NTP_LOCK_ACQUIRING;
     }
-    else
+    return update_age_s() > FREE_RUN_AFTER_S ? NTP_LOCK_FREE_RUNNING : NTP_LOCK_HOLDOVER;
+}
+
+
+static void note_edge(const PpsEdge *pps)
+{
+    NtpEdge *edge = &ntp.edge;
+    const EspClockStatus *status = esp_clock_status();
+    int64_t now = now_us();
+    int64_t utc = esp_clock_utc_us(pps->local_us);
+    int64_t second = (utc + 500000) / 1000000;
+
+    // A step after the first (which set the clock) moves the reference too.
+    if (status->steps > ntp.steps_seen)
     {
-        report->lock_state = age_s > FREE_RUN_AFTER_S ? SML_LOCK_FREE_RUNNING : SML_LOCK_HOLDOVER;
+        if (ntp.steps_seen != 0)
+        {
+            note_reference(NTP_CHANGE_STEP);
+        }
+        ntp.steps_seen = status->steps;
     }
-    report->utc_seconds = (uint32_t)second;
-    report->utc_phase_ns = (int32_t)phase_ns;
-    report->uncertainty_ns = ntp_uncertainty_ns(edge->local_us);
-    if (report->uncertainty_ns == UINT32_MAX)
+    *edge = NtpEdge();
+    edge->sequence = pps->sequence;
+    edge->utc_seconds = (uint32_t)second;
+    edge->phase_ns = (int32_t)((utc - second * 1000000) * 1000);
+    edge->uncertainty_ns = ntp_uncertainty_ns(pps->local_us);
+    edge->correcting = esp_clock_correcting(pps->local_us);
+    edge->synced = ntp_is_synced();
+    edge->lock = lock_now(status);
+    edge->updated = status->updates != 0;
+    edge->last_update_utc = (uint32_t)(status->last_update_utc_us / 1000000);
+    edge->update_age_us = now - status->last_update_local_us;
+    edge->round_trip_us = status->last.delay_us;
+    edge->last_offset_us = status->last_error_us;
+    edge->interval_s = followed_interval_s();
+    edge->frequency_known = status->frequency_samples != 0;
+    edge->frequency_ppb = status->frequency_ppb;
+    edge->temp_comp_ppb = temp_comp_status()->rate_ppb;
+    edge->followed = ntp.peer;
+    edge->combined = ntp_servers_in_use();
+    for (int index = 0; index < NTP_SLOTS; index++)
     {
-        report->flags &= (uint16_t)~SML_NTP_UNCERTAINTY_VALID; // not bounded within 4.29 s
+        if (usable(index, now))
+        {
+            edge->usable = (uint8_t)(edge->usable | (1U << index));
+        }
     }
-    report->pps_sequence = edge->sequence;
-    report->last_update_utc = (uint32_t)(status->last_update_utc_us / 1000000);
-    report->update_age_ms = age_ms > 65535 ? 65535 : (uint16_t)(age_ms < 0 ? 0 : age_ms);
-    report->update_interval_s = followed_interval_s();
-    report->round_trip_us = (uint32_t)status->last.delay_us;
-    report->last_offset_us = (int32_t)status->last_error_us;
-    // Positive: the ESP's clock runs fast.
-    report->frequency_estimate_ppt = -status->frequency_ppb * 1000;
-    build_esp_report(edge, status);
-    ntp.report_ready = true;
-    ntp.last_edge_utc_us = utc;
+    edge->disagree = ntp.disagree;
+    edge->split = ntp.split;
+    edge->reference_changes = ntp.reference_changes;
+    edge->change = ntp.change_cause;
+    edge->reference_changed_utc = ntp.reference_changed_utc;
+    ntp.edge_ready = true;
 }
 
 
@@ -1590,9 +1518,9 @@ static void service_pps(void)
         return;
     }
     ntp.edges++;
-    build_report(&edge);
+    note_edge(&edge);
     // The next edge: the next whole UTC second after this one.
-    pps_output_plan(esp_clock_local_us(((int64_t)ntp.report.utc_seconds + 1) * 1000000),
+    pps_output_plan(esp_clock_local_us(((int64_t)ntp.edge.utc_seconds + 1) * 1000000),
                     esp_clock_period_adjust_q16());
 }
 
@@ -1837,7 +1765,7 @@ static int same_address_as(int index, const IPAddress *address)
 static void set_aside(int index, int other, SameHow how)
 {
     NtpServer *server = &ntp.servers[index];
-    char name[SERVER_TEXT];
+    char name[NTP_SERVER_TEXT];
 
     if (server->same_as == other + 1 && server->same_how == how)
     {
@@ -2106,9 +2034,15 @@ static void poll_now(int index)
 }
 
 
-void ntp_esp_report(SML_TIME_ESP_PAYLOAD *payload)
+bool ntp_take_edge(NtpEdge *edge)
 {
-    *payload = ntp.esp_report;
+    if (!ntp.edge_ready)
+    {
+        return false;
+    }
+    *edge = ntp.edge;
+    ntp.edge_ready = false;
+    return true;
 }
 
 
@@ -2118,293 +2052,64 @@ uint32_t ntp_reference_changes(void)
 }
 
 
-// ntp pic off: a test aid, not saved.
-static bool report_withheld;
+// ---- Its status ----------------------------------------------------------------------
 
-void ntp_set_pic_report(bool send)
+void ntp_status(NtpStatus *status)
 {
-    report_withheld = !send;
-}
+    const NtpClientStats *stats = ntp_client_stats();
+    TempCompPolls polls = temp_comp_short_polls(now_us());
 
-
-bool ntp_pic_report(void)
-{
-    return !report_withheld;
-}
-
-
-bool ntp_take_report(SML_TIME_NTP_PAYLOAD *payload)
-{
-    if (!ntp.report_ready)
+    *status = NtpStatus();
+    status->valid = esp_clock_is_valid();
+    status->synced = ntp_is_synced();
+    status->uncertainty_ns = UINT32_MAX;
+    if (ntp_utc_now(&status->utc_seconds))
     {
-        return false;
+        status->uncertainty_ns = ntp_uncertainty_ns(now_us());
     }
-    *payload = ntp.report;
-    ntp.report_ready = false;
-    return !report_withheld;
-}
+    status->update_age_s = update_age_s();
+    status->clock = *esp_clock_status();
+    status->drift_ppb = esp_clock_drift_ppb();
 
-
-// ---- Showing it ----------------------------------------------------------------------
-
-static int configured_count(void)
-{
-    int count = 0;
-
+    status->followed = ntp.peer;
     for (int index = 0; index < NTP_SLOTS; index++)
     {
-        count += ntp.servers[index].configured ? 1 : 0;
+        status->servers += ntp.servers[index].configured ? 1 : 0;
+        status->falsetickers += ntp.servers[index].verdict == NTP_VERDICT_FALSETICKER ? 1 : 0;
+        status->unusable += ntp.servers[index].verdict == NTP_VERDICT_UNUSABLE ? 1 : 0;
+        status->offset_us[index] = config.offset_us[index];
     }
-    return count;
-}
-
-
-static int verdict_count(NtpVerdict verdict)
-{
-    int count = 0;
-
-    for (int index = 0; index < NTP_SLOTS; index++)
-    {
-        count += ntp.servers[index].verdict == verdict ? 1 : 0;
-    }
-    return count;
-}
-
-
-// How the servers stand together, after "; ": nothing with only one.
-static void print_agreement(Stream *output)
-{
-    int configured = configured_count();
-
-    if (configured < 2)
-    {
-        return;
-    }
-    output->printf("; %d servers", configured);
-    if (ntp.disagree)
-    {
-        output->printf(", DISAGREE");
-    }
-    else if (ntp.split)
-    {
-        output->printf(", SPLIT");
-    }
-    else if (verdict_count(NTP_VERDICT_FALSETICKER) != 0)
-    {
-        output->printf(", %d FALSETICKER", verdict_count(NTP_VERDICT_FALSETICKER));
-    }
-    if (verdict_count(NTP_VERDICT_UNUSABLE) != 0)
-    {
-        output->printf(", %d UNUSABLE", verdict_count(NTP_VERDICT_UNUSABLE));
-    }
-}
-
-
-static void print_clock_line(Stream *output, const char *label)
-{
-    uint32_t utc;
-    uint32_t bound_ns;
-
-    output->printf("%s", label);
-    if (!esp_clock_is_valid() || !ntp_utc_now(&utc))
-    {
-        output->printf("not set\n");
-        return;
-    }
-    time_print_utc(output, utc);
-    bound_ns = ntp_uncertainty_ns(now_us());
-    if (bound_ns == UINT32_MAX)
-    {
-        output->printf(" +/- over 4.29 s");
-    }
-    else
-    {
-        output->printf(" +/-");
-        time_print_ns(output, bound_ns);
-    }
-    output->printf(", %s%s\n", ntp_is_synced() ? "synced" : "NOT SYNCED",
-                   report_withheld ? ", NOT SENT TO THE PIC (ntp pic off)" : "");
-}
-
-
-// Two lines: the ESP's time and how well it is known, as the PIC's UTC
-// line; then the server followed and how the others stand.
-static void print_brief(Stream *output)
-{
-    const EspClockStatus *status = esp_clock_status();
-
-    print_clock_line(output, "NTP:      ");
-    output->printf("Server:   ");
+    status->disagree = ntp.disagree;
+    status->split = ntp.split;
+    status->split_count = ntp.split_count;
+    status->split_gap_us = ntp.split_gap_us;
+    status->combined = ntp.selection.combined;
+    status->combined_offset_us = ntp.selection.combined_offset_us;
+    status->combined_updates = ntp.combined_updates;
     if (ntp.peer >= 0)
     {
-        char name[SERVER_TEXT];
-
-        output->printf("%s, stratum %u, updated ", server_text(&ntp.servers[ntp.peer], name),
-                       status->last.stratum);
-        time_print_duration(output, update_age_s());
-        output->printf(" ago");
+        status->followed_combined = ntp.selection.in_combined[ntp.peer];
+        status->followed_offset_us = ntp.servers[ntp.peer].offset_us;
     }
-    else
+
+    status->interval_s = followed_interval_s();
+    status->max_interval_s = ntp.max_interval_s;
+    if (polls != TEMP_COMP_POLLS_NORMAL)
     {
-        output->printf("NONE usable");
+        status->short_polls_s = short_polls_s(polls);
+        status->short_polls_reason = temp_comp_polls_name(polls);
     }
-    print_agreement(output);
-    output->printf("\n");
-}
+    status->polls = stats->polls;
+    status->good_polls = stats->good_polls;
+    status->exchanges = stats->exchanges;
+    status->timeouts = stats->timeouts;
 
-
-static void print_us(Stream *output, int64_t us, bool plus)
-{
-    char text[TIME_NS_TEXT];
-
-    time_format_ns(text, us * 1000, plus);
-    output->printf(" %10s", text);
-}
-
-
-/*
- * Like chronyc sources: * the server followed, + one that agrees and is
- * combined, - one that agrees but is not (not settled, or far worse than the best;
- * the followed one may be left out so too: ntp tracking), x one
- * the others outvote (or, without a majority, do not vouch for), ? one
- * without a recent good sample. Reach is the last eight polls in octal, as
- * chronyc shows it (377: all good). Offset is the latest sample's, against
- * the clock when it came; +/- its root distance now.
- */
-void ntp_print_sources(Stream *output, bool verbose)
-{
-    int64_t now = now_us();
-
-    output->printf("  # %-24s %2s %6s %5s %6s %10s %10s", "Server", "St", "Poll", "Reach", "LastRx",
-                   "Offset", "+/-");
-    if (verbose)
-    {
-        output->printf(" %10s %10s", "Delay", "Jitter");
-    }
-    output->printf("  Address\n");
-    for (int index = 0; index < NTP_SLOTS; index++)
-    {
-        const NtpServer *server = &ntp.servers[index];
-        char age[TIME_AGE_TEXT];
-
-        if (!server->configured)
-        {
-            if (verbose)
-            {
-                output->printf("  %d -\n", index);
-            }
-            continue;
-        }
-        output->printf("%c %d %-24.24s",
-                       server->same_as != 0
-                           ? '='
-                           : ntp_verdict_marker(server->verdict, ntp.selection.in_combined[index]),
-                       index, server->host);
-        if (server->count == 0)
-        {
-            output->printf(" %2s %5lus %5o %6s %10s %10s", "-", (unsigned long)server_interval_s(server),
-                           server->reach, "-", "-", "-");
-            if (verbose)
-            {
-                output->printf(" %10s %10s", "-", "-");
-            }
-        }
-        else
-        {
-            const EspClockSample *sample = latest(server);
-
-            time_format_age(age, (uint32_t)((now - sample->local_us) / 1000000));
-            output->printf(" %2u %5lus %5o %6s", sample->stratum, (unsigned long)server_interval_s(server),
-                           server->reach, age);
-            print_us(output, server->measured_us, true);
-            print_us(output, server->distance_us, false);
-            if (verbose)
-            {
-                print_us(output, sample->delay_us, false);
-                print_us(output, server->jitter_us, false);
-            }
-        }
-        output->printf("  %s", server->address[0] != '\0' ? server->address : "-");
-        if (server->same_as != 0)
-        {
-            int other = server->same_as - 1;
-
-            output->printf(server->same_how == SAME_HOST ? ", same host as server %d"
-                                                         : ", as server %d",
-                           other);
-            if (config.offset_us[index] != config.offset_us[other])
-            {
-                output->printf(" (its offset %+ld us used, not %+ld)",
-                               (long)config.offset_us[other],
-                               (long)config.offset_us[index]);
-            }
-        }
-        output->printf("\n");
-    }
-    if (ntp.disagree)
-    {
-        output->printf("Servers DISAGREE: no majority, following the one in use\n");
-    }
-    else if (ntp.split)
-    {
-        output->printf("Servers SPLIT: %d others agree %+.3f ms from the clock; following the "
-                       "one in use, the bound widened by the gap\n",
-                       ntp.split_count, (double)ntp.split_gap_us / 1000.0);
-    }
-    if (!verbose)
-    {
-        return;
-    }
-    ntp_print_stats(output);
-    for (int index = 0; index < NTP_SLOTS; index++)
-    {
-        const NtpServer *server = &ntp.servers[index];
-
-        if (!server->configured)
-        {
-            continue;
-        }
-        output->printf("  %d: %lu polls (%lu good), %lu to the other address family, "
-                       "resolved %lu times, %lu DNS failures, statistics restarted %lu times",
-                       index, (unsigned long)server->polls, (unsigned long)server->good_polls,
-                       (unsigned long)server->fallbacks, (unsigned long)server->resolves,
-                       (unsigned long)server->dns_failures, (unsigned long)server->restarts);
-        if (server->kisses_rate + server->kisses_refused + server->kisses_other != 0)
-        {
-            output->printf("; kisses: %lu RATE, %lu DENY or RSTR, %lu other",
-                           (unsigned long)server->kisses_rate, (unsigned long)server->kisses_refused,
-                           (unsigned long)server->kisses_other);
-        }
-        if (server->rate_min_s != 0)
-        {
-            output->printf("; at least %lu s between polls (RATE)", (unsigned long)server->rate_min_s);
-        }
-        if (server->refused)
-        {
-            output->printf("; REFUSED (%s), not polled", server->refused_code);
-        }
-        if (server->same_as != 0 && server->same_how == SAME_HOST)
-        {
-            output->printf("; same host as server %d, checked %lu times (%u not matched), next "
-                           "in %lu min",
-                           server->same_as - 1, (unsigned long)server->checks,
-                           server->check_misses,
-                           (unsigned long)(server->check_after_us > now_us()
-                                               ? (server->check_after_us - now_us()) / 60000000
-                                               : 0));
-        }
-        else if (server->twin != 0)
-        {
-            output->printf("; replies matched server %d's %u times", server->twin - 1,
-                           server->twin_matches);
-        }
-        if (server->have_last && !server->last.ok)
-        {
-            output->printf("; last poll failed (%s%s%s)", poll_failure(&server->last),
-                           server->last.kiss[0] != '\0' ? " " : "", server->last.kiss);
-        }
-        output->printf("\n");
-    }
+    status->reference_changes = ntp.reference_changes;
+    status->change = ntp.change_cause;
+    status->reference_changed_utc = ntp.reference_changed_utc;
+    status->asymmetry_us = config.asymmetry_us;
+    status->edges = ntp.edges;
+    status->last_edge_phase_ns = ntp.edge.phase_ns;
 }
 
 
@@ -2418,211 +2123,78 @@ static int64_t line_span_us(const SmolTimeLine *line)
 }
 
 
-/*
- * Each server's line. Used: samples in the line, Span: from the oldest of them to
- * the latest, Freq: the line's slope as the ESP's frequency error (+ = fast),
- * Bound: how far off that may be for the samples' noise, Offset: the line now
- * against the clock (with no line yet, the latest sample when it was taken), Scatter: the typical error of one fast exchange about it.
- */
-void ntp_print_stats(Stream *output)
+bool ntp_server_status(int index, NtpServerStatus *status)
 {
+    const NtpServer *server;
+    const SmolTimeLine *line;
     int64_t now = now_us();
 
-    output->printf("  # %-24s %4s %6s %10s %10s %10s %10s\n", "Server", "Used", "Span", "Freq ppm",
-                   "Bound ppm", "Offset", "Scatter");
-    for (int index = 0; index < NTP_SLOTS; index++)
+    *status = NtpServerStatus();
+    status->same_as = -1;
+    status->twin = -1;
+    if (index < 0 || index >= NTP_SLOTS || !ntp.servers[index].configured)
     {
-        const NtpServer *server = &ntp.servers[index];
-        const SmolTimeLine *line = &server_lines[index];
-        char span[TIME_AGE_TEXT];
-
-        if (!server->configured || server->count == 0)
-        {
-            continue;
-        }
-        time_format_age(span, (uint32_t)(line_span_us(line) / 1000000));
-        output->printf("  %d %-24.24s %4d %6s", index, server->host, smol_time_line_samples(line), span);
-        if (has_line(index))
-        {
-            output->printf(" %+10.3f %10.3f", -smol_time_line_frequency_ppb(line) / 1000.0,
-                           smol_time_line_frequency_bound_ppb(line) / 1000.0);
-        }
-        else
-        {
-            output->printf(" %10s %10s", "-", "-");
-        }
-        if (has_line(index))
-        {
-            print_us(output, esp_clock_is_valid() ? line_against_clock(index, now) : 0, true);
-            print_us(output, server->jitter_us, false);
-        }
-        else
-        {
-            // Its latest sample as it was taken: run on to now without a
-            // frequency, it would drift off at the crystal's error.
-            print_us(output, server->measured_us, true);
-            output->printf(" %10s", "-");
-        }
-        output->printf("\n");
+        return false;
     }
-}
-
-
-static const char *reference_cause_name(uint8_t cause)
-{
-    switch (cause)
+    server = &ntp.servers[index];
+    line = &server_lines[index];
+    status->configured = true;
+    snprintf(status->host, sizeof(status->host), "%s", server->host);
+    snprintf(status->address, sizeof(status->address), "%s", server->address);
+    status->verdict = server->verdict;
+    status->combined = ntp.selection.in_combined[index];
+    status->interval_s = server_interval_s(server);
+    status->reach = server->reach;
+    if (server->count != 0)
     {
-        case SML_ESP_CHANGE_FOLLOWED: return "another server followed";
-        case SML_ESP_CHANGE_ADDRESS: return "the followed server's new address";
-        case SML_ESP_CHANGE_RESTART: return "the followed server's line restarted";
-        case SML_ESP_CHANGE_COMBINED: return "the servers combined";
-        case SML_ESP_CHANGE_STEP: return "a step";
-        case SML_ESP_CHANGE_SETTING: return "a setting";
-        default: return "none";
+        status->have_sample = true;
+        status->stratum = server->sample.stratum;
+        status->sample_age_s = (uint32_t)((now - server->sample.local_us) / 1000000);
+        status->offset_us = server->measured_us;
+        status->distance_us = server->distance_us;
+        status->delay_us = server->sample.delay_us;
+        status->jitter_us = server->jitter_us;
     }
-}
-
-
-// Like chronyc tracking: the server followed and the clock's state.
-void ntp_print_tracking(Stream *output)
-{
-    const EspClockStatus *status = esp_clock_status();
-
-    output->printf("Server:    ");
-    if (ntp.peer >= 0)
+    if (has_line(index))
     {
-        char name[SERVER_TEXT];
-
-        output->printf("%d %s, stratum %u", ntp.peer, server_text(&ntp.servers[ntp.peer], name),
-                       status->last.stratum);
+        status->have_line = true;
+        status->line_samples = smol_time_line_samples(line);
+        status->line_span_us = line_span_us(line);
+        status->line_frequency_ppb = smol_time_line_frequency_ppb(line);
+        status->line_bound_ppb = smol_time_line_frequency_bound_ppb(line);
+        status->line_offset_us = esp_clock_is_valid() ? line_against_clock(index, now) : 0;
     }
-    else
+    status->polls = server->polls;
+    status->good_polls = server->good_polls;
+    status->fallbacks = server->fallbacks;
+    status->resolves = server->resolves;
+    status->dns_failures = server->dns_failures;
+    status->restarts = server->restarts;
+    status->kisses_rate = server->kisses_rate;
+    status->kisses_refused = server->kisses_refused;
+    status->kisses_other = server->kisses_other;
+    status->rate_min_s = server->rate_min_s;
+    status->refused = server->refused;
+    memcpy(status->refused_code, server->refused_code, sizeof(status->refused_code));
+    if (server->same_as != 0)
     {
-        output->printf("NONE usable");
+        status->same_as = server->same_as - 1;
+        status->same_host = server->same_how == SAME_HOST;
+        status->checks = server->checks;
+        status->check_misses = server->check_misses;
+        status->next_check_s = server->check_after_us > now
+                                   ? (uint32_t)((server->check_after_us - now) / 1000000)
+                                   : 0U;
     }
-    print_agreement(output);
-    output->printf("\n");
-    if (ntp.selection.combined > 1 || (ntp.peer >= 0 && !ntp.selection.in_combined[ntp.peer]))
+    if (server->twin != 0)
     {
-        output->printf("Combined:  %d server%s, offset ", ntp.selection.combined,
-                       ntp.selection.combined == 1 ? "" : "s");
-        time_print_ns(output, ntp.selection.combined_offset_us * 1000);
-        output->printf(" (the followed one's ");
-        time_print_ns(output, ntp.servers[ntp.peer].offset_us * 1000);
-        output->printf("); %lu updates combined\n", (unsigned long)ntp.combined_updates);
+        status->twin = server->twin - 1;
+        status->twin_matches = server->twin_matches;
     }
-    print_clock_line(output, "Clock:     ");
-    if (!esp_clock_is_valid())
+    if (server->have_last && !server->last.ok)
     {
-        return;
+        status->failure = poll_failure(&server->last);
+        memcpy(status->failure_kiss, server->last.kiss, sizeof(status->failure_kiss));
     }
-    output->printf("Updated:   ");
-    time_print_utc(output, (uint32_t)(status->last_update_utc_us / 1000000));
-    output->printf(", ");
-    time_print_duration(output, update_age_s());
-    output->printf(" ago\nLast:      sample ");
-    time_print_ns(output, status->last_error_us * 1000);
-    output->printf(", correction ");
-    time_print_ns(output, status->last_correction_us * 1000);
-    output->printf(", round trip ");
-    time_print_ns(output, status->last.delay_us * 1000);
-    output->printf("\nRoot:      delay ");
-    time_print_ns(output, (int64_t)status->last.root_delay_us * 1000);
-    output->printf(", dispersion ");
-    time_print_ns(output, (int64_t)status->last.root_dispersion_us * 1000);
-    output->printf("\nFrequency: %+.3f ppm", -(float)status->frequency_ppb / 1000.0f);
-    if (status->skew_ppb >= 0)
-    {
-        output->printf(", skew %.3f (%lu estimates, the servers' lines)",
-                       (float)status->skew_ppb / 1000.0f, (unsigned long)status->frequency_samples);
-    }
-    else
-    {
-        if (status->frequency_samples != 0 && status->frequency_error_ppb >= 0)
-        {
-            output->printf(" +/- %.3f", (float)status->frequency_error_ppb / 1000.0f);
-        }
-        output->printf(" (%lu estimates, latest from %u samples)",
-                       (unsigned long)status->frequency_samples, status->frequency_used);
-    }
-    output->printf("; drift allowed %.2f ppm\n", (float)esp_clock_drift_ppb() / 1000.0f);
-    output->printf("Slewing:   ");
-    time_print_ns(output, status->slew_us * 1000);
-    if (now_us() < status->slew_end_us)
-    {
-        output->printf(" %s, done in ", status->fast ? "fast" : "gently");
-        time_print_duration(output, (uint32_t)((status->slew_end_us - now_us()) / 1000000));
-    }
-    else
-    {
-        output->printf(", done");
-    }
-    output->printf(" (%lu fast)\n", (unsigned long)status->fast_slews);
-    TempCompPolls polls = temp_comp_short_polls(now_us());
-
-    output->printf("Interval:  %lu s (adaptive, at most %lu s", (unsigned long)followed_interval_s(),
-                   (unsigned long)ntp.max_interval_s);
-    if (polls != TEMP_COMP_POLLS_NORMAL)
-    {
-        output->printf(", short: %s, %lu s", temp_comp_polls_name(polls),
-                       (unsigned long)short_polls_s(polls));
-    }
-    output->printf(")\n");
-    // The corrections set by hand: ntp asymmetry, then each ntp server offset.
-    output->printf("Reference: %lu changes", (unsigned long)ntp.reference_changes);
-    if (ntp.reference_changes != 0)
-    {
-        uint32_t now_s;
-
-        output->printf(", the latest %s", reference_cause_name(ntp.change_cause));
-        if (ntp_utc_now(&now_s) && ntp.reference_changed_utc != 0 &&
-            now_s >= ntp.reference_changed_utc)
-        {
-            output->printf(", ");
-            time_print_duration(output, now_s - ntp.reference_changed_utc);
-            output->printf(" ago");
-        }
-    }
-    output->printf("\n");
-    output->printf("Asymmetry: %+ld us", (long)config.asymmetry_us);
-    for (int server = 0; server < NTP_SLOTS; server++)
-    {
-        if (config.offset_us[server] != 0)
-        {
-            output->printf(", server %d %+ld us", server, (long)config.offset_us[server]);
-        }
-    }
-    output->printf(" (+ = clock later)\n");
-}
-
-
-void ntp_print(Stream *output, bool verbose)
-{
-    const NtpClientStats *stats = ntp_client_stats();
-    const EspClockStatus *status = esp_clock_status();
-    const PpsOutputStats *pps = pps_output_stats();
-
-    if (!verbose)
-    {
-        print_brief(output);
-        return;
-    }
-    ntp_print_tracking(output);
-    ntp_print_sources(output, true);
-    output->printf("Polls:     %lu (%lu good), %lu exchanges, %lu timeouts, %lu updates, "
-                   "%lu steps\n",
-                   (unsigned long)stats->polls, (unsigned long)stats->good_polls,
-                   (unsigned long)stats->exchanges, (unsigned long)stats->timeouts,
-                   (unsigned long)status->updates, (unsigned long)status->steps);
-    output->printf("ESP PPS:   %s, %lu edges, %lu planned, %lu ran on, latency %ld us (max %ld), "
-                   "armed %ld us early\n",
-                   pps_output_running() ? "running" : "stopped", (unsigned long)ntp.edges,
-                   (unsigned long)pps->planned, (unsigned long)pps->extrapolated,
-                   (long)pps->latency_us, (long)pps->latency_max_us, (long)pps->lead_us);
-    if (ntp.edges != 0)
-    {
-        output->printf("Last edge: UTC + ");
-        time_print_ns(output, (int64_t)ntp.report.utc_phase_ns);
-        output->printf("\n");
-    }
+    return true;
 }
