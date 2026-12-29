@@ -2432,7 +2432,14 @@ void ntp_print_stats(Stream *output)
             output->printf(" %10s %10s", "-", "-");
         }
         print_us(output, esp_clock_is_valid() ? line_against_clock(index, now) : 0, true);
-        print_us(output, has_line(index) ? server->jitter_us : 0, false);
+        if (has_line(index))
+        {
+            print_us(output, server->jitter_us, false);
+        }
+        else
+        {
+            output->printf(" %10s", "-");
+        }
         output->printf("\n");
     }
 }

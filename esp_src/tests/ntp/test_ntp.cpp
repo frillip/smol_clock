@@ -377,6 +377,15 @@ int main(void)
     table = sources();
     CHECK(contains(table, "* 1 s1.example") && contains(table, "192.0.2.1"));
     CHECK(!contains(table, "s2.example")); // servers not set are left out
+    {
+        // One sample is no line yet: no frequency, bound or scatter to show.
+        Stream out;
+
+        ntp_print_stats(&out);
+        printf("%s", out.out.c_str());
+        CHECK(contains(out.out, "  1 s1.example"));
+        CHECK(out.out.size() > 3 && out.out.substr(out.out.size() - 3) == " -\n");
+    }
     run_s(64);
     CHECK(fake[1].polls == 2);
 
