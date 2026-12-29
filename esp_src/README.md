@@ -155,7 +155,7 @@ Offset is each server's latest sample against the clock as it then was, and +/- 
   1 rubidium.darksky.io        22  2h59m     +2.871      0.094  +12.00 us   41.00 us
 ```
 
-Used is the samples in the line, Span from the oldest of them to the latest, Freq the line's slope as the ESP's frequency error (+ = fast), Bound how far off that may be for the samples' noise, Offset the line now against the clock, Scatter as jitter above. Freq, Bound and Scatter are `-` until the server has a line. The Poll column is each server's own interval, and `Interval:` in `ntp tracking` (and TIME-NTP) the followed server's.
+Used is the samples in the line, Span from the oldest of them to the latest, Freq the line's slope as the ESP's frequency error (+ = fast), Bound how far off that may be for the samples' noise, Offset the line now against the clock, Scatter as jitter above. Until the server has a line, Freq, Bound and Scatter are `-` and Offset is its latest sample's, as in the table above. The Poll column is each server's own interval, and `Interval:` in `ntp tracking` (and TIME-NTP) the followed server's.
 
 `ntp.interval` is the longest interval rather than a fixed one.
 

@@ -13,7 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define LOOP_TIMING_SERVICES 16 // services noted: more are counted as "other"
+#define LOOP_TIMING_SERVICES 24 // services noted (loop() has 17): more are counted as the last
 #define LOOP_TIMING_SLOW_US  1000000LL
 #define LOOP_TIMING_DETAIL   24 // what a service was doing: a command, say
 

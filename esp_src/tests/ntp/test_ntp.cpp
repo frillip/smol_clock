@@ -677,6 +677,32 @@ int main(void)
         CHECK(contains(sources(), " 1 192.0.2.6") && !contains(sources(), " 4 "));
     }
 
+    printf("A server with no line yet: its offset as measured, however the clock moves\n");
+    {
+        std::string first, later;
+
+        CHECK(set_asymmetry(3000)); // to have the clock slewing
+        ntp_resync();
+        run_s(5);
+        user_prefs_set_string(user_prefs_ntp_server(2), "s9.example");
+        run_s(5);
+        for (std::string *row : {&first, &later})
+        {
+            Stream out;
+
+            ntp_print_stats(&out);
+            size_t at = out.out.find("  3 s9.example");
+            CHECK(at != std::string::npos);
+            *row = at != std::string::npos ? out.out.substr(at, out.out.find('\n', at) - at) : "";
+            run_s(40);
+        }
+        printf("%s\n", first.c_str());
+        CHECK(!first.empty() && first == later);
+        user_prefs_set_string(user_prefs_ntp_server(2), "");
+        CHECK(set_asymmetry(0));
+        run_s(6000);
+    }
+
     printf("ntp offset: each server's own samples moved, the clock with them\n");
     {
         int64_t before;

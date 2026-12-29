@@ -2151,6 +2151,21 @@ int main(void)
     CHECK(contains(out, "telnet 1.600 s \"telnet login\" (1 over 1 s)") &&
           contains(out, "serial 1.700 s \"telnet passwd\" (1 over 1 s)") && !contains(out, "hunter2") && !contains(out, "zq9"));
 
+    printf("esp -v: a time for every service loop() has\n");
+    {
+        static const char *const names[] = {"s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9",
+                                            "s10", "s11", "s12", "s13", "s14", "led", "updater"};
+
+        loop_timing_start(10000000);
+        for (int n = 0; n < 16; n++)
+        {
+            loop_timing_note(names[n], 10000000 + (n + 1) * 1000); // with those above, over 17
+        }
+        loop_timing_end(10016000, true, 1763000011U);
+        out = run("esp -v");
+        CHECK(contains(out, "led 1.000 ms") && contains(out, "updater 1.000 ms"));
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

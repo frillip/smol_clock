@@ -2422,7 +2422,7 @@ static int64_t line_span_us(const SmolTimeLine *line)
  * Each server's line. Used: samples in the line, Span: from the oldest of them to
  * the latest, Freq: the line's slope as the ESP's frequency error (+ = fast),
  * Bound: how far off that may be for the samples' noise, Offset: the line now
- * against the clock, Scatter: the typical error of one fast exchange about it.
+ * against the clock (with no line yet, the latest sample when it was taken), Scatter: the typical error of one fast exchange about it.
  */
 void ntp_print_stats(Stream *output)
 {
@@ -2451,13 +2451,16 @@ void ntp_print_stats(Stream *output)
         {
             output->printf(" %10s %10s", "-", "-");
         }
-        print_us(output, esp_clock_is_valid() ? line_against_clock(index, now) : 0, true);
         if (has_line(index))
         {
+            print_us(output, esp_clock_is_valid() ? line_against_clock(index, now) : 0, true);
             print_us(output, server->jitter_us, false);
         }
         else
         {
+            // Its latest sample as it was taken: run on to now without a
+            // frequency, it would drift off at the crystal's error.
+            print_us(output, server->measured_us, true);
             output->printf(" %10s", "-");
         }
         output->printf("\n");
