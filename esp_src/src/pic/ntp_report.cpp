@@ -79,8 +79,8 @@ static void build_esp_report(const NtpEdge *edge, SML_TIME_ESP_PAYLOAD *report)
     report->reference_changes = (uint16_t)edge->reference_changes;
     report->reference_changed_utc = edge->reference_changed_utc;
     // Both + = local slow here; + = fast on the wire, as TIME-NTP's.
-    report->crystal_ppb = clamp32(-((int64_t)edge->frequency_ppb + edge->temp_comp_ppb));
-    report->tcomp_ppb = clamp32(-edge->temp_comp_ppb);
+    report->crystal_ppb = clamp32(-((int64_t)edge->frequency_ppb + edge->compensation_ppb));
+    report->tcomp_ppb = clamp32(-edge->compensation_ppb);
     if (comp->enabled)
     {
         report->flags |= SML_ESP_TCOMP_ON;

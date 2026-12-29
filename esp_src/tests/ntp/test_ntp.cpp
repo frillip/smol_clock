@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/board.h"
 #include "../../src/console/console.h"
 #include "../../src/net/dhcp_ntp.h"
 #include "../../src/net/net_connect.h"
@@ -21,7 +22,7 @@
 #include "../../src/timing/ntp_client.h"
 #include "../../src/timing/ntp_packet.h"
 #include "../../src/timing/temp_comp.h"
-#include "../../src/timing/pps.h"
+#include "../../src/timing/pps_output.h"
 
 static int failures, checks;
 #define CHECK(cond)                                          \
@@ -268,6 +269,15 @@ const NtpClientStats *ntp_client_stats(void)
 // ---- The PPS: not run ----------------------------------------------------------------
 
 static PpsOutputStats pps_stats;
+static int pps_pin = -1; // as given to it
+static bool pps_refused;
+bool pps_output_init(int pin)
+{
+    pps_pin = pin;
+    return !pps_refused;
+}
+
+
 void pps_output_start(int64_t, int32_t)
 {
 }
@@ -666,7 +676,6 @@ int main(void)
         CHECK(!set_asymmetry(-NTP_ASYMMETRY_MAX_US - 1) && !set_offset(0, -NTP_OFFSET_MAX_US - 1));
 
         wanted.interval_s = 1024;
-        wanted.temp_comp_ppb_per_c = TEMP_COMP_NOT_SET;
         memset(name, 'a', sizeof name);
         name[NTP_HOST_SIZE] = '\0';
         wanted.server[3] = name; // one too long; the rest NULL, no servers
@@ -679,6 +688,59 @@ int main(void)
         CHECK(contains(sources(), " 4 192.0.2.6") && !contains(sources(), " 1 "));
         run_s(6000); // the clock's own settings again
         CHECK(contains(sources(), " 1 192.0.2.6") && !contains(sources(), " 4 "));
+    }
+
+    printf("The client alone: no PPS pin and no compensation unless given\n");
+    {
+        NtpConfig plain;
+        NtpEdge edge;
+        NtpStatus status;
+        NtpCompensation half = temp_comp_compensation;
+
+        CHECK(pps_pin == BOARD_ESP_PPS_PIN); // the clock's
+        CHECK(plain.interval_s == 512 && plain.pps_pin == -1 && plain.compensation == NULL &&
+              plain.server[0] == NULL && plain.dhcp == NTP_DHCP_DISABLED);
+        pps_pin = -2;
+        plain.server[0] = "192.0.2.6";
+        // As if the board warmed 10 C: nothing to do with this client.
+        temp_comp_configure(fake_now_us, true, -190);
+        temp_comp_temperature(fake_now_us, 3000);
+        CHECK(ntp_init(&plain) && pps_pin == -2); // no pin touched
+        for (int n = 0; n < 20000; n++)
+        {
+            fake_now_us += 1000000;
+            fake_millis += 1000;
+            temp_comp_temperature(fake_now_us, 4000);
+            ntp_service(true);
+            ntp_service(true);
+        }
+        ntp_status(&status);
+        printf("  clock error %+lld us\n", (long long)error_us());
+        CHECK(temp_comp_rate_ppb() == 1900 && status.synced && magnitude(error_us() - fake[6].bias_us) < 30);
+        CHECK(esp_clock_utc_us(fake_now_us) == esp_clock_model_utc_us(fake_now_us));
+        CHECK(status.short_polls_s == 0 && status.short_polls_reason[0] == '\0');
+        CHECK(!ntp_take_edge(&edge) && status.edges == 0);
+
+        // A pin that cannot be used, or half a compensation: refused.
+        plain.pps_pin = 34;
+        pps_refused = true;
+        CHECK(!ntp_init(&plain) && pps_pin == 34);
+        pps_refused = false;
+        plain.pps_pin = -1;
+        half.rate_ppb = NULL;
+        plain.compensation = &half;
+        CHECK(!ntp_init(&plain));
+        // One with nothing to learn and no wish for short polls will do.
+        half = temp_comp_compensation;
+        half.sample = NULL;
+        half.longest_poll_s = NULL;
+        CHECK(ntp_init(&plain));
+        ntp_service(true);
+        ntp_service(true);
+
+        ntp_settings_init(); // the clock's own again
+        run_s(6000);
+        console.clear();
     }
 
     printf("Events: a line of text each to the handler, whole on the console, or to nobody\n");
@@ -1038,7 +1100,7 @@ int main(void)
         // 1 C over 20 min, then steady.
         for (int t = 0; t < 1200; t += 5)
         {
-            ntp_board_temperature(3000 + t * 100 / 1200);
+            temp_comp_temperature(fake_now_us, 3000 + t * 100 / 1200);
             run_s(5);
         }
         Stream during;
@@ -1052,14 +1114,14 @@ int main(void)
         CHECK(all_polls() - at >= 4);
         for (int t = 0; t < 4500; t += 5)
         {
-            ntp_board_temperature(3100);
+            temp_comp_temperature(fake_now_us, 3100);
             run_s(5);
         }
         CHECK(contains(console, "NTP: short polls end\n"));
         at = all_polls();
         for (int t = 0; t < 7200; t += 5)
         {
-            ntp_board_temperature(3100);
+            temp_comp_temperature(fake_now_us, 3100);
             run_s(5);
         }
         printf("  %u polls in the 2 h after\n", all_polls() - at);
@@ -1072,7 +1134,7 @@ int main(void)
         console.clear();
         for (int t = 0; t < 1200; t += 5)
         {
-            ntp_board_temperature(3000 + t * 100 / 1200);
+            temp_comp_temperature(fake_now_us, 3000 + t * 100 / 1200);
             run_s(5);
         }
         Stream learning;

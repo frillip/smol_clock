@@ -23,7 +23,7 @@
 #include "../../src/console/ntp_print.h"
 #include "../../src/pic/ntp_report.h"
 #include "../../src/timing/ntp.h"
-#include "../../src/timing/pps.h"
+#include "../../src/timing/pps_capture.h"
 #include "../../src/tz/leap.h"
 #include "../../src/tz/tzinfo.h"
 #include "../../src/util/parse.h"

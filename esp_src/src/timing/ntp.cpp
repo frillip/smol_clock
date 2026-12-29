@@ -17,8 +17,7 @@
 #include "lib/smol_time_poll.h"
 #include "ntp_client.h"
 #include "ntp_select.h"
-#include "pps.h"
-#include "temp_comp.h"
+#include "pps_output.h"
 
 #define LEARN_FIRST_S     64U
 #define POLL_MIN_S        128U // each server's interval adapts from here to ntp.interval
@@ -167,7 +166,10 @@ typedef struct
     int64_t split_gap_us;
     uint32_t max_interval_s; // ntp.interval: the longest poll interval
     uint32_t longest_s;      // the longest now: that, or less while short polls are asked for
-    TempCompPolls short_polls; // what was asked for at the last pass (temp_comp.h)
+    // The longest poll the compensation wanted at the last pass, 0 for no
+    // wish, and why.
+    uint32_t short_polls_s;
+    const char *short_polls_reason;
     bool edge_ready; // edge is new since it was last taken
     NtpEdge edge;    // the latest ESP PPS edge
     // The clock's reference: changes since start (another server followed,
@@ -189,6 +191,7 @@ static void *event_context;
 // As last configured (ntp_configure), its names in config_hosts.
 static NtpConfig config;
 static char config_hosts[NTP_SERVERS][NTP_HOST_SIZE];
+static const NtpCompensation *compensation; // as at ntp_init(), NULL for none
 // Each server's samples and fitted line (lib/smol_time_line.h), apart from the
 // rest: they are large, and NtpServer is reset by assignment.
 static SmolTimeLine server_lines[NTP_SLOTS];
@@ -284,6 +287,13 @@ static bool config_ok(const NtpConfig *wanted)
 }
 
 
+static bool compensation_ok(const NtpCompensation *wanted)
+{
+    return wanted == NULL ||
+           (wanted->correction_us != NULL && wanted->rate_ppb != NULL && wanted->active != NULL);
+}
+
+
 // wanted taken on as config, its names copied.
 static void keep_config(const NtpConfig *wanted)
 {
@@ -310,10 +320,15 @@ bool ntp_init(const NtpConfig *wanted)
     {
         return false;
     }
+    if (!compensation_ok(wanted->compensation) ||
+        (wanted->pps_pin >= 0 && !pps_output_init(wanted->pps_pin)))
+    {
+        return false;
+    }
     keep_config(wanted);
+    compensation = wanted->compensation;
     esp_clock_init();
-    temp_comp_init();
-    temp_comp_restore(config.temp_comp_learnt_ppb_per_c, config.temp_comp_learnt_estimates);
+    esp_clock_set_compensation(compensation);
     ntp_client_init();
     ntp.peer = -1;
     ntp.polling = -1;
@@ -321,7 +336,8 @@ bool ntp_init(const NtpConfig *wanted)
     ntp.fed_by = -1;
     ntp.max_interval_s = config.interval_s;
     ntp.longest_s = ntp.max_interval_s;
-    ntp.short_polls = TEMP_COMP_POLLS_NORMAL;
+    ntp.short_polls_s = 0;
+    ntp.short_polls_reason = "";
     smol_time_combine_reset(&ntp.combine);
     for (int index = 0; index < NTP_SLOTS; index++)
     {
@@ -452,11 +468,24 @@ static void set_system_time(void)
 }
 
 
-// The longest poll temp_comp asks for, within the adaptive range; 0: none.
-static uint32_t short_polls_s(TempCompPolls polls)
+// The longest poll the compensation wants now, s, and why; 0 and "" for no wish.
+static uint32_t wanted_poll_s(const char **reason)
 {
-    uint32_t cap = temp_comp_polls_s(polls);
+    const char *why = "";
+    uint32_t wanted_s = 0;
 
+    if (compensation != NULL && compensation->longest_poll_s != NULL)
+    {
+        wanted_s = compensation->longest_poll_s(compensation->context, now_us(), &why);
+    }
+    *reason = wanted_s != 0 ? why : "";
+    return wanted_s;
+}
+
+
+// That within the adaptive range; 0: none.
+static uint32_t short_polls_s(uint32_t cap)
+{
     if (cap == 0)
     {
         return 0;
@@ -1016,7 +1045,8 @@ static void add_to_line(int index, const EspClockSample *sample)
     SmolTimeLine *line = &server_lines[index];
     SmolTimeLineSample entry;
     // With the crystal compensated: COMPENSATED_SPAN_S.
-    uint32_t span_s = temp_comp_status()->state == TEMP_COMP_ACTIVE ? COMPENSATED_SPAN_S : 0U;
+    uint32_t span_s =
+        compensation != NULL && compensation->active(compensation->context) ? COMPENSATED_SPAN_S : 0U;
 
     if (server->stats_address[0] != '\0') // it has samples
     {
@@ -1367,13 +1397,17 @@ static void handle_poll(int index, const NtpPollResult *poll)
     // server's path.
     sample = poll->sample;
     sample.offset_us += config.asymmetry_us + config.offset_us[index];
-    if (index == ntp.peer)
+    if (compensation != NULL)
     {
-        temp_comp_learn(sample.local_us, sample.offset_us, sample.delay_us, index);
+        if (index == ntp.peer && compensation->sample != NULL)
+        {
+            compensation->sample(compensation->context, sample.local_us, sample.offset_us,
+                                 sample.delay_us, index);
+        }
+        // The compensation taken off: the lines and the model see what it
+        // does not explain.
+        sample.offset_us -= compensation->correction_us(compensation->context, sample.local_us);
     }
-    // The temperature compensation taken off: the lines and the model see
-    // what it does not explain (temp_comp.h).
-    sample.offset_us -= temp_comp_us(sample.local_us);
     server->measured_us = esp_clock_is_valid() ? against_clock(&sample) : 0;
     server->sample = sample;
     server->count++;
@@ -1488,7 +1522,8 @@ static void note_edge(const PpsEdge *pps)
     edge->interval_s = followed_interval_s();
     edge->frequency_known = status->frequency_samples != 0;
     edge->frequency_ppb = status->frequency_ppb;
-    edge->temp_comp_ppb = temp_comp_status()->rate_ppb;
+    edge->compensation_ppb =
+        compensation != NULL ? compensation->rate_ppb(compensation->context) : 0;
     edge->followed = ntp.peer;
     edge->combined = ntp_servers_in_use();
     for (int index = 0; index < NTP_SLOTS; index++)
@@ -1591,7 +1626,7 @@ static void set_longest_poll(uint32_t longest_s)
 // ntp.interval, or less while the temperature compensation wants short polls.
 static void update_longest_poll(void)
 {
-    uint32_t cap = short_polls_s(ntp.short_polls);
+    uint32_t cap = short_polls_s(ntp.short_polls_s);
 
     set_longest_poll(cap != 0 ? cap : ntp.max_interval_s);
 }
@@ -1848,44 +1883,28 @@ static int next_due(void)
 }
 
 
-// Short polls asked for (temp_comp.h): in at once, not from the next
+// Short polls asked for (the compensation): in at once, not from the next
 // adaptation, which could be an interval away. After their end each
 // interval lengthens by the usual rule.
 static void short_polls_now(void)
 {
-    TempCompPolls polls = temp_comp_short_polls(now_us());
-    uint32_t cap = short_polls_s(polls);
+    const char *reason;
+    uint32_t wanted_s = wanted_poll_s(&reason);
 
-    if (polls != ntp.short_polls)
+    if (wanted_s != ntp.short_polls_s || strcmp(reason, ntp.short_polls_reason) != 0)
     {
-        if (polls != TEMP_COMP_POLLS_NORMAL)
+        if (wanted_s != 0)
         {
-            ntp_event("short polls: %s, %lu s", temp_comp_polls_name(polls), (unsigned long)cap);
+            ntp_event("short polls: %s, %lu s", reason, (unsigned long)short_polls_s(wanted_s));
         }
         else
         {
             ntp_event("short polls end");
         }
-        ntp.short_polls = polls;
+        ntp.short_polls_s = wanted_s;
+        ntp.short_polls_reason = reason;
     }
     update_longest_poll();
-}
-
-
-bool ntp_take_learnt(int32_t *ppb_per_c, int32_t *estimates)
-{
-    if (!temp_comp_take_learnt(ppb_per_c, estimates))
-    {
-        return false;
-    }
-    ntp_event("crystal %+ld ppb/C learnt (%ld estimates)", (long)*ppb_per_c, (long)*estimates);
-    return true;
-}
-
-
-void ntp_board_temperature(int32_t centic)
-{
-    temp_comp_temperature(now_us(), centic);
 }
 
 
@@ -1924,14 +1943,11 @@ void ntp_service(bool network_up)
 {
     NtpServer *server;
     int index;
-    int64_t now = now_us();
 
     if (!ntp.started)
     {
         return;
     }
-    temp_comp_configure(now, config.temp_comp, config.temp_comp_ppb_per_c);
-    temp_comp_service(now);
     short_polls_now();
     check_settings();
     take_result(network_up);
@@ -2055,7 +2071,8 @@ uint32_t ntp_reference_changes(void)
 void ntp_status(NtpStatus *status)
 {
     const NtpClientStats *stats = ntp_client_stats();
-    TempCompPolls polls = temp_comp_short_polls(now_us());
+    const char *reason;
+    uint32_t wanted_s = wanted_poll_s(&reason);
 
     *status = NtpStatus();
     status->valid = esp_clock_is_valid();
@@ -2092,11 +2109,8 @@ void ntp_status(NtpStatus *status)
 
     status->interval_s = followed_interval_s();
     status->max_interval_s = ntp.max_interval_s;
-    if (polls != TEMP_COMP_POLLS_NORMAL)
-    {
-        status->short_polls_s = short_polls_s(polls);
-        status->short_polls_reason = temp_comp_polls_name(polls);
-    }
+    status->short_polls_s = short_polls_s(wanted_s);
+    status->short_polls_reason = reason;
     status->polls = stats->polls;
     status->good_polls = stats->good_polls;
     status->exchanges = stats->exchanges;

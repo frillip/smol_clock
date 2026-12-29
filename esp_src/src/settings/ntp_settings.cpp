@@ -2,7 +2,10 @@
 
 #include <esp_timer.h>
 
+#include "../board.h"
+#include "../console/ntp_print.h"
 #include "../timing/ntp.h"
+#include "../timing/temp_comp.h"
 #include "user_prefs.h"
 
 #define LEARNT_SAVE_US (3600LL * 1000000)
@@ -23,16 +26,16 @@ static void config_from_settings(NtpConfig *config)
     {
         config->offset_us[server] = user_prefs_ntp_offset_us[server];
     }
-    config->temp_comp = user_prefs_esp_tcomp.enabled != 0;
-    config->temp_comp_ppb_per_c = user_prefs_esp_tcomp.set_ppb_per_c;
-    config->temp_comp_learnt_ppb_per_c = user_prefs_esp_tcomp.learnt_ppb_per_c;
-    config->temp_comp_learnt_estimates = user_prefs_esp_tcomp.learnt_estimates;
+    config->pps_pin = BOARD_ESP_PPS_PIN;
+    config->compensation = &temp_comp_compensation; // on or off is its own setting
 }
 
 bool ntp_settings_init(void)
 {
     NtpConfig config;
 
+    temp_comp_init();
+    temp_comp_restore(user_prefs_esp_tcomp.learnt_ppb_per_c, user_prefs_esp_tcomp.learnt_estimates);
     config_from_settings(&config);
     return ntp_init(&config);
 }
@@ -45,15 +48,19 @@ bool ntp_settings_apply(void)
     return ntp_configure(&config);
 }
 
-static void keep_learnt(void)
+static void keep_learnt(int64_t now)
 {
     static int64_t saved_us;
     static bool pending;
-    int64_t now = esp_timer_get_time();
     int32_t ppb_per_c, estimates;
 
-    if (ntp_take_learnt(&ppb_per_c, &estimates))
+    if (temp_comp_take_learnt(&ppb_per_c, &estimates))
     {
+        char text[NTP_EVENT_TEXT];
+
+        snprintf(text, sizeof(text), "crystal %+ld ppb/C learnt (%ld estimates)", (long)ppb_per_c,
+                 (long)estimates);
+        ntp_print_event(text, NULL); // with the client's own
         user_prefs_esp_tcomp.learnt_ppb_per_c = ppb_per_c;
         user_prefs_esp_tcomp.learnt_estimates = estimates;
         pending = true;
@@ -72,6 +79,10 @@ static void keep_learnt(void)
 
 void ntp_settings_service(void)
 {
+    int64_t now = esp_timer_get_time();
+
     ntp_settings_apply();
-    keep_learnt();
+    temp_comp_configure(now, user_prefs_esp_tcomp.enabled != 0, user_prefs_esp_tcomp.set_ppb_per_c);
+    temp_comp_service(now);
+    keep_learnt(now);
 }

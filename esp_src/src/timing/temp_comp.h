@@ -84,6 +84,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ntp_compensation.h"
+
 #define TEMP_COMP_DEFAULT_PPB_PER_C (-180) // + = the crystal runs fast when warmer
 #define TEMP_COMP_MAX_PPB_PER_C     2000
 #define TEMP_COMP_NOT_SET           INT32_MIN  // no coefficient set by hand
@@ -167,6 +169,9 @@ typedef struct
     int minutes;          // readings held, to TEMP_COMP_HISTORY_MINUTES
     int steady_minutes;   // moving, but within TEMP_COMP_STEADY_CENTIC so long
 } TempCompStatus;
+
+// It, for the NTP client's configuration (ntp_config.h).
+extern const NtpCompensation temp_comp_compensation;
 
 void temp_comp_init(void);
 // What was learnt before (NVS), at start or after temp_comp_forget().

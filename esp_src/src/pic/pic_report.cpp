@@ -1,7 +1,7 @@
 #include "pic_report.h"
 
 #include "../timing/ntp.h"
-#include "../timing/pps.h"
+#include "../timing/pps_capture.h"
 #include "../util/time_text.h"
 #include "pic_link.h"
 

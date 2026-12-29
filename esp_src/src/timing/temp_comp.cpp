@@ -680,3 +680,44 @@ const char *temp_comp_source_name(TempCompSource source)
     }
     return "?";
 }
+
+
+// ---- For the NTP client (ntp_compensation.h): there is one, so no context ---------------
+
+static int64_t client_correction_us(void *, int64_t local_us)
+{
+    return temp_comp_us(local_us);
+}
+
+
+static int64_t client_rate_ppb(void *)
+{
+    return temp_comp_rate_ppb();
+}
+
+
+static bool client_active(void *)
+{
+    return comp.state == TEMP_COMP_ACTIVE;
+}
+
+
+static void client_sample(void *, int64_t local_us, int64_t offset_us, int64_t delay_us, int server)
+{
+    temp_comp_learn(local_us, offset_us, delay_us, server);
+}
+
+
+static uint32_t client_longest_poll_s(void *, int64_t local_us, const char **reason)
+{
+    TempCompPolls polls = temp_comp_short_polls(local_us);
+
+    *reason = temp_comp_polls_name(polls);
+    return temp_comp_polls_s(polls);
+}
+
+
+const NtpCompensation temp_comp_compensation = {
+    NULL,          client_correction_us,  client_rate_ppb, client_active,
+    client_sample, client_longest_poll_s,
+};

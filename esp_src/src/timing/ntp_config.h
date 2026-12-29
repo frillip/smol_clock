@@ -7,7 +7,10 @@
 #define NTP_CONFIG_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+#include "ntp_compensation.h"
 
 #define NTP_SERVERS   4   // set by name; server 0, DHCP's, is besides
 #define NTP_HOST_SIZE 104 // a server's name, with the NUL
@@ -28,26 +31,27 @@ typedef enum
     NTP_DHCP_PREFERRED = 2,
 } NtpDhcpMode;
 
-typedef struct
+// As declared, before anything is set: no servers, the longest poll 512 s, no
+// PPS and no compensation.
+typedef struct NtpConfig
 {
     // Servers 1 to NTP_SERVERS, by name or address; NULL or "" for none.
     // Copied: the strings need not outlive the call.
-    const char *server[NTP_SERVERS];
-    NtpDhcpMode dhcp;
-    uint32_t interval_s; // the longest poll interval: each server's adapts up to it
+    const char *server[NTP_SERVERS] = {};
+    NtpDhcpMode dhcp = NTP_DHCP_DISABLED;
+    uint32_t interval_s = 512; // the longest poll interval: each server's adapts up to it
     // Added to every sample's offset (UTC - local), us, + = the clock later:
     // for the ESP's own end of every path.
-    int32_t asymmetry_us;
+    int32_t asymmetry_us = 0;
     // The same on top for one server's path, by server number, 0 DHCP's.
-    int32_t offset_us[NTP_SERVERS + 1];
-    // The crystal's temperature compensation (temp_comp.h): on or off, and the
-    // coefficient set by hand, ppb/C, or TEMP_COMP_NOT_SET.
-    bool temp_comp;
-    int32_t temp_comp_ppb_per_c;
-    // What it learnt before, and from how many estimates (0: nothing). Read
-    // at the start only: from then on it is what ntp_take_learnt() gives.
-    int32_t temp_comp_learnt_ppb_per_c;
-    int32_t temp_comp_learnt_estimates;
+    int32_t offset_us[NTP_SERVERS + 1] = {};
+    // Read at the start only (ntp_init()):
+    // The pin for a pulse on every UTC second (pps_output.h), -1 for none. Its
+    // edges are what ntp_take_edge() reports.
+    int pps_pin = -1;
+    // What corrects the clock between polls (ntp_compensation.h), NULL for
+    // nothing. Not copied: it must stay as it is.
+    const NtpCompensation *compensation = NULL;
 } NtpConfig;
 
 #endif // NTP_CONFIG_H

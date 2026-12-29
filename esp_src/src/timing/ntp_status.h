@@ -56,7 +56,7 @@ typedef struct
     uint32_t interval_s;            // the followed server's; with none, the longest
     uint32_t max_interval_s;        // as configured
     uint32_t short_polls_s;         // the longest while short polls are wanted, 0 if not
-    const char *short_polls_reason; // ... why
+    const char *short_polls_reason; // ... why, "" if not
     uint32_t polls;
     uint32_t good_polls;
     uint32_t exchanges;
@@ -153,10 +153,10 @@ typedef struct
     int64_t last_offset_us;
     uint32_t interval_s; // the followed server's poll interval
     // The crystal, + = local slow: the model's estimate, and what the
-    // temperature compensation adds to it
+    // compensation adds to it
     bool frequency_known;
     int32_t frequency_ppb;
-    int64_t temp_comp_ppb;
+    int64_t compensation_ppb;
     // The servers, bit n for server n
     int followed; // -1 if none
     uint8_t combined;

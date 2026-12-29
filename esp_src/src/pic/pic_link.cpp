@@ -5,7 +5,7 @@
 
 #include "../board.h"
 #include "../console/console.h"
-#include "../timing/pps.h"
+#include "../timing/pps_capture.h"
 #include "pic_report.h"
 #include "sml_stream.h"
 

@@ -3,8 +3,6 @@
 #include <math.h>
 #include <string.h>
 
-#include "temp_comp.h"
-
 // After a step, the edge is reported as correcting for this long.
 #define STEP_CORRECTING_US 2000000LL
 
@@ -30,6 +28,7 @@ typedef struct
 } EspClock;
 
 static EspClock clock_state;
+static const NtpCompensation *compensation; // NULL for none
 
 static int64_t magnitude(int64_t value)
 {
@@ -42,6 +41,25 @@ void esp_clock_init(void)
     memset(&clock_state, 0, sizeof(clock_state));
     clock_state.status.skew_ppb = -1;
     clock_state.status.frequency_error_ppb = -1;
+}
+
+
+void esp_clock_set_compensation(const NtpCompensation *wanted)
+{
+    compensation = wanted;
+}
+
+
+// What it adds at local_us, us, and its rate now, ppb.
+static int64_t correction_us(int64_t local_us)
+{
+    return compensation != NULL ? compensation->correction_us(compensation->context, local_us) : 0;
+}
+
+
+static int64_t correction_ppb(void)
+{
+    return compensation != NULL ? compensation->rate_ppb(compensation->context) : 0;
 }
 
 
@@ -69,7 +87,7 @@ static int64_t slewed(int64_t local_us)
 }
 
 
-// UTC as the model has it, without the temperature compensation: what the
+// UTC as the model has it, without the compensation: what the
 // NTP samples, with the compensation taken off, are judged against.
 static int64_t model_utc(int64_t local_us)
 {
@@ -88,7 +106,7 @@ int64_t esp_clock_model_utc_us(int64_t local_us)
 
 int64_t esp_clock_utc_us(int64_t local_us)
 {
-    return model_utc(local_us) + temp_comp_us(local_us);
+    return model_utc(local_us) + correction_us(local_us);
 }
 
 
@@ -485,9 +503,8 @@ bool esp_clock_correcting(int64_t local_us)
 int32_t esp_clock_period_adjust_q16(void)
 {
     // A UTC second lasts 1e6 / (1 + f) local microseconds, about 1e6 x (1 - f),
-    // f the model's and the temperature compensation's rates together.
-    return (int32_t)(-((int64_t)clock_state.status.frequency_ppb + temp_comp_rate_ppb()) * 65536 /
-                     1000);
+    // f the model's and the compensation's rates together.
+    return (int32_t)(-((int64_t)clock_state.status.frequency_ppb + correction_ppb()) * 65536 / 1000);
 }
 
 

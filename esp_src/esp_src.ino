@@ -40,7 +40,8 @@
 #include "src/timing/ntp.h"
 #include "src/timing/ntp_gnss.h"
 #include "src/timing/esp_time.h"
-#include "src/timing/pps.h"
+#include "src/timing/pps_capture.h"
+#include "src/timing/temp_comp.h"
 #include "src/tz/leap.h"
 #include "src/tz/tzinfo.h"
 #include "src/util/loop_timing.h"
@@ -70,7 +71,10 @@ void setup()
     // A new image's fate, or the last one's: rolled back from (app_image.h).
     app_image_init(&Serial, user_prefs_wifi_enabled != 0);
     nvs_cache_init(&Serial); // what may be lost without harm (nvs_cache.h)
-    pps_init();
+    pps_capture_init();
+    // Low until the NTP client takes it over (ntp_settings_init()).
+    pinMode(BOARD_ESP_PPS_PIN, OUTPUT);
+    digitalWrite(BOARD_ESP_PPS_PIN, LOW);
     pic_link_init();
     pic_link_set_command_handler(commands_from_pic);
     pic_boot_init(&Serial);
@@ -79,7 +83,7 @@ void setup()
     ntp_set_event_handler(ntp_print_event, NULL);
     if (!ntp_settings_init())
     {
-        Serial.print("NTP: settings out of range, NOT STARTED\n");
+        Serial.print("NTP: configuration refused, NOT STARTED\n");
     }
     net_task_init(); // HTTPS off loop(): tzinfo's and the updater's (net_task.h)
     tzinfo_init(&Serial);
@@ -101,7 +105,7 @@ static void service_temperature(void)
     if (pic_link_get(SML_CLASS_STAT, SML_STAT_ENV, &env, 1000U) &&
         (env.flags & SML_ENV_BOARD_TEMP_VALID))
     {
-        ntp_board_temperature(env.board_temperature_centic);
+        temp_comp_temperature(esp_timer_get_time(), env.board_temperature_centic);
     }
 }
 

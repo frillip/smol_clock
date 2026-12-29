@@ -84,6 +84,7 @@ static void test_clock(void)
     printf("The clock: UTC with the compensation, the model without\n");
     temp_comp_init();
     esp_clock_init();
+    esp_clock_set_compensation(&temp_comp_compensation);
     sample.local_us = 100 * S;
     sample.offset_us = 1800000000LL * S;
     sample.delay_us = 2000;
@@ -124,6 +125,7 @@ static Result run_day(int32_t coefficient, double tempco, double swing_s, unsign
     srand(seed);
     temp_comp_init();
     esp_clock_init();
+    esp_clock_set_compensation(&temp_comp_compensation);
     temp_comp_configure(1, coefficient != 0, coefficient);
     for (int64_t t = 1; t <= 86400; t++)
     {

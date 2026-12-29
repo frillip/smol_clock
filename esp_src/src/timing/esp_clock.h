@@ -30,7 +30,7 @@
  *     window's best left out (their asymmetry is unknown). Needs
  *     ESP_CLOCK_FREQUENCY_MIN_US of span; two samples give a first estimate.
  *
- * The ESP crystal's temperature compensation (temp_comp.h) sits outside the
+ * A compensation (ntp_compensation.h; the crystal's temperature's, temp_comp.h) sits outside the
  * model: samples come in with it taken off, so the model fits what it does
  * not explain, and esp_clock_utc_us() adds it back.
  *
@@ -56,6 +56,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "ntp_compensation.h"
 
 #define ESP_CLOCK_STEP_US           128000LL
 #define ESP_CLOCK_GENTLE_US         8000LL
@@ -121,6 +123,9 @@ typedef struct
 } EspClockStatus;
 
 void esp_clock_init(void);
+// What is added to the model from now on (ntp_compensation.h), NULL for nothing,
+// as at first. Before the clock is set: its phase would step the clock.
+void esp_clock_set_compensation(const NtpCompensation *compensation);
 // now_us: local time of the update. time_constant_us: how long a gentle
 // correction should take (the slew is never faster than ESP_CLOCK_GENTLE_PPM).
 // estimate: the caller's, or NULL. The sample is kept either way, for the
@@ -129,8 +134,8 @@ EspClockAction esp_clock_update(const EspClockSample *sample, int64_t now_us,
                                 int64_t time_constant_us, const EspClockEstimate *estimate);
 
 bool esp_clock_is_valid(void);
-// Valid only while esp_clock_is_valid(). With the temperature
-// compensation (temp_comp.h) added: the clock's UTC.
+// Valid only while esp_clock_is_valid(). With the compensation, if any,
+// added: the clock's UTC.
 int64_t esp_clock_utc_us(int64_t local_us);
 // ... without it: the model alone, which the samples (given with the
 // compensation taken off, ntp.cpp) are judged against.
@@ -142,7 +147,7 @@ uint32_t esp_clock_uncertainty_ns(int64_t local_us);
 bool esp_clock_correcting(int64_t local_us);
 // Local microseconds to add to 1 000 000 for one UTC second, Q16 (the PPS
 // uses it to run on while the loop is busy).
-// With the temperature compensation's rate now.
+// With the compensation's rate now.
 int32_t esp_clock_period_adjust_q16(void);
 
 // The drift allowed for since a sample, ppb (see above).

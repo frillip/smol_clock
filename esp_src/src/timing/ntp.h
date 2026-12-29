@@ -1,8 +1,8 @@
 /*
  * NTP time on the ESP: polls up to NTP_SERVERS servers (ntp_client), one at
  * a time, chooses the one to follow (ntp_select), disciplines the clock
- * model (esp_clock) by it alone, and drives the ESP PPS (pps), saying what
- * the clock was at each edge (ntp_take_edge).
+ * model (esp_clock) by it alone, and, given a pin, drives the ESP PPS
+ * (pps_output), saying what the clock was at each edge (ntp_take_edge).
  *
  * Each server is its own client: it is resolved once and its addresses
  * kept (the first record lwIP returns for each family, preferred family
@@ -58,13 +58,13 @@
 typedef void (*NtpEventHandler)(const char *text, void *context);
 void ntp_set_event_handler(NtpEventHandler handler, void *context);
 // Starts the client. False, and nothing started, if config is out of range
-// (ntp_config.h).
+// (ntp_config.h), or its PPS pin cannot be used.
 bool ntp_init(const NtpConfig *config);
 // A new configuration, in whole: only what differs from the one in force has
 // any effect, so it may be called with the same one at any time. A server
 // whose name changes starts again. A correction that changes moves the
-// samples kept with it, so the lines carry on. False, and nothing changed, if
-// out of range.
+// samples kept with it, so the lines carry on. The PPS pin and the compensation
+// stay as they were at ntp_init(). False, and nothing changed, if out of range.
 bool ntp_configure(const NtpConfig *config);
 void ntp_service(bool network_up);
 // Poll now (ntp sync, SML_USER_ESP_NTP_SYNC).
@@ -72,12 +72,6 @@ void ntp_resync(void);
 
 bool ntp_is_valid(void);  // the clock has been set
 bool ntp_is_synced(void); // ... and recently updated
-// The board's temperature (the PIC's BME280, STAT-ENV), 0.01 C, as it
-// arrives: for the ESP crystal's temperature compensation (temp_comp.h).
-void ntp_board_temperature(int32_t centic);
-// A new coefficient learnt from it since the last call: true, with it and the
-// estimates behind it, to keep for the next start's configuration.
-bool ntp_take_learnt(int32_t *ppb_per_c, int32_t *estimates);
 // The servers steering the clock (those combined), bit n for server
 // n (0 DHCP's, 1 to 4 those set). 0 if none.
 uint8_t ntp_servers_in_use(void);
@@ -87,7 +81,7 @@ bool ntp_utc_now(uint32_t *utc_seconds);
 bool ntp_utc_at(int64_t local_us, int64_t *utc_us);
 
 // Each ESP PPS edge once, with the clock as it was then: true if there has been
-// one since the last call.
+// one since the last call. Never without a PPS pin.
 bool ntp_take_edge(NtpEdge *edge);
 // Changes to the clock's reference since start (NtpStatus reference_changes).
 uint32_t ntp_reference_changes(void);

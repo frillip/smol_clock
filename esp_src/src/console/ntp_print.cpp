@@ -4,7 +4,7 @@
 
 #include "../pic/ntp_report.h"
 #include "../timing/ntp.h"
-#include "../timing/pps.h"
+#include "../timing/pps_output.h"
 #include "../util/time_text.h"
 #include "console.h"
 
