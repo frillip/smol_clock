@@ -198,25 +198,20 @@ bool net_task_start(const NetJob *given, uint32_t *id)
     }
     set_clock_for_tls();
     portENTER_CRITICAL(&lock);
-    if (busy)
+    // A result not yet taken is as busy as a running job: starting over it
+    // threw it away, and its owner waited for it ever after (an automatic
+    // update, downloaded but never finished, 2026-12-29).
+    if (busy || ready)
     {
         portEXIT_CRITICAL(&lock);
         return false;
     }
     busy = true;
-    // A result never taken (its owner gave up): its body freed below,
-    // outside the lock.
-    NetResult stale = ready ? result : NetResult();
-    ready = false;
     job = *given;
     *id = ++next_id == 0 ? ++next_id : next_id;
     result = NetResult();
     result.id = *id;
     portEXIT_CRITICAL(&lock);
-    if (stale.body != NULL)
-    {
-        free(stale.body);
-    }
     xTaskNotifyGive(task);
     return true;
 }
@@ -227,7 +222,7 @@ bool net_task_busy(void)
     bool now;
 
     portENTER_CRITICAL(&lock);
-    now = busy;
+    now = busy || ready;
     portEXIT_CRITICAL(&lock);
     return now;
 }

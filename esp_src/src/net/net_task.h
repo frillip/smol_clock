@@ -54,7 +54,9 @@ typedef struct
 } NetResult;
 
 void net_task_init(void);
-// Starts a job unless one is running (false). *id: to take its result by.
+// Starts a job unless one is running, or its result has not been taken yet (false).
+// *id: to take its result by. It must be taken, wanted or not: until then no other
+// job can start.
 bool net_task_start(const NetJob *job, uint32_t *id);
 // The system clock is set well enough for certificates' dates (after
 // NET_CLOCK_SET_S), set from the PIC's time first if it is not: NTP, or the
