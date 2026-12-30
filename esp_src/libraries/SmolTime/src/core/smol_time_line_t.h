@@ -1,4 +1,4 @@
-// Made by tools/make_t_table.py. Do not edit.
+// Made by tests/core/tools/make_t_table.py. Do not edit.
 // Student's t, two-sided 99.9 %, by degrees of freedom from 1.
 #ifndef SMOL_TIME_LINE_T_H
 #define SMOL_TIME_LINE_T_H

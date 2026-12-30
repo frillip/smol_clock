@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-// Specification, section 1: one to five servers. The limits in the .c file are worked out for up to five.
+// One to five servers. The limits in the .c file are worked out for up to five.
 #define SMOL_TIME_COMBINE_SLOTS 5
 
 
@@ -57,11 +57,12 @@ void smol_time_combine_reset(SmolTimeCombine *combine);
 void smol_time_combine_forget(SmolTimeCombine *combine, int slot);
 
 /*
- * Combines the servers that agree, are settled, and are not far worse than the best: the followed one too may be
- * left out. The followed one alone when there is no majority, or when none is settled. False, and a result of zeros, if the followed slot is empty.
+ * Combines the servers that agree, are settled, and are not far worse than the best: the followed one too may
+ * be left out. The followed one alone when there is no majority, or when none is settled. False, and a result
+ * of zeros, if the followed slot is empty.
  *
  * Poll near servers at the same interval. On a moving crystal one polled much less often lags by more than its
- * scatter shows, and counts for too much: results/sim-combine.txt, table 4.
+ * scatter shows, and counts for too much.
  *
  * The followed server's distance does not belong to this offset. One that does is that distance plus the
  * difference between the two offsets.

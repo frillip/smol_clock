@@ -805,8 +805,8 @@ static void select_server(SmolTimeClient *client, int fresh)
         (client->selection.verdict[DHCP_SLOT] == SMOL_TIME_VERDICT_CANDIDATE ||
          client->selection.verdict[DHCP_SLOT] == SMOL_TIME_VERDICT_SELECTED))
     {
-        // DHCP's server preferred, as chronyd's prefer: followed while it
-        // agrees with the majority, and the others not combined with it.
+        // DHCP's server preferred: followed while it agrees with the majority,
+        // and the others not combined with it.
         if (client->selection.selected >= 0 && client->selection.selected != DHCP_SLOT)
         {
             client->selection.verdict[client->selection.selected] = SMOL_TIME_VERDICT_CANDIDATE;
@@ -1654,8 +1654,7 @@ static void take_result(SmolTimeClient *client, bool network_up)
 /*
  * The server's addresses: both families, the preferred first
  * (smol_time_network.h), looked up by the client task (smol_time_request.h) so a slow
- * DNS server never holds up the loop. Looked up once and kept, as chronyd
- * keeps a source's address: a pool or anycast name gives another address
+ * DNS server never holds up the loop. Looked up once and kept: a pool or anycast name gives another address
  * almost every time, and each new address restarts the server's
  * statistics, so a server looked up at every poll never had a line
  * (uk.pool.ntp.org restarted 22 times in 23 polls). Looked up again only:
@@ -1663,8 +1662,8 @@ static void take_result(SmolTimeClient *client, bool network_up)
  *   - with none yet, or after the network came back;
  *   - after RESOLVE_FAILURES polls in a row without a good sample (the
  *     address may have gone), taking the first address the name now gives;
- *   - once every REFRESH_S, a week (chronyd's refresh is two weeks), staying
- *     on the address in use if the name still gives it.
+ *   - once every REFRESH_S, a week, staying on the
+ *     address in use if the name still gives it.
  *
  * True if a lookup is wanted before this poll. DHCP's server needs none:
  * the latest lease's is read here.
@@ -1738,8 +1737,7 @@ static void apply_lookup(SmolTimeClient *client, int index, const IPAddress *fre
  * DHCP's offering a server also set by name, a pool handing out one already
  * listed), or -1. One server under two numbers would be combined at double
  * weight and counted twice towards a majority, so a wrong server set twice
- * could outvote a right one. chronyd refuses a second source at an address
- * it has. The lower number is kept (DHCP's 0 first).
+ * could outvote a right one. The lower number is kept (DHCP's 0 first).
  */
 static int same_address_as(const SmolTimeClient *client, int index, const IPAddress *address)
 {

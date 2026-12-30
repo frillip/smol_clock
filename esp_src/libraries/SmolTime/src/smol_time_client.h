@@ -12,8 +12,8 @@
  * samples with a weighted line through the latest of them
  * (core/smol_time_line.h) and its own poll interval, so each path is judged on
  * its own. They start again when the server's address changes, or a sample is
- * off its line by more than a step. Two servers may resolve to the same address. The first good sample
- * of all sets the clock; after that, after every poll, each server's line
+ * off its line by more than a step. The first good sample of all sets the
+ * clock; after that, after every poll, each server's line
  * is run on to now, the servers whose offsets agree within their root
  * distances are found, the closest of those followed, and those that agree
  * closely enough combined (smol_time_select.h): the clock is steered to the

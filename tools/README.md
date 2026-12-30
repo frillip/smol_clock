@@ -7,7 +7,7 @@ Python 3, standard library only unless noted. Each tool's own `--help` and openi
 | Tool | Does |
 | --- | --- |
 | [run_tests.py](run_tests.py) | Every host test of both chips, in order, with a summary (below) |
-| [sync_common.py](sync_common.py) | The ESP's copies of `common/` (and the helper sketches' `partitions.csv`) refreshed from their originals; `--check` changes nothing and fails if any differ. With `--smol-assist PATH`, SmolAssist's `client_c` too (into `esp_src/src/assist/lib/`, version and commit in its `SOURCE`), and with `--smol-tzinfo PATH`, SmolTzinfo's (into `esp_src/src/tz/lib/`), and with `--smol-time PATH`, SmolTime's statistics (into `esp_src/libraries/SmolTime/src/core/`); without, `--check` fails if a copy there was edited |
+| [sync_common.py](sync_common.py) | The ESP's copies of `common/` (and the helper sketches' `partitions.csv`) refreshed from their originals; `--check` changes nothing and fails if any differ. With `--smol-assist PATH`, SmolAssist's `client_c` too (into `esp_src/src/assist/lib/`, version and commit in its `SOURCE`), and with `--smol-tzinfo PATH`, SmolTzinfo's (into `esp_src/src/tz/lib/`); without, `--check` fails if a copy there was edited |
 | [build_esp.py](build_esp.py) | The ESP's build with arduino-cli |
 | [flash_esp.py](flash_esp.py) | The latest ESP build flashed over USB, partition table included |
 | [build_pic.py](build_pic.py) | A PIC project's build with XC16 and the device family pack alone, no MPLAB X |

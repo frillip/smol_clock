@@ -48,7 +48,7 @@ typedef struct
     double  slope_ppm;    // the line's slope, us per s
     double  mean_s;       // weighted mean time
     double  weight;       // sum of weights, 1 / us^2: 1 / the variance of the height
-    double  precision;    // 1 / the variance of the slope, 1 / ppm^2: Sxx in the primer, and the prior's
+    double  precision;    // 1 / the variance of the slope, 1 / ppm^2: the samples' and the prior's
     double  rate_low_ppm; // the crystal's true mean rate since any recent sample lies between these
     double  rate_high_ppm;
 } SmolTimeLine;
@@ -64,7 +64,7 @@ void smol_time_line_reset(SmolTimeLine *line);
  *
  * For a caller that has taken the crystal's temperature movement out by other means, who might use 1800. A path
  * that shifts for a few polls then pulls the frequency far less. It costs a lot when the crystal does move, so
- * leave it at 0 otherwise: see results/sim-line.txt, table 7.
+ * leave it at 0 otherwise.
  */
 void smol_time_line_set_least_span(SmolTimeLine *line, uint32_t span_s);
 
@@ -111,7 +111,7 @@ uint32_t smol_time_line_delay_us(const SmolTimeLine *line);
 int smol_time_line_samples(const SmolTimeLine *line);
 
 // Enough samples to be judged by, and the newest not stale at local_us. After an outage the first reply settles it
-// again, as the older samples still hold the line: results/sim-line.txt, table 9.
+// again, as the older samples still hold the line.
 bool smol_time_line_settled(const SmolTimeLine *line, int64_t local_us);
 
 #ifdef __cplusplus

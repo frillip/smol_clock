@@ -7,3 +7,6 @@
 [submodule "esp_src/libraries/ArduinoJson"]
 	path = esp_src/libraries/ArduinoJson
 	url = https://github.com/bblanchon/ArduinoJson.git
+[submodule "esp_src/libraries/SmolTime"]
+	path = esp_src/libraries/SmolTime
+	url = https://github.com/frillip/smol_time

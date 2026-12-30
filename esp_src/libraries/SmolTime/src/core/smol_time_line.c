@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Phil Martin
  *
- * See smol_time_line.h. READING-GUIDE.md ties each function to its section of the primer.
+ * See smol_time_line.h.
  */
 #include "smol_time_line.h"
 
@@ -14,12 +14,12 @@
 #define HELD SMOL_TIME_LINE_HELD
 #define US_PER_S 1000000
 
-// The crystal's tolerance. Specification, section 1.
+// The crystal's tolerance.
 #define LINE_TOLERANCE_PPM 20.0
 
-// How far the crystal's mean rate may stray from its recent average. Specification, section 1, has 0.5 ppm in
-// an hour, and the bench's scenario E swings 1 ppm from end to end. Agreed with Phil for normal use: a crystal
-// that is deliberately heated or knocked goes beyond it.
+// How far the crystal's mean rate may stray from its recent average. For normal use, in which it moves up to 0.5
+// ppm in an hour, or 1 ppm from end to end if it swings. A crystal that is deliberately heated or knocked goes
+// beyond it.
 #define LINE_MOVEMENT_PPM 1.0
 
 // The span of that "recent average". An Internet server's 10 ms round trip pins the mean rate over 10 000 s to
@@ -32,8 +32,8 @@
 #define LINE_ROUNDING_US 2.0
 
 // Excess delay is measured from the fastest of this many newest samples, so that a lasting change of route is
-// forgotten. If all of them were held up the measure would be wrong. With a quarter held up (the worst D-2
-// asks about) that is 0.25^10, about once in four years of polls at 128 s. With 0.25^9 it is once a year.
+// forgotten. If all of them were held up the measure would be wrong. With a quarter held up that
+// is 0.25^10, about once in four years of polls at 128 s. With 0.25^9 it is once a year.
 #define LINE_FASTEST_OF 10
 
 // The median of |x| for normal noise of standard deviation 1, which turns a median into a standard deviation.
@@ -44,8 +44,8 @@
 // then uniform over +- delay / 2, whose standard deviation is delay / sqrt(12).
 #define LINE_UNIFORM 3.4641
 
-// How many misses that starting value counts for. By simulation (sim_line, table 1) the logarithm of the
-// estimate from K misses has a variance of about 2.2 / K. The starting value is taken as good to a factor of
+// How many misses that starting value counts for. By simulation the logarithm of the estimate from K
+// misses has a variance of about 2.2 / K. The starting value is taken as good to a factor of
 // 4.5, one standard deviation, or 1.5 in the logarithm: 2.2 / 1.5^2 = 1.
 #ifndef LINE_PRIOR_MISSES
 #define LINE_PRIOR_MISSES 1.0
@@ -56,7 +56,7 @@
 #define LINE_PRIOR_LEAST 90.0
 
 // Rounds of reweighting. By simulation one round after the start already agrees with thirty; the second is a
-// margin (sim_line, table 1). Fixed, so that the time taken is too.
+// margin. Fixed, so that the time taken is too.
 #define LINE_SIGMA_ROUNDS 2
 
 // Two samples always fit a line exactly, so three is the fewest that say anything about it.
@@ -70,16 +70,15 @@
 #endif
 
 /*
- * D-1, as changed by agreement on 2026-12-27: the line uses half the length the rule finds, with wider bars.
+ * The line uses half the length that the rule below (line_choose_length) finds, with wider bars.
  *
  * By the time the bars part, the line is already too long. Its lag grows as the square of the length n and its
  * noise falls as 1 / sqrt(n), so the total is least when the lag is half the noise. The bars part when the lag
  * is about 2.4 x LINE_ICI_WIDTH of the noise (the longer line's bar and a half-length one's), 2.9 for a width
  * of 1.2. That makes the best length (1 / (2 x 2.9))^(1 / 2.5) = 0.5 of the one found.
  *
- * The width, half that of the bars, in standard errors: every scenario of the bench passes on seeds 1 to 40
- * from 0.9 to 1.5 (tools/sweep.sh), and this is the middle. Lower favours a moving crystal, higher a
- * steady one.
+ * The width, half that of the bars, in standard errors: every scenario of tests/core/bench_line.cpp
+ * passes from 0.9 to 1.5, and this is the middle. Lower favours a moving crystal, higher a steady one.
  */
 #ifndef LINE_SHARE
 #define LINE_SHARE 0.5
@@ -104,10 +103,9 @@
 #define LINE_SETTLED_SAMPLES 8
 
 /*
- * The newest sample is stale after an hour, in which the crystal may move 0.5 ppm (specification, section 1), or
- * after four poll gaps if that is longer, so that a lost reply or two at a long poll interval does not unsettle a
- * server. The gap is the shorter of the last two, or one reply after a night's outage would pass for fresh all
- * the next day.
+ * The newest sample is stale after an hour, in which the crystal may move 0.5 ppm, or after four poll gaps if
+ * that is longer, so that a lost reply or two at a long poll interval does not unsettle a server. The gap is
+ * the shorter of the last two, or one reply after a night's outage would pass for fresh all the next day.
  */
 #define LINE_STALE_US (INT64_C(3600) * US_PER_S)
 #define LINE_STALE_GAPS 4
@@ -140,7 +138,7 @@ static uint32_t line_fastest_recent(const SmolTimeLine *line)
 }
 
 
-// D-2: a sample held up one way by e is wrong by e / 2. This is the square of that.
+// A sample held up one way by e is wrong by e / 2. This is the square of that.
 static double line_held_up(const SmolTimeLineSample *sample, uint32_t fastest)
 {
     double half = sample->delay_us > fastest ? (double)(sample->delay_us - fastest) / 2 : 0;
@@ -193,8 +191,7 @@ typedef struct
  * sample's. A steady frequency cancels, for any spacing.
  *
  * A changing one does not. It leaves (rate of change) x (gap before) x (gap after) / 2. At 512 s polls that
- * is up to 114 us for a crystal swinging 0.5 ppm in an hour, and it is taken for noise. See the limit
- * described in READING-GUIDE.md.
+ * is up to 114 us for a crystal swinging 0.5 ppm in an hour, and it is taken for noise.
  */
 static void line_find_misses(const SmolTimeLine *line, uint32_t fastest, LineMisses *misses)
 {
@@ -231,9 +228,10 @@ static double line_sigma_start(const LineMisses *misses)
 }
 
 
-// One round: weigh each miss as D-2 does, taking sigma as sigma0, and give the median that results. The
-// hold-up only weighs a miss and never shrinks it. Shrinking was tried, and let sigma0 settle at half its true
-// value, or elsewhere, depending on the start. `clean` is what the misses amount to in clean ones.
+// One round: weigh each miss by its hold-up (line_held_up), taking sigma as sigma0, and give the median that
+// results. The hold-up only weighs a miss and never shrinks it. Shrinking was tried, and let sigma0 settle at
+// half its true value, or elsewhere, depending on the start. `clean` is what the misses amount to in clean
+// ones.
 static double line_sigma_round(const LineMisses *misses, double sigma, double *clean)
 {
     double size[HELD], weight[HELD];
@@ -300,9 +298,10 @@ static void line_sums_add(LineSums *sums, const SmolTimeLine *line, uint32_t fas
 }
 
 
-// D-1, intersecting confidence intervals. Each length predicts the offset half a poll ahead, with an error
-// bar. While all the bars share some stretch, a longer line is only removing noise. When the newest bar misses
-// that stretch, the line has begun to lag. The length is the last one before that.
+// Intersecting confidence intervals (Goldenshluger and Nemirovski, 1997). Each length predicts the offset
+// half a poll ahead, with an error bar. While all the bars share some stretch, a longer line is only removing
+// noise. When the newest bar misses that stretch, the line has begun to lag. The length is the last one
+// before that.
 static int line_choose_length(const SmolTimeLine *line, uint32_t fastest)
 {
     const SmolTimeLineSample *newest = line_newest(line);
@@ -349,9 +348,9 @@ static int line_choose_length(const SmolTimeLine *line, uint32_t fastest)
 
 
 /*
- * Primer, sections 2 to 4: the line through the newest `length` samples, and its errors. Two things are added.
+ * The weighted least-squares line through the newest `length` samples, and its errors. Two things are added.
  *
- * The primer's s, here `stretch`, is in units of what the weights promise. Stretching every error by it divides
+ * `stretch` is the residuals' scatter, in units of what the weights promise. Stretching every error by it divides
  * every weight by its square. It is never below 1, as a few samples can lie close to a line by luck.
  *
  * The slope's precision is the samples' (Sxx, so stretched) plus the prior's. The prior is centred on no error
@@ -383,7 +382,7 @@ static void line_fit(SmolTimeLine *line, uint32_t fastest, int length)
 }
 
 
-// What one sample guarantees by itself: the truth was within this of its offset. Primer, section 1.
+// What one sample guarantees by itself: the truth was within this of its offset.
 static double line_hard_us(const SmolTimeLineSample *sample)
 {
     return (double)sample->delay_us / 2 + (double)sample->server_error_us + LINE_ROUNDING_US;

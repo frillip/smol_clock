@@ -9,7 +9,6 @@
                            PATH (or $SMOL_ASSIST): copied, with the version
                            and commit recorded; with --check, compared
   --smol-tzinfo PATH       the same for SmolTzinfo's (or $SMOL_TZINFO)
-  --smol-time PATH         the same for SmolTime's statistics (or $SMOL_TIME)
 
 The Arduino build compiles only what is inside the sketch, so the ESP keeps
 copies of the SML codec and the bootloader's layout from common/, and the
@@ -20,11 +19,11 @@ tests run --check, so a copy left behind fails them.
 
 The portable cores of two clients live in the repositories of the services
 they ask: SmolAssist's client_c, copied to esp_src/src/assist/lib/, and
-SmolTzinfo's, to esp_src/src/tz/lib/. SmolTime's statistics are written
-elsewhere too: its src, to esp_src/libraries/SmolTime/src/core/. Each is
-refreshed only when a checkout is named. SOURCE beside them records where the
-copies came from and each file's SHA-256: without a checkout, --check compares the copies with those,
-so a copy edited here (instead of in its own repository) fails the tests.
+SmolTzinfo's, to esp_src/src/tz/lib/. Each is refreshed only when a checkout
+is named. SOURCE beside them records where the copies came from and each
+file's SHA-256: without a checkout, --check compares the copies with those, so
+a copy edited here (instead of in its own repository) fails the tests.
+SmolTime needs none of this: it is a submodule, esp_src/libraries/SmolTime.
 
 A copy git still holds as a symbolic link (mode 120000) is reported. On
 Windows, with core.symlinks false, git keeps that mode whenever such a file
@@ -59,22 +58,17 @@ COPIES = [
 
 
 class ClientC:
-    """A repository's client_c, or other folder (original): the files copied,
-    where to, and its version's macro (None: it has none yet)."""
+    """A repository's client_c: the files copied, where to, and its version's macro."""
 
-    def __init__(self, repository, folder, version_file, version_macro, modules,
-                 original="client_c", others=()):
+    def __init__(self, repository, folder, version_file, version_macro, modules):
         self.repository = repository
         self.option = "--" + repository.replace("_", "-")
         self.source = folder + "/SOURCE"
         self.version_file = version_file
         self.version_macro = version_macro
-        self.original = original
         # (original in a checkout, copy here)
-        self.files = [(original + "/" + module + suffix, folder + "/" + module + suffix)
+        self.files = [("client_c/" + module + suffix, folder + "/" + module + suffix)
                       for module in modules for suffix in (".c", ".h")]
-        # Single files besides, from the checkout's root.
-        self.files += [(other, folder + "/" + os.path.basename(other)) for other in others]
 
 
 CLIENT_CS = [
@@ -82,9 +76,6 @@ CLIENT_CS = [
             ["assist_json", "assist_store", "assist_plan"]),
     ClientC("smol_tzinfo", "esp_src/src/tz/lib", "tzinfo_schedule.h", "TZINFO_CLIENT_C_VERSION",
             ["tzinfo_json", "tzinfo_schedule", "tzinfo_leap", "tzinfo_response", "tzinfo_request"]),
-    ClientC("smol_time", "esp_src/libraries/SmolTime/src/core", "smol_time_line.h", None,
-            ["smol_time_line", "smol_time_combine", "smol_time_poll"],
-            original="src", others=["src/smol_time_line_t.h", "LICENSE"]),
 ]
 
 
@@ -114,18 +105,17 @@ def read_source(client):
 def checkout_origin(client, checkout):
     """'<repository> <version> <commit>[+changes]' for the checkout's files."""
     version = "unknown"
-    if client.version_macro:
-        try:
-            with open(os.path.join(checkout, client.original, client.version_file)) as f:
-                found = re.search(r'#define %s "([^"]+)"' % client.version_macro, f.read())
-                version = found.group(1) if found else version
-        except OSError:
-            pass
+    try:
+        with open(os.path.join(checkout, "client_c", client.version_file)) as f:
+            found = re.search(r'#define %s "([^"]+)"' % client.version_macro, f.read())
+            version = found.group(1) if found else version
+    except OSError:
+        pass
     commit = "unknown"
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=checkout, capture_output=True,
                                 text=True, check=True).stdout.strip()
-        changed = subprocess.run(["git", "status", "--porcelain", "--", client.original], cwd=checkout,
+        changed = subprocess.run(["git", "status", "--porcelain", "--", "client_c"], cwd=checkout,
                                  capture_output=True, text=True, check=True).stdout.strip()
         if changed:
             commit += "+changes"
@@ -136,7 +126,7 @@ def checkout_origin(client, checkout):
 
 def write_source(client, origin):
     lines = ["# %s's %s, copied by tools/sync_common.py %s PATH."
-             % (client.repository, client.original, client.option),
+             % (client.repository, "client_c", client.option),
              "# Edit the originals in %s, never these." % client.repository, origin]
     for _, copy in client.files:
         lines.append("sha256 %s %s" % (sha256(os.path.join(ROOT, copy)), os.path.basename(copy)))
@@ -196,7 +186,7 @@ def main(argv=None):
         parser.add_argument(client.option, dest=client.repository, metavar="PATH",
                             default=os.environ.get(variable),
                             help="a %s checkout: its %s too (default $%s)"
-                            % (client.repository, client.original, variable))
+                            % (client.repository, "client_c", variable))
     args = parser.parse_args(argv)
     if args.check and args.fix:
         parser.error("--check changes nothing: not with --fix")
@@ -207,8 +197,8 @@ def main(argv=None):
         if not named:
             continue
         checkout = os.path.abspath(os.path.expanduser(named))
-        if not os.path.isfile(os.path.join(checkout, client.original, client.version_file)):
-            parser.error("%s is not a %s checkout with %s/" % (named, client.repository, client.original))
+        if not os.path.isfile(os.path.join(checkout, "client_c", client.version_file)):
+            parser.error("%s is not a %s checkout with %s/" % (named, client.repository, "client_c"))
         checkouts[client] = checkout
         pairs += [(os.path.join(checkout, original), copy) for original, copy in client.files]
     stale = []
@@ -236,7 +226,7 @@ def main(argv=None):
             edited.append(copy)
             print("sync_common: %s does not match %s: edit the original in %s's %s, then "
                   "run tools/sync_common.py %s PATH"
-                  % (copy, client.source, client.repository, client.original, client.option),
+                  % (copy, client.source, client.repository, "client_c", client.option),
                   file=sys.stderr)
     links = stored_as_links([copy for _, copy in
                              COPIES + [pair for client in CLIENT_CS for pair in client.files]])

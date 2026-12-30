@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Phil Martin
  *
- * See smol_time_poll.h. READING-GUIDE.md ties each function to its section of the primer.
+ * See smol_time_poll.h.
  */
 #include "smol_time_poll.h"
 
@@ -11,8 +11,9 @@
 #include <string.h>
 
 /*
- * D-6: "more than their expected error", as a multiple c of it. Not 1, because a sample held up one way by e is out
- * by e / 2, which is all of its expected error, so any noise at all would tip it over half the time.
+ * A sample misses its prediction when it is out by more than this multiple c of its expected error. Not 1,
+ * because a sample held up one way by e is out by e / 2, which is all of its expected error, so any noise at
+ * all would tip it over half the time.
  *
  * With h = e / 2, noise of standard deviation s has to be over c sqrt(h^2 + s^2) - h to make it miss. The hold-up
  * for which that is easiest makes it s sqrt(c^2 - 1). For normal noise, on one side, the chance at c = 1.5 is
@@ -24,12 +25,12 @@
 #endif
 
 /*
- * D-6: "several in a row". For normal noise a sample misses with a chance of p = 0.13, and if misses were
- * independent the wait for n in a row would be (1 - p^n) / (p^n (1 - p)) samples: 63 for two, 479 for three and
- * 3600 for four. A day at 512 s has 169. So two in a row would come by chance three times a day, three in three
- * days, and four in three weeks.
+ * How many misses in a row bring the interval down. For normal noise a sample misses with a chance of p =
+ * 0.13, and if misses were independent the wait for n in a row would be (1 - p^n) / (p^n (1 - p)) samples: 63
+ * for two, 479 for three and 3600 for four. A day at 512 s has 169. So two in a row would come by chance
+ * three times a day, three in three days, and four in three weeks.
  *
- * sim_poll, table 4, has it as measured, with p from 0.01 to 0.11 on a steady crystal: for two, three and four in a
+ * As measured in simulation, with p from 0.01 to 0.11 on a steady crystal: for two, three and four in a
  * row, 0.33, 0.02 and 0 false alarms a day on a quiet path, and 2.3, 0.4 and 0.1 on a noisy one. Each one more
  * waits another poll, up to 8.5 minutes, while the crystal moves: 140, 174 and 220 us RMS on the quiet path. Three
  * is where false alarms stop mattering, and a false alarm costs only about ten polls.
@@ -104,11 +105,11 @@ static double poll_quiet(SmolTimePoll *poll, double scatter)
 
 /*
  * Whether a sample misses the prediction. Three variances make up its expected error: the line's at that time, one
- * sample's scatter, and (excess delay / 2)^2 for a slow one, which is D-2's. The first two come from sigma0, so
+ * sample's scatter, and (excess delay / 2)^2 for a slow one. The first two come from sigma0, so
  * they are scaled to the quiet scatter.
  *
- * With POLL_FACTOR, a burst of slow samples misses no more often than fast ones do. The limit is when every reply is
- * slow for more than ten polls: smol_time_line_delay_us then takes it for a slower route.
+ * With POLL_FACTOR, a burst of slow samples misses no more often than fast ones do. The limit is when every
+ * reply is slow for more than ten polls: smol_time_line_delay_us then takes it for a slower route.
  */
 static bool poll_missed(SmolTimePoll *poll, const SmolTimeLine *line, const SmolTimeLineSample *sample)
 {
@@ -122,7 +123,7 @@ static bool poll_missed(SmolTimePoll *poll, const SmolTimeLine *line, const Smol
 }
 
 
-// D-6: whether the error expected at twice the interval is under one sample's scatter. The time is from the
+// Whether the error expected at twice the interval is under one sample's scatter. The time is from the
 // line's newest sample, so this asks how well the sample now in hand would have been predicted at twice the gap.
 static bool poll_can_lengthen(const SmolTimePoll *poll, const SmolTimeLine *line)
 {

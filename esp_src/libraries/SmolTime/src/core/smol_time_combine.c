@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Phil Martin
  *
- * See smol_time_combine.h. READING-GUIDE.md ties each function to its section of the primer.
+ * See smol_time_combine.h.
  */
 #include "smol_time_combine.h"
 
@@ -12,11 +12,11 @@
 #define SLOTS SMOL_TIME_COMBINE_SLOTS
 
 /*
- * D-4: what averaging cannot remove, as a fraction of the round trip. If one way takes a share r of the round
+ * What averaging cannot remove, as a fraction of the round trip. If one way takes a share r of the round
  * trip, the offset is wrong by (r - 1/2) of it. Pathak and others, "A Measurement Study of Internet Delay
  * Asymmetry" (PAM 2008, section 3 and figure 2b), found r from below 0.4 to above 0.6 on commercial paths, and
  * near 0.5 on academic ones. 0.6 gives 0.1. They give no percentiles, so taking it as one standard deviation is
- * a judgement. sim_combine, table 2, shows what happens when it is wrong.
+ * a judgement.
  */
 #ifndef COMBINE_PATH
 #define COMBINE_PATH 0.1
@@ -24,8 +24,8 @@
 
 /*
  * "Far worse than the best", as a ratio of errors k. Take one good server and m others, each k times worse.
- * With D-4's weights, and the others' errors wholly shared among themselves (one uplink) but not with the good
- * one's (on the LAN), the combined error over the good one's alone is
+ * With weights of one over the variance, and the others' errors wholly shared among themselves (one uplink)
+ * but not with the good one's (on the LAN), the combined error over the good one's alone is
  *     sqrt(1 + m^2 / k^2) / (1 + m / k^2)
  * That is never above 1 for m = 1 or 2, and for m = 4 it is at most 1 while k is at most sqrt(2). So a server
  * that joins below sqrt(2) can do no harm, however much is shared, with up to five servers.
@@ -35,8 +35,8 @@
 #endif
 
 /*
- * It leaves at a higher ratio, so as not to come and go. By simulation (sim_combine, table 3) a server near the
- * limit changes about 12 times a day with no gap, once with a limit of 2, and at most once in four days with 3.
+ * It leaves at a higher ratio, so as not to come and go. By simulation a server near the limit changes about
+ * 12 times a day with no gap, once with a limit of 2, and at most once in four days with 3.
  *
  * What the gap costs: by the formula above the harm is worst at a ratio of 2.8, with four others that share
  * everything, and is 15 % of the error there. So from 2.8 up a wider gap costs no more in the worst case. If the
@@ -48,9 +48,8 @@
 
 /*
  * Two lines over different spans of a moving crystal truly have different frequencies, so their bounds alone
- * would turn away honest servers. This much more is allowed: to join, the 0.5 ppm a crystal may move in an hour
- * (specification, section 1). To leave, the 1 ppm agreed for module one's LINE_MOVEMENT_PPM, which is that
- * swing from end to end.
+ * would turn away honest servers. This much more is allowed: to join, the 0.5 ppm a crystal may move in an hour.
+ * To leave, the 1 ppm of LINE_MOVEMENT_PPM (smol_time_line.c), which is that swing from end to end.
  */
 #ifndef COMBINE_JOIN_PPB
 #define COMBINE_JOIN_PPB 500.0
@@ -60,7 +59,7 @@
 #endif
 
 
-// D-4: the variance of a server's error, us^2. The weight is one over this. At least 1 us^2, as offsets come in
+// The variance of a server's error, us^2. The weight is one over this. At least 1 us^2, as offsets come in
 // whole microseconds.
 static double combine_variance(const SmolTimeLine *line)
 {
@@ -70,8 +69,8 @@ static double combine_variance(const SmolTimeLine *line)
 }
 
 
-// Whether a server's error is near enough to the best one's, by the tighter limit if it is out and the wider one if
-// it is in.
+// Whether a server's error is near enough to the best one's, by the tighter limit if it is out and the wider
+// one if it is in.
 static bool combine_near_best(const SmolTimeLine *line, double best, bool in)
 {
     double ratio = in ? COMBINE_LEAVE : COMBINE_JOIN;

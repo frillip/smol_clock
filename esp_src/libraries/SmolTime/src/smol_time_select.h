@@ -18,8 +18,8 @@
  * the one in use is kept unless another's distance is under half of its.
  *
  * What the clock is steered by is worked out after this, from the servers that
- * agree (combine_servers() in smol_time_client.cpp, core/smol_time_combine.h). Those that agree
- * but are left out of it are shown '-', as chronyc does.
+ * agree (combine_servers() in smol_time_client.cpp,
+ * core/smol_time_combine.h). Those that agree but are left out of it are shown '-'.
  *
  * A split (smol_time_select_split): the clock follows a server (with those combined with
  * it) while a group of the others, at least as many, agree closely among
