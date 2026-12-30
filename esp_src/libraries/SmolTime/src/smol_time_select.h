@@ -18,10 +18,10 @@
  * the one in use is kept unless another's distance is under half of its.
  *
  * What the clock is steered by is worked out after this, from the servers that
- * agree (combine_servers() in ntp.cpp, lib/smol_time_combine.h). Those that agree
+ * agree (combine_servers() in smol_time_client.cpp, core/smol_time_combine.h). Those that agree
  * but are left out of it are shown '-', as chronyc does.
  *
- * A split (ntp_split): the clock follows a server (with those combined with
+ * A split (smol_time_select_split): the clock follows a server (with those combined with
  * it) while a group of the others, at least as many, agree closely among
  * themselves and sit well away from it, further than their scatter says
  * chance would put them. Selection cannot tell which side is wrong when
@@ -36,28 +36,28 @@
  * server's offset is still mostly noise (a split 2 ms "wide" reported 4 min
  * after a start, 2026-12-17).
  */
-#ifndef NTP_SELECT_H
-#define NTP_SELECT_H
+#ifndef SMOL_TIME_SELECT_H
+#define SMOL_TIME_SELECT_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#define NTP_SELECT_MAX    5 // server 0 (DHCP's) and 1 to 4
-// ntp_split(): the group's members within this of its median, or 4 x their
-// own sd if more; the gap from the followed side at least NTP_SPLIT_MIN_US
-// and NTP_SPLIT_SIGMAS x the group's sd, beyond the group's own spread.
-#define NTP_SPLIT_GROUP_US 1000
-#define NTP_SPLIT_MIN_US   1000
-#define NTP_SPLIT_SIGMAS   4.0
+#define SMOL_TIME_SELECT_MAX 5 // server 0 (DHCP's) and 1 to 4
+// smol_time_select_split(): the group's members within this of its median, or 4 x their
+// own sd if more; the gap from the followed side at least SMOL_TIME_SPLIT_MIN_US
+// and SMOL_TIME_SPLIT_SIGMAS x the group's sd, beyond the group's own spread.
+#define SMOL_TIME_SPLIT_GROUP_US 1000
+#define SMOL_TIME_SPLIT_MIN_US   1000
+#define SMOL_TIME_SPLIT_SIGMAS   4.0
 
 typedef enum
 {
-    NTP_VERDICT_NONE = 0,    // not configured
-    NTP_VERDICT_UNUSABLE,    // no recent good sample: ?
-    NTP_VERDICT_FALSETICKER, // outside the set that agrees: x
-    NTP_VERDICT_CANDIDATE,   // agrees, not followed: +
-    NTP_VERDICT_SELECTED,    // followed: *
-} NtpVerdict;
+    SMOL_TIME_VERDICT_NONE = 0,    // not configured
+    SMOL_TIME_VERDICT_UNUSABLE,    // no recent good sample: ?
+    SMOL_TIME_VERDICT_FALSETICKER, // outside the set that agrees: x
+    SMOL_TIME_VERDICT_CANDIDATE,   // agrees, not followed: +
+    SMOL_TIME_VERDICT_SELECTED,    // followed: *
+} SmolTimeVerdict;
 
 typedef struct
 {
@@ -66,13 +66,13 @@ typedef struct
     int64_t offset_us;   // the server's view of our clock's error
     int64_t distance_us; // its root distance, > 0
     // The distance to choose the followed server by, if not distance_us (0):
-    // an unsettled line's as it was at its latest sample (ntp.cpp), so the luck
+    // an unsettled line's as it was at its latest sample (smol_time_client.cpp), so the luck
     // of which server was polled last does not choose while every line is short.
     int64_t rank_us;
     double sd_us; // its samples' scatter about its line (0: not known)
     // Its line is not settled (smol_time_line_settled()): not judged for a split.
     bool short_line;
-} NtpCandidate;
+} SmolTimeCandidate;
 
 typedef struct
 {
@@ -80,29 +80,31 @@ typedef struct
     bool majority; // the agreeing set is more than half the usable servers
     int usable;
     int agreeing;
-    NtpVerdict verdict[NTP_SELECT_MAX];
-    // Filled in by the caller, from smol_time_combine_update() (ntp.cpp), after
-    // ntp_select() has cleared them:
+    SmolTimeVerdict verdict[SMOL_TIME_SELECT_MAX];
+    // Filled in by the caller, from smol_time_combine_update() (smol_time_client.cpp), after
+    // smol_time_select() has cleared them:
     int combined;                  // servers in the answer, 0 with none followed
-    bool in_combined[NTP_SELECT_MAX]; // the followed one may be left out
+    bool in_combined[SMOL_TIME_SELECT_MAX]; // the followed one may be left out
     int64_t combined_offset_us;    // their combined view of our clock's error
     bool frequency_known;          // they have lines
     double combined_frequency_ppb;
     double combined_bound_ppb;
-    // ntp_split():
+    // smol_time_select_split():
     bool split;            // a group of the others sits away from the followed side
     int split_count;       // ... its members
     int64_t split_gap_us;  // ... its mean offset less the followed side's
-} NtpSelection;
+} SmolTimeSelection;
 
 // current: the server followed now, or -1.
-void ntp_select(const NtpCandidate *candidates, int count, int current, NtpSelection *selection);
+void smol_time_select(const SmolTimeCandidate *candidates, int count, int current,
+                      SmolTimeSelection *selection);
 
 // On the same candidates, once the combined fields are filled in: whether the others split
 // away from the followed side (above). Chooses nothing.
-void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selection);
+void smol_time_select_split(const SmolTimeCandidate *candidates, int count,
+                            SmolTimeSelection *selection);
 
 // *, +, x, ? or a space; combined false turns + into - (agrees, left out).
-char ntp_verdict_marker(NtpVerdict verdict, bool combined);
+char smol_time_verdict_marker(SmolTimeVerdict verdict, bool combined);
 
-#endif // NTP_SELECT_H
+#endif // SMOL_TIME_SELECT_H

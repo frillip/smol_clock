@@ -1,4 +1,4 @@
-// Just enough of the Arduino core for ntp.cpp and time_text.cpp.
+// Just enough of the Arduino core for smol_time_client.cpp and time_text.cpp.
 #ifndef ARDUINO_H_STUB
 #define ARDUINO_H_STUB
 

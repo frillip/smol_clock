@@ -5,5 +5,5 @@
 
 bool esp_time_utc_now(uint32_t *utc_seconds)
 {
-    return ntp_utc_now(&clock_ntp, utc_seconds) || pic_link_utc_now(utc_seconds);
+    return smol_time_client_utc_now(&clock_ntp, utc_seconds) || pic_link_utc_now(utc_seconds);
 }

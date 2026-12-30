@@ -19,7 +19,7 @@
  *     how far it has got.
  *
  * DNS is done here too (net_resolve, net_connect.h): since esp32 core
- * 3.3.13 a lookup in a task of its own is safe (ntp_client.h).
+ * 3.3.13 a lookup in a task of its own is safe (smol_time_request.h).
  */
 
 #include <stddef.h>

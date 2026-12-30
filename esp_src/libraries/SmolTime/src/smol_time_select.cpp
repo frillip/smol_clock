@@ -1,11 +1,11 @@
-#include "ntp_select.h"
+#include "smol_time_select.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 // What the followed server is chosen by: rank_us if given, else the distance.
-static int64_t rank_us(const NtpCandidate *candidate)
+static int64_t rank_us(const SmolTimeCandidate *candidate)
 {
     return candidate->rank_us > 0 ? candidate->rank_us : candidate->distance_us;
 }
@@ -37,14 +37,14 @@ static int lowest(unsigned set)
 
 
 // The usable servers whose intervals hold point.
-static unsigned holding(const NtpCandidate *candidates, int count, int64_t point)
+static unsigned holding(const SmolTimeCandidate *candidates, int count, int64_t point)
 {
     unsigned set = 0;
     int index;
 
     for (index = 0; index < count; index++)
     {
-        const NtpCandidate *c = &candidates[index];
+        const SmolTimeCandidate *c = &candidates[index];
 
         if (c->usable && c->offset_us - c->distance_us <= point &&
             point <= c->offset_us + c->distance_us)
@@ -74,22 +74,23 @@ static bool better(unsigned set, unsigned best, int current)
 }
 
 
-void ntp_select(const NtpCandidate *candidates, int count, int current, NtpSelection *selection)
+void smol_time_select(const SmolTimeCandidate *candidates, int count, int current,
+                      SmolTimeSelection *selection)
 {
     unsigned best = 0;
     int index;
 
     memset(selection, 0, sizeof(*selection));
     selection->selected = -1;
-    if (count > NTP_SELECT_MAX)
+    if (count > SMOL_TIME_SELECT_MAX)
     {
-        count = NTP_SELECT_MAX;
+        count = SMOL_TIME_SELECT_MAX;
     }
     // Where intervals overlap most, an overlap starts or ends at one of
     // their ends: those are the only points worth trying.
     for (index = 0; index < count; index++)
     {
-        const NtpCandidate *c = &candidates[index];
+        const SmolTimeCandidate *c = &candidates[index];
         unsigned set;
 
         if (!c->usable)
@@ -113,23 +114,23 @@ void ntp_select(const NtpCandidate *candidates, int count, int current, NtpSelec
 
     for (index = 0; index < count; index++)
     {
-        const NtpCandidate *c = &candidates[index];
+        const SmolTimeCandidate *c = &candidates[index];
 
         if (!c->configured)
         {
-            selection->verdict[index] = NTP_VERDICT_NONE;
+            selection->verdict[index] = SMOL_TIME_VERDICT_NONE;
         }
         else if (!c->usable)
         {
-            selection->verdict[index] = NTP_VERDICT_UNUSABLE;
+            selection->verdict[index] = SMOL_TIME_VERDICT_UNUSABLE;
         }
         else if ((best & (1U << index)) == 0)
         {
-            selection->verdict[index] = NTP_VERDICT_FALSETICKER;
+            selection->verdict[index] = SMOL_TIME_VERDICT_FALSETICKER;
         }
         else
         {
-            selection->verdict[index] = NTP_VERDICT_CANDIDATE;
+            selection->verdict[index] = SMOL_TIME_VERDICT_CANDIDATE;
             if (selection->selected < 0 || rank_us(c) < rank_us(&candidates[selection->selected]))
             {
                 selection->selected = index;
@@ -144,7 +145,7 @@ void ntp_select(const NtpCandidate *candidates, int count, int current, NtpSelec
     }
     if (selection->selected >= 0)
     {
-        selection->verdict[selection->selected] = NTP_VERDICT_SELECTED;
+        selection->verdict[selection->selected] = SMOL_TIME_VERDICT_SELECTED;
     }
 }
 
@@ -158,9 +159,10 @@ static int compare_offsets(const void *a, const void *b)
 }
 
 
-void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selection)
+void smol_time_select_split(const SmolTimeCandidate *candidates, int count,
+                            SmolTimeSelection *selection)
 {
-    int64_t others[NTP_SELECT_MAX];
+    int64_t others[SMOL_TIME_SELECT_MAX];
     int64_t median;
     int64_t side_offset;
     double group_variance = 0;
@@ -185,7 +187,7 @@ void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selectio
     // The followed side: the combined servers, or the followed one alone.
     for (index = 0; index < count; index++)
     {
-        const NtpCandidate *c = &candidates[index];
+        const SmolTimeCandidate *c = &candidates[index];
         bool on_side = selection->combined > 0 ? selection->in_combined[index]
                                                : index == selection->selected;
 
@@ -213,10 +215,11 @@ void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selectio
     median = others[other_count / 2];
     for (index = 0; index < count; index++)
     {
-        const NtpCandidate *c = &candidates[index];
+        const SmolTimeCandidate *c = &candidates[index];
         bool on_side = selection->combined > 0 ? selection->in_combined[index]
                                                : index == selection->selected;
-        double limit = 4.0 * c->sd_us > NTP_SPLIT_GROUP_US ? 4.0 * c->sd_us : NTP_SPLIT_GROUP_US;
+        double limit =
+            4.0 * c->sd_us > SMOL_TIME_SPLIT_GROUP_US ? 4.0 * c->sd_us : SMOL_TIME_SPLIT_GROUP_US;
         int64_t from_median = c->offset_us - median;
 
         if (on_side || !c->usable || c->short_line ||
@@ -241,7 +244,8 @@ void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selectio
     // to 6.3 ms meanwhile; without, 35 s and never short, in test_ntp).
     noise = sqrt(group_variance / group);
     gap = mean - (double)side_offset;
-    if (fabs(gap) < NTP_SPLIT_MIN_US || fabs(gap) < NTP_SPLIT_SIGMAS * noise + (double)(high - low))
+    if (fabs(gap) < SMOL_TIME_SPLIT_MIN_US ||
+        fabs(gap) < SMOL_TIME_SPLIT_SIGMAS * noise + (double)(high - low))
     {
         return;
     }
@@ -251,14 +255,14 @@ void ntp_split(const NtpCandidate *candidates, int count, NtpSelection *selectio
 }
 
 
-char ntp_verdict_marker(NtpVerdict verdict, bool combined)
+char smol_time_verdict_marker(SmolTimeVerdict verdict, bool combined)
 {
     switch (verdict)
     {
-        case NTP_VERDICT_UNUSABLE: return '?';
-        case NTP_VERDICT_FALSETICKER: return 'x';
-        case NTP_VERDICT_CANDIDATE: return combined ? '+' : '-';
-        case NTP_VERDICT_SELECTED: return '*';
+        case SMOL_TIME_VERDICT_UNUSABLE: return '?';
+        case SMOL_TIME_VERDICT_FALSETICKER: return 'x';
+        case SMOL_TIME_VERDICT_CANDIDATE: return combined ? '+' : '-';
+        case SMOL_TIME_VERDICT_SELECTED: return '*';
         default: return ' ';
     }
 }

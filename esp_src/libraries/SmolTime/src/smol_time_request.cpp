@@ -1,4 +1,4 @@
-#include "ntp_client.h"
+#include "smol_time_request.h"
 
 #include <Arduino.h>
 #include <esp_random.h>
@@ -13,31 +13,32 @@
 #define TASK_PRIORITY    5
 #define ARRIVALS         4 // replies queued by the callback, a burst's worth
 
-// A reply as the callback took it: T4 and its first NTP_PACKET_BYTES.
+// A reply as the callback took it: T4 and its first SMOL_TIME_PACKET_BYTES.
 typedef struct
 {
     int64_t t4;
     uint16_t length;
-    uint8_t bytes[NTP_PACKET_BYTES];
+    uint8_t bytes[SMOL_TIME_PACKET_BYTES];
 } Arrival;
 
 static TaskHandle_t task;
+static const SmolTimeNetwork *network; // how names are looked up
 static QueueHandle_t arrivals;
 // busy, result and result_ready are shared by loop() and the client task:
 // each read and written under lock, so neither depends on the two tasks
 // sharing a core or on the order of plain stores.
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
-static NtpServerAddress server_address;
+static SmolTimeAddress server_address;
 static bool busy;
 static bool result_ready;
-static NtpPollResult result;
+static SmolTimePollResult result;
 // A lookup instead of a poll: the name, then its addresses.
 static bool resolving;
 static char lookup_host[128];
-static IPAddress looked_up[NET_ADDRESSES];
+static IPAddress looked_up[SMOL_TIME_ADDRESSES];
 static int looked_up_count;
 static bool lookup_ready;
-static NtpClientStats stats;
+static SmolTimeRequestStats stats;
 
 static uint64_t random_cookie(void)
 {
@@ -69,20 +70,20 @@ static void on_reply(void *argument, struct udp_pcb *pcb, struct pbuf *packet, c
 
 // One request and its reply. True with a sample; poll->last_result and
 // poll->kiss say why not.
-static bool exchange(struct udp_pcb *pcb, const ip_addr_t *server, EspClockSample *sample,
-                     NtpPollResult *poll)
+static bool exchange(struct udp_pcb *pcb, const ip_addr_t *server, SmolTimeClockSample *sample,
+                     SmolTimePollResult *poll)
 {
-    uint8_t request[NTP_PACKET_BYTES];
+    uint8_t request[SMOL_TIME_PACKET_BYTES];
     uint64_t cookie = random_cookie();
     struct pbuf *packet;
-    NtpReply reply;
+    SmolTimeReply reply;
     Arrival arrival;
     err_t sent;
     int64_t t1;
     int64_t t4;
     int64_t deadline;
 
-    ntp_packet_request(request, cookie);
+    smol_time_packet_request(request, cookie);
     LOCK_TCPIP_CORE();
     packet = pbuf_alloc(PBUF_TRANSPORT, sizeof(request), PBUF_RAM);
     if (packet == NULL)
@@ -91,7 +92,7 @@ static bool exchange(struct udp_pcb *pcb, const ip_addr_t *server, EspClockSampl
         return false;
     }
     memcpy(packet->payload, request, sizeof(request));
-    sent = udp_sendto(pcb, packet, server, NTP_PORT);
+    sent = udp_sendto(pcb, packet, server, SMOL_TIME_NTP_PORT);
     // T1 once lwIP has handed the request to the Wi-Fi driver: not its own
     // processing, only the driver's queue and the air.
     t1 = esp_timer_get_time();
@@ -101,7 +102,7 @@ static bool exchange(struct udp_pcb *pcb, const ip_addr_t *server, EspClockSampl
     {
         return false;
     }
-    deadline = t1 + NTP_CLIENT_TIMEOUT_MS * 1000LL;
+    deadline = t1 + SMOL_TIME_REQUEST_TIMEOUT_MS * 1000LL;
     for (;;)
     {
         int64_t wait_us = deadline - esp_timer_get_time();
@@ -112,20 +113,21 @@ static bool exchange(struct udp_pcb *pcb, const ip_addr_t *server, EspClockSampl
             return false;
         }
         t4 = arrival.t4;
-        NtpReplyResult outcome = ntp_packet_parse(arrival.bytes, arrival.length, cookie, &reply);
+        SmolTimeReplyResult outcome =
+            smol_time_packet_parse(arrival.bytes, arrival.length, cookie, &reply);
         poll->last_result = outcome;
-        if (outcome == NTP_REPLY_OK)
+        if (outcome == SMOL_TIME_REPLY_OK)
         {
             break;
         }
         stats.rejected[outcome]++;
-        if (outcome == NTP_REPLY_KISS)
+        if (outcome == SMOL_TIME_REPLY_KISS)
         {
             memcpy(poll->kiss, reply.kiss, sizeof(poll->kiss));
             return false;
         }
         // A late reply to an earlier request: keep listening until the deadline.
-        if (outcome != NTP_REPLY_WRONG_ORIGIN || t4 >= deadline)
+        if (outcome != SMOL_TIME_REPLY_WRONG_ORIGIN || t4 >= deadline)
         {
             return false;
         }
@@ -154,11 +156,11 @@ static bool exchange(struct udp_pcb *pcb, const ip_addr_t *server, EspClockSampl
 /*
  * A poll on lwIP's raw UDP API (under the TCPIP core lock, which this core
  * builds with), not a socket, for the earlier T4 (on_reply) and T1
- * (exchange). Its requests carry DSCP EF (NTP_CLIENT_DSCP): Wi-Fi with WMM
+ * (exchange). Its requests carry DSCP EF (SMOL_TIME_REQUEST_DSCP): Wi-Fi with WMM
  * queues them ahead of bulk traffic, where the driver and the access point
  * honour it, so less queueing, and less of it on one side only.
  */
-static void poll_server(const NtpServerAddress *address, NtpPollResult *poll)
+static void poll_server(const SmolTimeAddress *address, SmolTimePollResult *poll)
 {
     IPAddress shown(address->ipv6 ? IPv6 : IPv4, address->bytes, address->zone);
     ip_addr_t server;
@@ -174,7 +176,7 @@ static void poll_server(const NtpServerAddress *address, NtpPollResult *poll)
     pcb = udp_new_ip_type(IPADDR_TYPE_ANY);
     if (pcb != NULL)
     {
-        pcb->tos = NTP_CLIENT_DSCP << 2;
+        pcb->tos = SMOL_TIME_REQUEST_DSCP << 2;
         udp_recv(pcb, on_reply, NULL);
     }
     UNLOCK_TCPIP_CORE();
@@ -182,13 +184,13 @@ static void poll_server(const NtpServerAddress *address, NtpPollResult *poll)
     {
         return;
     }
-    for (index = 0; index < NTP_CLIENT_BURST; index++)
+    for (index = 0; index < SMOL_TIME_REQUEST_BURST; index++)
     {
-        EspClockSample sample;
+        SmolTimeClockSample sample;
 
         if (index != 0)
         {
-            vTaskDelay(pdMS_TO_TICKS(NTP_CLIENT_SPACING_MS));
+            vTaskDelay(pdMS_TO_TICKS(SMOL_TIME_REQUEST_SPACING_MS));
         }
         if (exchange(pcb, &server, &sample, poll))
         {
@@ -215,13 +217,13 @@ static void client_task(void *argument)
     (void)argument;
     for (;;)
     {
-        NtpPollResult poll;
+        SmolTimePollResult poll;
 
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         if (resolving)
         {
-            IPAddress found[NET_ADDRESSES];
-            int count = net_resolve(lookup_host, found);
+            IPAddress found[SMOL_TIME_ADDRESSES];
+            int count = network->resolve(lookup_host, found, network->context);
 
             portENTER_CRITICAL(&lock);
             for (int index = 0; index < count; index++)
@@ -250,15 +252,16 @@ static void client_task(void *argument)
 }
 
 
-void ntp_client_init(void)
+void smol_time_request_init(const SmolTimeNetwork *lookups)
 {
+    network = lookups;
     arrivals = xQueueCreate(ARRIVALS, sizeof(Arrival));
     xTaskCreatePinnedToCore(client_task, "ntp", TASK_STACK_BYTES, NULL, TASK_PRIORITY, &task,
                             ARDUINO_RUNNING_CORE);
 }
 
 
-bool ntp_client_poll(const NtpServerAddress *address)
+bool smol_time_request_poll(const SmolTimeAddress *address)
 {
     if (task == NULL)
     {
@@ -279,7 +282,7 @@ bool ntp_client_poll(const NtpServerAddress *address)
 }
 
 
-bool ntp_client_resolve(const char *host)
+bool smol_time_request_resolve(const char *host)
 {
     if (task == NULL || strlen(host) >= sizeof(lookup_host))
     {
@@ -301,7 +304,7 @@ bool ntp_client_resolve(const char *host)
 }
 
 
-bool ntp_client_take_addresses(IPAddress addresses[NET_ADDRESSES], int *count)
+bool smol_time_request_take_addresses(IPAddress addresses[SMOL_TIME_ADDRESSES], int *count)
 {
     bool ready;
 
@@ -321,7 +324,7 @@ bool ntp_client_take_addresses(IPAddress addresses[NET_ADDRESSES], int *count)
 }
 
 
-bool ntp_client_busy(void)
+bool smol_time_request_busy(void)
 {
     bool now;
 
@@ -332,7 +335,7 @@ bool ntp_client_busy(void)
 }
 
 
-bool ntp_client_take(NtpPollResult *destination)
+bool smol_time_request_take(SmolTimePollResult *destination)
 {
     bool ready;
 
@@ -348,7 +351,7 @@ bool ntp_client_take(NtpPollResult *destination)
 }
 
 
-const NtpClientStats *ntp_client_stats(void)
+const SmolTimeRequestStats *smol_time_request_stats(void)
 {
     return &stats;
 }

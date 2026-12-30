@@ -1013,7 +1013,7 @@ static void rtc_set(Stream *output, const Entry *entry, const Value *value)
         output->printf("rtc set: when? %s\n", entry->usage);
         return;
     }
-    if (value->choice == 0 && !ntp_utc_now(&clock_ntp, &utc_seconds)) // now
+    if (value->choice == 0 && !smol_time_client_utc_now(&clock_ntp, &utc_seconds)) // now
     {
         output->printf("rtc set now: the ESP has no time yet\n");
         return;
@@ -1468,10 +1468,11 @@ static bool ntp_server_offset(Stream *output, int server, const char *words)
         return true;
     }
     us = strtol(number, &end, 10);
-    if (end == number || *end != '\0' || us < -NTP_OFFSET_MAX_US || us > NTP_OFFSET_MAX_US)
+    if (end == number || *end != '\0' || us < -SMOL_TIME_OFFSET_MAX_US ||
+        us > SMOL_TIME_OFFSET_MAX_US)
     {
         output->printf("ntp server %d offset: us, -%d to %d (+ = clock later)\n", server,
-                       NTP_OFFSET_MAX_US, NTP_OFFSET_MAX_US);
+                       SMOL_TIME_OFFSET_MAX_US, SMOL_TIME_OFFSET_MAX_US);
         return true;
     }
     user_prefs_ntp_offset_us[server] = (int32_t)us;
@@ -1512,15 +1513,15 @@ static bool ntp_server_dhcp(Stream *output, const char *text)
 
         if (strcasecmp(mode, "disable") == 0)
         {
-            chosen = NTP_DHCP_DISABLED;
+            chosen = SMOL_TIME_DHCP_DISABLED;
         }
         else if (strcasecmp(mode, "enable") == 0)
         {
-            chosen = NTP_DHCP_ENABLED;
+            chosen = SMOL_TIME_DHCP_ENABLED;
         }
         else if (strcasecmp(mode, "prefer") == 0)
         {
-            chosen = NTP_DHCP_PREFERRED;
+            chosen = SMOL_TIME_DHCP_PREFERRED;
         }
         else
         {
@@ -1548,7 +1549,7 @@ static void ntp_server(Stream *output, const Entry *entry, const Value *value)
     if (!value->given)
     {
         print_ntp_dhcp(output);
-        for (index = 0; index < NTP_SERVERS; index++)
+        for (index = 0; index < SMOL_TIME_SERVERS; index++)
         {
             print_ntp_server(output, index);
         }
@@ -1560,10 +1561,11 @@ static void ntp_server(Stream *output, const Entry *entry, const Value *value)
         return;
     }
     number = strtol(text, &end, 10);
-    if (end == text || (*end != '\0' && *end != ' ') || number < 1 || number > NTP_SERVERS)
+    if (end == text || (*end != '\0' && *end != ' ') || number < 1 || number > SMOL_TIME_SERVERS)
     {
-        output->printf("ntp server: which one, 1..%d, then the host (or dhcp disable|enable|prefer)\n",
-                       NTP_SERVERS);
+        output->printf(
+            "ntp server: which one, 1..%d, then the host (or dhcp disable|enable|prefer)\n",
+            SMOL_TIME_SERVERS);
         return;
     }
     index = (int)number - 1;
@@ -1683,19 +1685,19 @@ static void ntp_sync(Stream *output, const Entry *entry, const Value *value)
     (void)entry;
     (void)value;
     output->printf("Polling NTP now\n");
-    ntp_resync(&clock_ntp);
+    smol_time_client_resync(&clock_ntp);
 }
 
 static const Entry ntp_entries[] = {
     {"server", VALUE_WORDS, NULL, 0, 0, "<n> <host>|none|offset <us>",
      "Servers 1..4; 0 or dhcp: disable|enable|prefer too", ntp_server},
     {"tracking", VALUE_NONE, NULL, 0, 0, "", "The server followed and the clock", ntp_tracking},
-    {"pic", VALUE_BOOL, NULL, 0, 1, "on|off", "Send NTP to the PIC (off: a holdover test, until restart)",
-     ntp_pic},
-    {"interval", VALUE_DURATION, NULL, NTP_INTERVAL_MIN, NTP_INTERVAL_MAX, "<time>",
+    {"pic", VALUE_BOOL, NULL, 0, 1, "on|off",
+     "Send NTP to the PIC (off: a holdover test, until restart)", ntp_pic},
+    {"interval", VALUE_DURATION, NULL, SMOL_TIME_INTERVAL_MIN, SMOL_TIME_INTERVAL_MAX, "<time>",
      "Longest poll interval (s, or 17m, 1h)", ntp_interval},
-    {"asymmetry", VALUE_NUMBER, NULL, -NTP_ASYMMETRY_MAX_US, NTP_ASYMMETRY_MAX_US, "<us>",
-     "Added to every sample, us (+ = clock later)", ntp_asymmetry},
+    {"asymmetry", VALUE_NUMBER, NULL, -SMOL_TIME_ASYMMETRY_MAX_US, SMOL_TIME_ASYMMETRY_MAX_US,
+     "<us>", "Added to every sample, us (+ = clock later)", ntp_asymmetry},
     {"sync", VALUE_NONE, NULL, 0, 0, "", "Poll now", ntp_sync},
     {"gnss", VALUE_OPTION, "reset", 0, 0, "[reset]",
      "NTP against the PIC's GNSS lock; reset: start again", ntp_gnss},
@@ -2190,7 +2192,7 @@ static void esp_tcomp(Stream *output, const Entry *entry, const Value *value)
         {
             user_prefs_esp_tcomp.set_ppb_per_c = (int32_t)value->number;
         }
-        // In force at once, as ntp_service() would at its next pass.
+        // In force at once, as smol_time_client_service() would at its next pass.
         temp_comp_configure(now, user_prefs_esp_tcomp.enabled != 0,
                             user_prefs_esp_tcomp.set_ppb_per_c);
     }
@@ -2712,7 +2714,7 @@ uint16_t commands_from_pic(uint16_t command, uint32_t argument, uint16_t *detail
         case SML_USER_ESP_SAVE: user_prefs_save(); return SML_RESULT_ACK;
         case SML_USER_ESP_DEFAULTS: user_prefs_reset(); return SML_RESULT_ACK;
         case SML_USER_ESP_RESET: *restart = true; return SML_RESULT_ACK;
-        case SML_USER_ESP_NTP_SYNC: ntp_resync(&clock_ntp); return SML_RESULT_ACK;
+        case SML_USER_ESP_NTP_SYNC: smol_time_client_resync(&clock_ntp); return SML_RESULT_ACK;
         case SML_USER_ESP_TZ_REMOTE:
             if (argument > 1)
             {

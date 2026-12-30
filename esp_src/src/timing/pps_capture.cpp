@@ -6,26 +6,26 @@
 #include <esp_timer.h>
 
 #include "../board.h"
-#include "pps_edge_slot.h"
+#include <smol_time_pps_edge_slot.h>
 
-static PpsEdgeSlot pic_edge = PPS_EDGE_SLOT;
-static PpsEdgeSlot gnss_edge = PPS_EDGE_SLOT;
+static SmolTimePpsEdgeSlot pic_edge = SMOL_TIME_PPS_EDGE_SLOT;
+static SmolTimePpsEdgeSlot gnss_edge = SMOL_TIME_PPS_EDGE_SLOT;
 
 static void IRAM_ATTR on_pic_epoch(void *argument)
 {
     (void)argument;
-    pps_edge_record(&pic_edge, esp_timer_get_time());
+    smol_time_pps_edge_record(&pic_edge, esp_timer_get_time());
 }
 
 static void IRAM_ATTR on_gnss_pps(void *argument)
 {
     (void)argument;
-    pps_edge_record(&gnss_edge, esp_timer_get_time());
+    smol_time_pps_edge_record(&gnss_edge, esp_timer_get_time());
 }
 
 /*
  * The two inputs' interrupts at level 3, above the gptimer's (level 1, set
- * in pps_output_init()), so they preempt the output's interrupt: at the same level
+ * in smol_time_pps_init()), so they preempt the output's interrupt: at the same level
  * an input edge in the ~28 us of the rising edge's work waited for its end,
  * and while NTP was 0 to 28 us ahead every second's PIC epoch read +28 us
  * (flats at exactly 28 in ntp gnss -v). Only the few us of that work's
@@ -54,22 +54,22 @@ void pps_capture_init(void)
     gpio_intr_enable((gpio_num_t)BOARD_GNSS_PPS_PIN);
 }
 
-bool pps_pic_take(PpsEdge *edge)
+bool pps_pic_take(SmolTimePpsEdge *edge)
 {
-    return pps_edge_take(&pic_edge, edge, true);
+    return smol_time_pps_edge_take(&pic_edge, edge, true);
 }
 
-bool pps_pic_latest(PpsEdge *edge)
+bool pps_pic_latest(SmolTimePpsEdge *edge)
 {
-    return pps_edge_take(&pic_edge, edge, false);
+    return smol_time_pps_edge_take(&pic_edge, edge, false);
 }
 
-bool pps_gnss_take(PpsEdge *edge)
+bool pps_gnss_take(SmolTimePpsEdge *edge)
 {
-    return pps_edge_take(&gnss_edge, edge, true);
+    return smol_time_pps_edge_take(&gnss_edge, edge, true);
 }
 
-bool pps_gnss_latest(PpsEdge *edge)
+bool pps_gnss_latest(SmolTimePpsEdge *edge)
 {
-    return pps_edge_take(&gnss_edge, edge, false);
+    return smol_time_pps_edge_take(&gnss_edge, edge, false);
 }

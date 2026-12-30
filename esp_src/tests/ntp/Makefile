@@ -1,56 +1,38 @@
-# NTP server selection and statistics, and ntp.cpp against fake servers, on the host. Run: make
+# The clock's side of NTP on the host: the client (SmolTime) through the settings, tables and
+# messages, against fake servers, and the temperature compensation. Run: make
 CXX ?= g++
 SAN := -fsanitize=address,undefined -fno-omit-frame-pointer
 CXXFLAGS ?= -std=gnu++17 -O1 -g -Wall -Wextra $(SAN)
 CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra $(SAN)
 SRC := ../../src
-NTP := $(SRC)/timing/ntp.cpp $(SRC)/timing/esp_clock.cpp $(SRC)/timing/temp_comp.cpp \
-       $(SRC)/timing/ntp_select.cpp \
-       $(SRC)/timing/ntp_packet.cpp $(SRC)/util/time_text.cpp \
+SMOL := ../../libraries/SmolTime/src
+CLIENT := $(SMOL)/smol_time_client.cpp $(SMOL)/smol_time_clock.cpp $(SMOL)/smol_time_select.cpp \
+          $(SMOL)/smol_time_packet.cpp
+NTP := $(CLIENT) $(SRC)/timing/temp_comp.cpp $(SRC)/util/time_text.cpp $(SRC)/net/ntp_network.cpp \
        $(SRC)/settings/ntp_settings.cpp $(SRC)/console/ntp_print.cpp $(SRC)/pic/ntp_report.cpp
+CORE := smol_time_line.o smol_time_combine.o smol_time_poll.o
+HEADERS := $(wildcard stubs/*.h $(SMOL)/*.h $(SMOL)/core/*.h $(SRC)/timing/*.h $(SRC)/net/*.h \
+                      $(SRC)/settings/*.h $(SRC)/console/*.h $(SRC)/pic/*.h)
 
-SMOL_TIME := smol_time_line.o smol_time_combine.o smol_time_poll.o
-
-# What the NTP client is made of, without the clock's settings, tables, messages
-# and temperature: it must link without them.
-CLIENT := ntp esp_clock ntp_select ntp_packet
-NOT_CLIENT := temp_comp|user_prefs|ntp_print|console_|ntp_report|pps_pic|pps_gnss|sml
-
-test: test_ntp_select test_ntp test_esp_clock test_temp_comp test_phase_stats client_alone
-	./test_ntp_select
+test: test_ntp test_temp_comp test_phase_stats
 	./test_ntp
-	./test_esp_clock
 	./test_temp_comp
 	./test_phase_stats
 
-test_ntp_select: test_ntp_select.cpp $(SRC)/timing/ntp_select.cpp $(SRC)/timing/ntp_select.h
-	$(CXX) $(CXXFLAGS) -o $@ test_ntp_select.cpp $(SRC)/timing/ntp_select.cpp
-
-smol_time_%.o: $(SRC)/timing/lib/smol_time_%.c $(wildcard $(SRC)/timing/lib/*.h)
+smol_time_%.o: $(SMOL)/core/smol_time_%.c $(HEADERS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-test_ntp: test_ntp.cpp $(NTP) $(SMOL_TIME) $(wildcard stubs/*.h $(SRC)/timing/*.h $(SRC)/settings/*.h $(SRC)/console/*.h $(SRC)/pic/*.h)
-	$(CXX) $(CXXFLAGS) -I stubs -I $(SRC)/pic/sml -o $@ test_ntp.cpp $(NTP) $(SMOL_TIME)
+test_ntp: test_ntp.cpp $(NTP) $(CORE) $(HEADERS)
+	$(CXX) $(CXXFLAGS) -I stubs -I $(SMOL) -I $(SRC)/pic/sml -o $@ test_ntp.cpp $(NTP) $(CORE)
 
-test_esp_clock: test_esp_clock.cpp $(SRC)/timing/esp_clock.cpp $(SRC)/timing/esp_clock.h \
-                smol_time_line.o
-	$(CXX) $(CXXFLAGS) -o $@ test_esp_clock.cpp $(SRC)/timing/esp_clock.cpp smol_time_line.o \
+test_temp_comp: test_temp_comp.cpp $(SMOL)/smol_time_clock.cpp $(SRC)/timing/temp_comp.cpp $(HEADERS)
+	$(CXX) $(CXXFLAGS) -I $(SMOL) -o $@ test_temp_comp.cpp $(SMOL)/smol_time_clock.cpp \
 	    $(SRC)/timing/temp_comp.cpp
 
-test_temp_comp: test_temp_comp.cpp $(SRC)/timing/esp_clock.cpp $(SRC)/timing/esp_clock.h \
-                $(SRC)/timing/temp_comp.cpp $(SRC)/timing/temp_comp.h
-	$(CXX) $(CXXFLAGS) -o $@ test_temp_comp.cpp $(SRC)/timing/esp_clock.cpp \
-	    $(SRC)/timing/temp_comp.cpp
-
-test_phase_stats: test_phase_stats.cpp $(SRC)/timing/phase_stats.cpp $(SRC)/timing/phase_stats.h
+test_phase_stats: test_phase_stats.cpp $(SRC)/timing/phase_stats.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) -o $@ test_phase_stats.cpp $(SRC)/timing/phase_stats.cpp
 
-client_alone:
-	@for f in $(CLIENT); do $(CXX) -std=gnu++17 -I stubs -c -o client_$$f.o $(SRC)/timing/$$f.cpp || exit 1; done
-	@if nm -u client_*.o | grep -E '$(NOT_CLIENT)'; then echo "the NTP client needs the above"; exit 1; fi
-	@echo "the NTP client needs nothing of the clock's"
-
 clean:
-	rm -f *.o test_ntp_select test_ntp test_esp_clock test_temp_comp test_phase_stats
+	rm -f *.o test_ntp test_temp_comp test_phase_stats
 
-.PHONY: test clean client_alone
+.PHONY: test clean

@@ -1,4 +1,4 @@
-#include "ntp_state.h"
+#include "smol_time_client_state.h"
 
 #include <stdarg.h>
 
@@ -9,26 +9,23 @@
 #include <strings.h>
 #include <sys/time.h>
 
-#include "../net/dhcp_ntp.h"
-#include "../net/net_connect.h"
-#include "../util/time_text.h"
-#include "pps_output.h"
+#include "smol_time_pps.h"
 
 #define LEARN_FIRST_S     64U
-#define POLL_MIN_S        128U // each server's interval adapts from here to ntp.interval
+#define POLL_MIN_S        128U // each server's interval adapts from here to interval_s
 #define RETRY_FIRST_S     60U
 // Kiss-o'-death (RFC 5905 7.4): RATE makes twice that server's interval the
 // shortest it is polled at, up to a day, halved again after every
 // RATE_EASE_POLLS good polls; DENY and RSTR stop
-// polling it until its setting changes, the network comes back, ntp sync,
-// or a week (NTP_REFRESH_S) has passed.
+// polling it until its setting changes, the network comes back, a resync,
+// or a week (REFRESH_S) has passed.
 #define RATE_MAX_S        86400U
 #define RATE_EASE_POLLS   8U
 #define DHCP_SLOT 0
 #define DHCP_HOST "dhcp"
-#define NTP_RESOLVE_FAILURES 2U     // failed polls in a row before resolving again
-#define NTP_REFRESH_S        604800U // and once a week
-#define NTP_SPLIT_SELECTIONS 3U      // selections in a row to report a split, or its end
+#define RESOLVE_FAILURES  2U      // failed polls in a row before resolving again
+#define REFRESH_S         604800U // and once a week
+#define SPLIT_SELECTIONS  3U      // selections in a row to report a split, or its end
 #define SYNC_SLACK_S      300U
 #define FREE_RUN_AFTER_S  86400U
 // The first poll on a link waits this long at most for SLAAC's global IPv6
@@ -42,7 +39,7 @@
 // than such a line could follow, so none is asked for then.
 #define COMPENSATED_SPAN_S 1800U
 
-static_assert(NTP_SLOTS <= SMOL_TIME_COMBINE_SLOTS && NTP_SLOTS <= NTP_SELECT_MAX,
+static_assert(SMOL_TIME_SLOTS <= SMOL_TIME_COMBINE_SLOTS && SMOL_TIME_SLOTS <= SMOL_TIME_SELECT_MAX,
               "a slot for each server");
 
 #define FED_BY_OTHER (-2)
@@ -67,7 +64,7 @@ typedef enum
 } SameHow;
 
 // The client started: only one can be, as the task that makes its requests
-// (ntp_client.h) and the PPS output are single.
+// (smol_time_request.h) and the PPS output are single.
 static const SmolTimeClient *running;
 
 static void set_aside(SmolTimeClient *client, int index, int other, SameHow how);
@@ -75,15 +72,15 @@ static void release_twins_of(SmolTimeClient *client, int index, const char *why)
 
 static int64_t now_us(void);
 
-// The clock's reference changed: what measures by it (the clock's PIC) leaves
+// The clock's reference changed: what measures by it may leave
 // the minutes after out.
-static void note_reference(SmolTimeClient *client, NtpChange cause)
+static void note_reference(SmolTimeClient *client, SmolTimeChange cause)
 {
     client->reference_changes++;
     client->change_cause = cause;
     client->reference_changed_utc =
-        esp_clock_is_valid(&client->clock)
-            ? (uint32_t)(esp_clock_utc_us(&client->clock, now_us()) / 1000000)
+        smol_time_clock_is_valid(&client->clock)
+            ? (uint32_t)(smol_time_clock_utc_us(&client->clock, now_us()) / 1000000)
             : 0U;
 }
 
@@ -94,13 +91,31 @@ static int64_t now_us(void)
 }
 
 
+// The server DHCP offers now.
+static bool dhcp_server(const SmolTimeClient *client, IPAddress *address)
+{
+    return client->network->dhcp_server != NULL &&
+           client->network->dhcp_server(address, client->network->context);
+}
+
+
+static bool ipv6_pending(const SmolTimeClient *client)
+{
+    return client->network->ipv6_pending != NULL &&
+           client->network->ipv6_pending(client->network->context);
+}
+
+
 // What a slot is set to: "dhcp" for server 0 unless disabled, else server
 // index's name ("" if none).
 static const char *slot_host(const SmolTimeClient *client, int index)
 {
     if (index == DHCP_SLOT)
     {
-        return client->config.dhcp != NTP_DHCP_DISABLED ? DHCP_HOST : "";
+        return client->config.dhcp != SMOL_TIME_DHCP_DISABLED &&
+                       client->network->dhcp_server != NULL
+                   ? DHCP_HOST
+                   : "";
     }
     return client->config.server[index - 1];
 }
@@ -119,14 +134,14 @@ static void reset_line(SmolTimeClient *client, int index)
 
 static void reset_server(SmolTimeClient *client, int index)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
 
-    *server = NtpServer(); // zeroed, with IPAddress constructed
+    *server = SmolTimeSource(); // zeroed, with IPAddress constructed
     snprintf(server->host, sizeof(server->host), "%s", slot_host(client, index));
     server->configured = server->host[0] != '\0';
     server->due = true;
     server->retry_s = RETRY_FIRST_S;
-    server->verdict = server->configured ? NTP_VERDICT_UNUSABLE : NTP_VERDICT_NONE;
+    server->verdict = server->configured ? SMOL_TIME_VERDICT_UNUSABLE : SMOL_TIME_VERDICT_NONE;
     reset_line(client, index);
     if (client->peer == index)
     {
@@ -140,30 +155,31 @@ static void reset_server(SmolTimeClient *client, int index)
 }
 
 
-static bool config_ok(const NtpConfig *wanted)
+static bool config_ok(const SmolTimeConfig *wanted)
 {
-    for (int index = 0; index < NTP_SERVERS; index++)
+    for (int index = 0; index < SMOL_TIME_SERVERS; index++)
     {
-        if (wanted->server[index] != NULL && strlen(wanted->server[index]) >= NTP_HOST_SIZE)
+        if (wanted->server[index] != NULL && strlen(wanted->server[index]) >= SMOL_TIME_HOST_SIZE)
         {
             return false;
         }
     }
-    for (int server = 0; server < NTP_SLOTS; server++)
+    for (int server = 0; server < SMOL_TIME_SLOTS; server++)
     {
-        if (wanted->offset_us[server] < -NTP_OFFSET_MAX_US ||
-            wanted->offset_us[server] > NTP_OFFSET_MAX_US)
+        if (wanted->offset_us[server] < -SMOL_TIME_OFFSET_MAX_US ||
+            wanted->offset_us[server] > SMOL_TIME_OFFSET_MAX_US)
         {
             return false;
         }
     }
-    return wanted->interval_s >= NTP_INTERVAL_MIN && wanted->interval_s <= NTP_INTERVAL_MAX &&
-           wanted->asymmetry_us >= -NTP_ASYMMETRY_MAX_US &&
-           wanted->asymmetry_us <= NTP_ASYMMETRY_MAX_US;
+    return wanted->interval_s >= SMOL_TIME_INTERVAL_MIN &&
+           wanted->interval_s <= SMOL_TIME_INTERVAL_MAX &&
+           wanted->asymmetry_us >= -SMOL_TIME_ASYMMETRY_MAX_US &&
+           wanted->asymmetry_us <= SMOL_TIME_ASYMMETRY_MAX_US;
 }
 
 
-static bool compensation_ok(const NtpCompensation *wanted)
+static bool compensation_ok(const SmolTimeCompensation *wanted)
 {
     return wanted == NULL ||
            (wanted->correction_us != NULL && wanted->rate_ppb != NULL && wanted->active != NULL);
@@ -171,33 +187,35 @@ static bool compensation_ok(const NtpCompensation *wanted)
 
 
 // wanted taken on as config, its names copied.
-static void keep_config(SmolTimeClient *client, const NtpConfig *wanted)
+static void keep_config(SmolTimeClient *client, const SmolTimeConfig *wanted)
 {
     client->config = *wanted;
-    for (int index = 0; index < NTP_SERVERS; index++)
+    for (int index = 0; index < SMOL_TIME_SERVERS; index++)
     {
-        snprintf(client->config_hosts[index], NTP_HOST_SIZE, "%s",
+        snprintf(client->config_hosts[index], SMOL_TIME_HOST_SIZE, "%s",
                  wanted->server[index] != NULL ? wanted->server[index] : "");
         client->config.server[index] = client->config_hosts[index];
     }
 }
 
 
-void ntp_set_event_handler(SmolTimeClient *client, NtpEventHandler handler, void *context)
+void smol_time_client_set_event_handler(SmolTimeClient *client, SmolTimeEventHandler handler,
+                                        void *context)
 {
     client->event_handler = handler;
     client->event_context = context;
 }
 
 
-bool ntp_init(SmolTimeClient *client, const NtpConfig *wanted)
+bool smol_time_client_init(SmolTimeClient *client, const SmolTimeConfig *wanted)
 {
-    NtpEventHandler handler = client->event_handler;
+    SmolTimeEventHandler handler = client->event_handler;
     void *context = client->event_context;
 
     if ((running != NULL && running != client) || !config_ok(wanted) ||
         !compensation_ok(wanted->compensation) ||
-        (wanted->pps_pin >= 0 && !pps_output_init(wanted->pps_pin)))
+        (wanted->network != NULL && wanted->network->resolve == NULL) ||
+        (wanted->pps_pin >= 0 && !smol_time_pps_init(wanted->pps_pin)))
     {
         return false;
     }
@@ -209,9 +227,10 @@ bool ntp_init(SmolTimeClient *client, const NtpConfig *wanted)
     running = client;
     keep_config(client, wanted);
     client->compensation = wanted->compensation;
-    esp_clock_init(&client->clock);
-    esp_clock_set_compensation(&client->clock, client->compensation);
-    ntp_client_init();
+    client->network = wanted->network != NULL ? wanted->network : &smol_time_network_builtin;
+    smol_time_clock_init(&client->clock);
+    smol_time_clock_set_compensation(&client->clock, client->compensation);
+    smol_time_request_init(client->network);
     client->peer = -1;
     client->polling = -1;
     client->resolving = -1;
@@ -220,7 +239,7 @@ bool ntp_init(SmolTimeClient *client, const NtpConfig *wanted)
     client->longest_s = client->max_interval_s;
     client->short_polls_reason = "";
     smol_time_combine_reset(&client->combine);
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         reset_server(client, index);
     }
@@ -231,9 +250,9 @@ bool ntp_init(SmolTimeClient *client, const NtpConfig *wanted)
 
 // A poll of every server now: or, for one being polled, as soon as it ends,
 // which would otherwise schedule the next for an interval on.
-void ntp_resync(SmolTimeClient *client)
+void smol_time_client_resync(SmolTimeClient *client)
 {
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         client->servers[index].due = true;
         client->servers[index].resync = true;
@@ -241,15 +260,15 @@ void ntp_resync(SmolTimeClient *client)
 }
 
 
-bool ntp_is_valid(const SmolTimeClient *client)
+bool smol_time_client_is_valid(const SmolTimeClient *client)
 {
-    return esp_clock_is_valid(&client->clock);
+    return smol_time_clock_is_valid(&client->clock);
 }
 
 
 static uint32_t update_age_s(const SmolTimeClient *client)
 {
-    int64_t age = now_us() - esp_clock_status(&client->clock)->last_update_local_us;
+    int64_t age = now_us() - smol_time_clock_status(&client->clock)->last_update_local_us;
 
     return age < 0 ? 0 : (uint32_t)(age / 1000000);
 }
@@ -257,7 +276,7 @@ static uint32_t update_age_s(const SmolTimeClient *client)
 
 // The rest is taken up from config as it is used: the servers' names and the
 // interval by check_settings().
-bool ntp_configure(SmolTimeClient *client, const NtpConfig *wanted)
+bool smol_time_client_configure(SmolTimeClient *client, const SmolTimeConfig *wanted)
 {
     bool moved = false;
 
@@ -265,7 +284,7 @@ bool ntp_configure(SmolTimeClient *client, const NtpConfig *wanted)
     {
         return false;
     }
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         int64_t delta = ((int64_t)wanted->asymmetry_us + wanted->offset_us[index]) -
                         ((int64_t)client->config.asymmetry_us + client->config.offset_us[index]);
@@ -282,54 +301,54 @@ bool ntp_configure(SmolTimeClient *client, const NtpConfig *wanted)
     {
         // The clock's own window holds the old samples: start it again. The
         // next update slews the clock by the change.
-        esp_clock_new_reference(&client->clock);
-        note_reference(client, NTP_CHANGE_SETTING);
+        smol_time_clock_new_reference(&client->clock);
+        note_reference(client, SMOL_TIME_CHANGE_SETTING);
     }
     return true;
 }
 
 
-uint8_t ntp_servers_in_use(const SmolTimeClient *client)
+uint8_t smol_time_client_servers_in_use(const SmolTimeClient *client)
 {
     return client->peer >= 0 ? client->combined_mask : 0;
 }
 
 
-bool ntp_is_synced(const SmolTimeClient *client)
+bool smol_time_client_is_synced(const SmolTimeClient *client)
 {
-    return esp_clock_is_valid(&client->clock) &&
+    return smol_time_clock_is_valid(&client->clock) &&
            update_age_s(client) <= 2U * client->max_interval_s + SYNC_SLACK_S;
 }
 
 
-bool ntp_servers_disagree(const SmolTimeClient *client)
+bool smol_time_client_servers_disagree(const SmolTimeClient *client)
 {
     return client->disagree;
 }
 
 
-bool ntp_servers_split(const SmolTimeClient *client)
+bool smol_time_client_servers_split(const SmolTimeClient *client)
 {
     return client->split;
 }
 
 
-bool ntp_utc_at(const SmolTimeClient *client, int64_t local_us, int64_t *utc_us)
+bool smol_time_client_utc_at(const SmolTimeClient *client, int64_t local_us, int64_t *utc_us)
 {
-    if (!esp_clock_is_valid(&client->clock))
+    if (!smol_time_clock_is_valid(&client->clock))
     {
         return false;
     }
-    *utc_us = esp_clock_utc_us(&client->clock, local_us);
+    *utc_us = smol_time_clock_utc_us(&client->clock, local_us);
     return true;
 }
 
 
-bool ntp_utc_now(const SmolTimeClient *client, uint32_t *utc_seconds)
+bool smol_time_client_utc_now(const SmolTimeClient *client, uint32_t *utc_seconds)
 {
     int64_t utc;
 
-    if (!ntp_utc_at(client, now_us(), &utc))
+    if (!smol_time_client_utc_at(client, now_us(), &utc))
     {
         return false;
     }
@@ -341,7 +360,7 @@ bool ntp_utc_now(const SmolTimeClient *client, uint32_t *utc_seconds)
 // The system clock follows the model, for anything using time() or TLS.
 static void set_system_time(const SmolTimeClient *client)
 {
-    int64_t utc = esp_clock_utc_us(&client->clock, now_us());
+    int64_t utc = smol_time_clock_utc_us(&client->clock, now_us());
     struct timeval value;
 
     value.tv_sec = (time_t)(utc / 1000000);
@@ -374,24 +393,24 @@ static uint32_t short_polls_s(const SmolTimeClient *client, uint32_t cap)
         return 0;
     }
     cap = cap < client->max_interval_s ? cap : client->max_interval_s;
-    return cap > POLL_MIN_S ? cap : POLL_MIN_S; // ntp.interval is never less (NTP_INTERVAL_MIN)
+    return cap > POLL_MIN_S ? cap : POLL_MIN_S; // the longest is never less
 }
 
 
-static uint32_t shortest_poll_s(const NtpServer *server)
+static uint32_t shortest_poll_s(const SmolTimeSource *server)
 {
     return server->rate_min_s > POLL_MIN_S ? server->rate_min_s : POLL_MIN_S;
 }
 
 
 /*
- * This server's interval. Each has its own (lib/smol_time_poll.h), longer while
+ * This server's interval. Each has its own (core/smol_time_poll.h), longer while
  * its line predicts its samples well and shorter while it does not, between
- * POLL_MIN_S and ntp.longest_s. The limits as they stand are applied here, as the
+ * POLL_MIN_S and longest_s. The limits as they stand are applied here, as the
  * interval itself follows them only at its next sample. What a server has asked
  * for (RATE) comes before the longest.
  */
-static uint32_t server_interval_s(const SmolTimeClient *client, const NtpServer *server)
+static uint32_t server_interval_s(const SmolTimeClient *client, const SmolTimeSource *server)
 {
     uint32_t interval_s = smol_time_poll_interval_s(&server->poll);
     uint32_t shortest_s = shortest_poll_s(server);
@@ -409,7 +428,7 @@ static uint32_t followed_interval_s(const SmolTimeClient *client)
 }
 
 
-static uint32_t next_delay_s(const SmolTimeClient *client, NtpServer *server, bool good)
+static uint32_t next_delay_s(const SmolTimeClient *client, SmolTimeSource *server, bool good)
 {
     uint32_t delay_s;
 
@@ -422,7 +441,7 @@ static uint32_t next_delay_s(const SmolTimeClient *client, NtpServer *server, bo
         return delay_s;
     }
     server->retry_s = RETRY_FIRST_S;
-    if (esp_clock_status(&client->clock)->frequency_samples < 2 && server->learn_step < 3 &&
+    if (smol_time_clock_status(&client->clock)->frequency_samples < 2 && server->learn_step < 3 &&
         server->rate_min_s == 0)
     {
         delay_s = LEARN_FIRST_S << server->learn_step++;
@@ -433,7 +452,7 @@ static uint32_t next_delay_s(const SmolTimeClient *client, NtpServer *server, bo
 }
 
 
-static void schedule_next(const SmolTimeClient *client, NtpServer *server, bool good)
+static void schedule_next(const SmolTimeClient *client, SmolTimeSource *server, bool good)
 {
     uint32_t delay_s = next_delay_s(client, server, good); // keeps its own count either way
 
@@ -444,56 +463,57 @@ static void schedule_next(const SmolTimeClient *client, NtpServer *server, bool 
 
 static void start_pps(const SmolTimeClient *client)
 {
-    int64_t utc = esp_clock_utc_us(&client->clock, now_us());
+    int64_t utc = smol_time_clock_utc_us(&client->clock, now_us());
     int64_t next_second = (utc / 1000000 + 1) * 1000000;
 
-    pps_output_start(esp_clock_local_us(&client->clock, next_second),
-                     esp_clock_period_adjust_q16(&client->clock));
+    smol_time_pps_start(smol_time_clock_local_us(&client->clock, next_second),
+                        smol_time_clock_period_adjust_q16(&client->clock));
 }
 
 
-const char *ntp_server_text(const char *host, const char *address, char text[NTP_SERVER_TEXT])
+const char *smol_time_source_text(const char *host, const char *address,
+                                  char text[SMOL_TIME_SOURCE_TEXT])
 {
     if (address[0] == '\0' || strcasecmp(address, host) == 0)
     {
-        snprintf(text, NTP_SERVER_TEXT, "%s", host);
+        snprintf(text, SMOL_TIME_SOURCE_TEXT, "%s", host);
     }
     else
     {
-        snprintf(text, NTP_SERVER_TEXT, "%s (%s)", host, address);
+        snprintf(text, SMOL_TIME_SOURCE_TEXT, "%s (%s)", host, address);
     }
     return text;
 }
 
 
-static const char *server_text(const NtpServer *server, char *text)
+static const char *server_text(const SmolTimeSource *server, char *text)
 {
-    return ntp_server_text(server->host, server->address, text);
+    return smol_time_source_text(server->host, server->address, text);
 }
 
 
-static const char *poll_failure(const NtpPollResult *poll)
+static const char *poll_failure(const SmolTimePollResult *poll)
 {
     if (poll->dns_failed)
     {
         return "DNS lookup failed";
     }
-    if (poll->last_result == NTP_REPLY_OK)
+    if (poll->last_result == SMOL_TIME_REPLY_OK)
     {
         return "no reply";
     }
-    return ntp_reply_name(poll->last_result);
+    return smol_time_reply_name(poll->last_result);
 }
 
 
 // ---- Samples and selection -----------------------------------------------------
 
-// An event, to whoever asked for them (ntp_set_event_handler).
-static void ntp_event(const SmolTimeClient *client, const char *format, ...)
+// An event, to whoever asked for them (smol_time_client_set_event_handler).
+static void client_event(const SmolTimeClient *client, const char *format, ...)
     __attribute__((format(printf, 2, 3)));
-static void ntp_event(const SmolTimeClient *client, const char *format, ...)
+static void client_event(const SmolTimeClient *client, const char *format, ...)
 {
-    char text[NTP_EVENT_TEXT];
+    char text[SMOL_TIME_EVENT_TEXT];
     va_list args;
 
     if (client->event_handler == NULL)
@@ -507,7 +527,35 @@ static void ntp_event(const SmolTimeClient *client, const char *format, ...)
 }
 
 
-static const EspClockSample *latest(const NtpServer *server)
+// A correction to four figures, in the largest unit that leaves a whole part:
+// "+56.70 us", "-5.185 ms", "+1.250 s".
+#define INTERVAL_TEXT 32
+static void interval_text(char text[INTERVAL_TEXT], int64_t us)
+{
+    static const char *const units[] = {"us", "ms", "s"};
+    static const uint32_t powers[] = {1, 10, 100, 1000};
+    uint64_t size = (uint64_t)(us < 0 ? -us : us);
+    uint64_t scale = 1; // the unit, us
+
+    for (int unit = 0; unit < 3; unit++, scale *= 1000U)
+    {
+        // As many decimals as fit once rounded, or the next unit; seconds may have none.
+        for (int decimals = 3; decimals >= (unit < 2 ? 1 : 0); decimals--)
+        {
+            uint64_t rounded = (size * powers[decimals] + scale / 2U) / scale;
+
+            if (rounded < 10000U || decimals == 0)
+            {
+                snprintf(text, INTERVAL_TEXT, "%c%.*f %s", us < 0 ? '-' : '+', decimals,
+                         (double)rounded / powers[decimals], units[unit]);
+                return;
+            }
+        }
+    }
+}
+
+
+static const SmolTimeClockSample *latest(const SmolTimeSource *server)
 {
     return &server->sample;
 }
@@ -515,10 +563,10 @@ static const EspClockSample *latest(const NtpServer *server)
 
 // A sample's offset against the clock as it now stands: the server's view
 // of our error at the time it was taken.
-static int64_t against_clock(const SmolTimeClient *client, const EspClockSample *sample)
+static int64_t against_clock(const SmolTimeClient *client, const SmolTimeClockSample *sample)
 {
     return sample->local_us + sample->offset_us -
-           esp_clock_model_utc_us(&client->clock, sample->local_us);
+           smol_time_clock_model_utc_us(&client->clock, sample->local_us);
 }
 
 
@@ -527,7 +575,7 @@ static int64_t against_clock(const SmolTimeClient *client, const EspClockSample 
 static int64_t line_against_clock(const SmolTimeClient *client, int index, int64_t now)
 {
     return now + smol_time_line_offset_at(&client->lines[index], now) -
-           esp_clock_model_utc_us(&client->clock, now);
+           smol_time_clock_model_utc_us(&client->clock, now);
 }
 
 
@@ -542,7 +590,7 @@ static bool has_line(const SmolTimeClient *client, int index)
  * How far the truth may be from the server's line at now: at least half the
  * round trip (the path's lopsidedness could be all of it), half the server's root
  * delay and its root dispersion, and more as its samples age
- * (lib/smol_time_line.h).
+ * (core/smol_time_line.h).
  */
 static int64_t root_distance_us(const SmolTimeClient *client, int index, int64_t now)
 {
@@ -589,8 +637,8 @@ static int64_t sure_distance_us(const SmolTimeClient *client, int index, int64_t
 
 static bool reachable(const SmolTimeClient *client, int index, int64_t now)
 {
-    const NtpServer *server = &client->servers[index];
-    // Its own interval may be longer than ntp.interval (RATE).
+    const SmolTimeSource *server = &client->servers[index];
+    // Its own interval may be longer than the longest (RATE).
     uint32_t interval_s = server_interval_s(client, server);
     int64_t limit_us =
         (2LL * (interval_s > client->max_interval_s ? interval_s : client->max_interval_s) +
@@ -622,13 +670,14 @@ static bool usable(const SmolTimeClient *client, int index, int64_t now)
  */
 static void apply(SmolTimeClient *client, int index)
 {
-    NtpServer *server = &client->servers[index];
-    const EspClockSample *sample = latest(server);
-    const EspClockStatus *status = esp_clock_status(&client->clock);
-    EspClockEstimate estimate;
-    EspClockAction action;
+    SmolTimeSource *server = &client->servers[index];
+    const SmolTimeClockSample *sample = latest(server);
+    const SmolTimeClockStatus *status = smol_time_clock_status(&client->clock);
+    SmolTimeClockEstimate estimate;
+    SmolTimeClockAction action;
     int64_t now = now_us();
-    bool estimated = esp_clock_is_valid(&client->clock) && client->selection.selected == index;
+    bool estimated =
+        smol_time_clock_is_valid(&client->clock) && client->selection.selected == index;
 
     if (server->count == 0 || server->applied_local_us == sample->local_us)
     {
@@ -639,7 +688,7 @@ static void apply(SmolTimeClient *client, int index)
         // The combined offset is our error now: UTC - local is that plus
         // the model's.
         estimate.offset_us = client->selection.combined_offset_us +
-                             esp_clock_model_utc_us(&client->clock, now) - now;
+                             smol_time_clock_model_utc_us(&client->clock, now) - now;
         estimate.frequency_known = client->selection.frequency_known;
         estimate.frequency_ppb = (int32_t)llround(client->selection.combined_frequency_ppb);
         estimate.skew_ppb = (int32_t)llround(client->selection.combined_bound_ppb); // at most 7.4e6
@@ -652,47 +701,47 @@ static void apply(SmolTimeClient *client, int index)
     {
         if (client->fed_by != -1)
         {
-            esp_clock_new_reference(&client->clock);
+            smol_time_clock_new_reference(&client->clock);
         }
         client->fed_by = index;
     }
     server->applied_local_us = sample->local_us;
     // A gentle correction is spread over about two polls: the next sample
     // replaces what is left of it.
-    action = esp_clock_update(&client->clock, sample, now,
-                              (int64_t)followed_interval_s(client) * 2000000,
-                              estimated ? &estimate : NULL);
+    action = smol_time_clock_update(&client->clock, sample, now,
+                                    (int64_t)followed_interval_s(client) * 2000000,
+                                    estimated ? &estimate : NULL);
     set_system_time(client);
-    if (action == ESP_CLOCK_STEPPED)
+    if (action == SMOL_TIME_CLOCK_STEPPED)
     {
-        char step[TIME_NS_TEXT];
-        char name[NTP_SERVER_TEXT];
+        char step[INTERVAL_TEXT];
+        char name[SMOL_TIME_SOURCE_TEXT];
 
         if (status->steps == 1)
         {
             // The first: nothing before it to have stepped from.
-            ntp_event(client, "clock set from %s", server_text(server, name));
+            client_event(client, "clock set from %s", server_text(server, name));
         }
         else
         {
-            time_format_ns(step, status->last_correction_us * 1000, true);
-            ntp_event(client, "clock stepped by %s from %s (%u steps)", step,
-                      server_text(server, name), (unsigned)status->steps);
+            interval_text(step, status->last_correction_us);
+            client_event(client, "clock stepped by %s from %s (%u steps)", step,
+                         server_text(server, name), (unsigned)status->steps);
         }
         start_pps(client);
     }
-    else if (action == ESP_CLOCK_SLEWED_FAST)
+    else if (action == SMOL_TIME_CLOCK_SLEWED_FAST)
     {
-        char slew[TIME_NS_TEXT];
+        char slew[INTERVAL_TEXT];
 
-        time_format_ns(slew, status->slew_us * 1000, true);
-        ntp_event(client, "correcting %s at %d ppm", slew, ESP_CLOCK_FAST_SLEW_PPM);
+        interval_text(slew, status->slew_us);
+        client_event(client, "correcting %s at %d ppm", slew, SMOL_TIME_CLOCK_FAST_SLEW_PPM);
     }
 }
 
 
 /*
- * Chooses the server to follow (ntp_select.h) after any poll, and gives the
+ * Chooses the server to follow (smol_time_select.h) after any poll, and gives the
  * clock that server's latest sample if it has not had it: fresh is the
  * server just polled. The first good sample of all sets the clock, there
  * being nothing to judge it against.
@@ -704,13 +753,13 @@ static void combine_servers(SmolTimeClient *client, int64_t now, bool followed_a
 
 static void select_server(SmolTimeClient *client, int fresh)
 {
-    NtpCandidate candidates[NTP_SLOTS];
+    SmolTimeCandidate candidates[SMOL_TIME_SLOTS];
     int64_t now = now_us();
     int previous = client->peer;
     bool followed_alone = false;
     bool disagree;
 
-    if (!esp_clock_is_valid(&client->clock))
+    if (!smol_time_clock_is_valid(&client->clock))
     {
         if (fresh < 0 || client->servers[fresh].count == 0)
         {
@@ -720,9 +769,9 @@ static void select_server(SmolTimeClient *client, int fresh)
         apply(client, fresh);
         previous = fresh;
     }
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
-        NtpServer *server = &client->servers[index];
+        SmolTimeSource *server = &client->servers[index];
 
         const SmolTimeLine *line = &client->lines[index];
 
@@ -744,32 +793,32 @@ static void select_server(SmolTimeClient *client, int fresh)
         candidates[index].short_line = !smol_time_line_settled(line, now);
         candidates[index].sd_us = server->count != 0 ? smol_time_line_scatter_us(line) : 0;
     }
-    ntp_select(candidates, NTP_SLOTS, client->peer, &client->selection);
+    smol_time_select(candidates, SMOL_TIME_SLOTS, client->peer, &client->selection);
     if (client->selection.usable == 0 && previous >= 0 && reachable(client, previous, now))
     {
         // None has a line yet: stay with the server followed (the one that
         // set the clock), steering by its samples alone.
         client->selection.selected = previous;
-        client->selection.verdict[previous] = NTP_VERDICT_SELECTED;
+        client->selection.verdict[previous] = SMOL_TIME_VERDICT_SELECTED;
     }
-    if (client->config.dhcp == NTP_DHCP_PREFERRED &&
-        (client->selection.verdict[DHCP_SLOT] == NTP_VERDICT_CANDIDATE ||
-         client->selection.verdict[DHCP_SLOT] == NTP_VERDICT_SELECTED))
+    if (client->config.dhcp == SMOL_TIME_DHCP_PREFERRED &&
+        (client->selection.verdict[DHCP_SLOT] == SMOL_TIME_VERDICT_CANDIDATE ||
+         client->selection.verdict[DHCP_SLOT] == SMOL_TIME_VERDICT_SELECTED))
     {
         // DHCP's server preferred, as chronyd's prefer: followed while it
         // agrees with the majority, and the others not combined with it.
         if (client->selection.selected >= 0 && client->selection.selected != DHCP_SLOT)
         {
-            client->selection.verdict[client->selection.selected] = NTP_VERDICT_CANDIDATE;
+            client->selection.verdict[client->selection.selected] = SMOL_TIME_VERDICT_CANDIDATE;
         }
         client->selection.selected = DHCP_SLOT;
-        client->selection.verdict[DHCP_SLOT] = NTP_VERDICT_SELECTED;
+        client->selection.verdict[DHCP_SLOT] = SMOL_TIME_VERDICT_SELECTED;
         followed_alone = true;
     }
     combine_servers(client, now, followed_alone);
-    ntp_split(candidates, NTP_SLOTS, &client->selection);
+    smol_time_select_split(candidates, SMOL_TIME_SLOTS, &client->selection);
     note_combined(client);
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         client->servers[index].verdict = client->selection.verdict[index];
     }
@@ -777,17 +826,17 @@ static void select_server(SmolTimeClient *client, int fresh)
     client->peer = client->selection.selected;
     if (client->peer >= 0 && previous >= 0 && client->peer != previous)
     {
-        note_reference(client, NTP_CHANGE_FOLLOWED);
+        note_reference(client, SMOL_TIME_CHANGE_FOLLOWED);
     }
     if (client->peer >= 0 && client->peer != previous)
     {
-        char name[NTP_SERVER_TEXT];
+        char name[SMOL_TIME_SOURCE_TEXT];
 
-        ntp_event(client, "following %s", server_text(&client->servers[client->peer], name));
+        client_event(client, "following %s", server_text(&client->servers[client->peer], name));
     }
     else if (client->peer < 0 && previous >= 0)
     {
-        ntp_event(client, "no server usable, coasting");
+        client_event(client, "no server usable, coasting");
     }
     if (client->peer >= 0)
     {
@@ -798,7 +847,7 @@ static void select_server(SmolTimeClient *client, int fresh)
     if (disagree != client->disagree)
     {
         client->disagree = disagree;
-        ntp_event(client, disagree ? "servers DISAGREE, no majority" : "servers agree");
+        client_event(client, disagree ? "servers DISAGREE, no majority" : "servers agree");
     }
     note_split(client);
 }
@@ -806,25 +855,25 @@ static void select_server(SmolTimeClient *client, int fresh)
 
 /*
  * The selection's combined fields, from the servers that agree
- * (lib/smol_time_combine.h): those settled and not far worse than the best, each
+ * (core/smol_time_combine.h): those settled and not far worse than the best, each
  * weighed by its scatter and its round trip. One that has joined leaves only at a
  * wider limit, so one near it does not come and go. Without a majority, or before
  * any is settled, the followed server alone.
  */
 static void combine_servers(SmolTimeClient *client, int64_t now, bool followed_alone)
 {
-    NtpSelection *selection = &client->selection;
+    SmolTimeSelection *selection = &client->selection;
     SmolTimeCombineInput input = {};
     SmolTimeCombineResult result;
 
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
-        NtpVerdict verdict = selection->verdict[index];
+        SmolTimeVerdict verdict = selection->verdict[index];
 
         input.lines[index] = client->servers[index].count != 0 ? &client->lines[index] : NULL;
         input.agrees[index] =
-            (verdict == NTP_VERDICT_SELECTED || verdict == NTP_VERDICT_CANDIDATE) &&
-                              (!followed_alone || index == selection->selected);
+            (verdict == SMOL_TIME_VERDICT_SELECTED || verdict == SMOL_TIME_VERDICT_CANDIDATE) &&
+            (!followed_alone || index == selection->selected);
     }
     input.followed = selection->selected; // -1, none followed: no answer
     input.majority = selection->majority;
@@ -834,7 +883,7 @@ static void combine_servers(SmolTimeClient *client, int64_t now, bool followed_a
         return;
     }
     selection->frequency_known = true;
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         if (result.used & (1U << index))
         {
@@ -844,14 +893,14 @@ static void combine_servers(SmolTimeClient *client, int64_t now, bool followed_a
         }
     }
     selection->combined_offset_us =
-        now + result.offset_us - esp_clock_model_utc_us(&client->clock, now);
+        now + result.offset_us - smol_time_clock_model_utc_us(&client->clock, now);
     selection->combined_frequency_ppb = result.frequency_ppb;
     selection->combined_bound_ppb = result.frequency_bound_ppb;
 }
 
 
 /*
- * A split (ntp_split()) kept for NTP_SPLIT_SELECTIONS selections in a row
+ * A split (smol_time_select_split()) kept for SPLIT_SELECTIONS selections in a row
  * before it is reported and the bound widened, and gone as long before it
  * is cleared: one odd poll does neither.
  */
@@ -869,7 +918,7 @@ static void note_split(SmolTimeClient *client)
         client->split_run = 0;
         return;
     }
-    if (++client->split_run < NTP_SPLIT_SELECTIONS)
+    if (++client->split_run < SPLIT_SELECTIONS)
     {
         return;
     }
@@ -877,12 +926,13 @@ static void note_split(SmolTimeClient *client)
     client->split = now;
     if (now)
     {
-        ntp_event(client, "servers SPLIT: %d others agree %+.3f ms from the clock; bound widened",
-                  client->split_count, (double)client->split_gap_us / 1000.0);
+        client_event(client,
+                     "servers SPLIT: %d others agree %+.3f ms from the clock; bound widened",
+                     client->split_count, (double)client->split_gap_us / 1000.0);
     }
     else
     {
-        ntp_event(client, "servers no longer split");
+        client_event(client, "servers no longer split");
     }
 }
 
@@ -893,7 +943,7 @@ static void note_combined(SmolTimeClient *client)
 {
     uint8_t mask = 0;
 
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         if (client->selection.in_combined[index])
         {
@@ -906,7 +956,7 @@ static void note_combined(SmolTimeClient *client)
     }
     if (client->combined_mask != 0 && mask != 0)
     {
-        note_reference(client, NTP_CHANGE_COMBINED);
+        note_reference(client, SMOL_TIME_CHANGE_COMBINED);
     }
     client->combined_mask = mask;
     if (mask == 0)
@@ -914,10 +964,10 @@ static void note_combined(SmolTimeClient *client)
         return;
     }
     {
-        char list[4 * NTP_SLOTS] = "";
+        char list[4 * SMOL_TIME_SLOTS] = "";
         size_t used = 0;
 
-        for (int index = 0; index < NTP_SLOTS; index++)
+        for (int index = 0; index < SMOL_TIME_SLOTS; index++)
         {
             if (mask & (1U << index))
             {
@@ -925,7 +975,8 @@ static void note_combined(SmolTimeClient *client)
                                          used != 0 ? ", " : "", index);
             }
         }
-        ntp_event(client, "combining %s%s", list, client->selection.combined == 1 ? " alone" : "");
+        client_event(client, "combining %s%s", list,
+                     client->selection.combined == 1 ? " alone" : "");
     }
 }
 
@@ -936,9 +987,9 @@ static void note_combined(SmolTimeClient *client)
  * the server's line by more than a step (the server's time jumped): the old
  * samples would hold the line, and the clock, where it was.
  */
-static void add_to_line(SmolTimeClient *client, int index, const EspClockSample *sample)
+static void add_to_line(SmolTimeClient *client, int index, const SmolTimeClockSample *sample)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
     SmolTimeLine *line = &client->lines[index];
     SmolTimeLineSample entry;
     // With the crystal compensated: COMPENSATED_SPAN_S.
@@ -958,13 +1009,14 @@ static void add_to_line(SmolTimeClient *client, int index, const EspClockSample 
             // aside as this one's host are no longer known to be.
             release_twins_of(client, index, "that one now has another address");
         }
-        if (moved || off_line_us > ESP_CLOCK_STEP_US || off_line_us < -ESP_CLOCK_STEP_US)
+        if (moved || off_line_us > SMOL_TIME_CLOCK_STEP_US ||
+            off_line_us < -SMOL_TIME_CLOCK_STEP_US)
         {
             reset_line(client, index);
             server->restarts++;
             if (client->peer == index)
             {
-                note_reference(client, moved ? NTP_CHANGE_ADDRESS : NTP_CHANGE_RESTART);
+                note_reference(client, moved ? SMOL_TIME_CHANGE_ADDRESS : SMOL_TIME_CHANGE_RESTART);
             }
             if (client->fed_by == index)
             {
@@ -999,7 +1051,7 @@ static void add_to_line(SmolTimeClient *client, int index, const EspClockSample 
  * DENY, RSTR): the poll is then scheduled by its code, not as a failure's
  * retry. Other codes are failures as before.
  */
-static bool kissed(const SmolTimeClient *client, NtpServer *server, const char *code)
+static bool kissed(const SmolTimeClient *client, SmolTimeSource *server, const char *code)
 {
     if (strcmp(code, "RATE") == 0)
     {
@@ -1010,8 +1062,8 @@ static bool kissed(const SmolTimeClient *client, NtpServer *server, const char *
         server->good_since_rate = 0;
         server->next_poll_us = now_us() + (int64_t)server_interval_s(client, server) * 1000000;
         server->due = false;
-        ntp_event(client, "%s asks to be polled less often (RATE): every %lu s", server->host,
-                  (unsigned long)server_interval_s(client, server));
+        client_event(client, "%s asks to be polled less often (RATE): every %lu s", server->host,
+                     (unsigned long)server_interval_s(client, server));
         return true;
     }
     if (strcmp(code, "DENY") == 0 || strcmp(code, "RSTR") == 0)
@@ -1019,12 +1071,12 @@ static bool kissed(const SmolTimeClient *client, NtpServer *server, const char *
         server->kisses_refused++;
         server->refused = true;
         snprintf(server->refused_code, sizeof(server->refused_code), "%s", code);
-        server->next_poll_us = now_us() + (int64_t)NTP_REFRESH_S * 1000000;
+        server->next_poll_us = now_us() + (int64_t)REFRESH_S * 1000000;
         server->due = false;
-        ntp_event(client,
-                  "%s refuses to serve (%s): not polled again for a week, or until its "
-                  "setting changes, the network returns or ntp sync",
-                  server->host, code);
+        client_event(client,
+                     "%s refuses to serve (%s): not polled again for a week, or until its "
+                     "setting changes, the network returns or ntp sync",
+                     server->host, code);
         return true;
     }
     server->kisses_other++;
@@ -1035,20 +1087,20 @@ static bool kissed(const SmolTimeClient *client, NtpServer *server, const char *
 // ---- The same host at two addresses ----------------------------------------------
 
 /*
- * Two servers whose latest polls carry the same identity (ntp_packet.h):
+ * Two servers whose latest polls carry the same identity (smol_time_packet.h):
  * either's first or last reply against either's, as the polls nearest in
  * time are. The reference timestamp matched, or 0.
  */
-static uint64_t identities_match(const NtpServer *a, const NtpServer *b)
+static uint64_t identities_match(const SmolTimeSource *a, const SmolTimeSource *b)
 {
-    const NtpIdentity *ours[2] = {&a->id_first, &a->id_last};
-    const NtpIdentity *theirs[2] = {&b->id_first, &b->id_last};
+    const SmolTimeIdentity *ours[2] = {&a->id_first, &a->id_last};
+    const SmolTimeIdentity *theirs[2] = {&b->id_first, &b->id_last};
 
     for (int i = 0; i < 2; i++)
     {
         for (int j = 0; j < 2; j++)
         {
-            if (ntp_identity_same(ours[i], theirs[j]))
+            if (smol_time_identity_same(ours[i], theirs[j]))
             {
                 return ours[i]->reference;
             }
@@ -1072,11 +1124,11 @@ static uint64_t identities_match(const NtpServer *a, const NtpServer *b)
  */
 static bool same_host_check(SmolTimeClient *client, int index)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
 
-    for (int other = 0; other < NTP_SLOTS; other++)
+    for (int other = 0; other < SMOL_TIME_SLOTS; other++)
     {
-        NtpServer *peer = &client->servers[other];
+        SmolTimeSource *peer = &client->servers[other];
         uint64_t reference;
 
         if (other == index || !peer->configured || peer->same_as != 0 ||
@@ -1086,7 +1138,7 @@ static bool same_host_check(SmolTimeClient *client, int index)
         }
         int low = index < other ? index : other;
         int high = index < other ? other : index;
-        NtpServer *twin = &client->servers[high];
+        SmolTimeSource *twin = &client->servers[high];
 
         if (twin->twin != 0 && twin->twin < low + 1)
         {
@@ -1121,10 +1173,10 @@ static bool same_host_check(SmolTimeClient *client, int index)
 // Server index, set aside as the same host as another, polled again.
 static void release_same_host(SmolTimeClient *client, int index, const char *why)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
 
-    ntp_event(client, "server %d is no longer taken for the same host as server %d: %s", index,
-              server->same_as - 1, why);
+    client_event(client, "server %d is no longer taken for the same host as server %d: %s", index,
+                 server->same_as - 1, why);
     server->same_as = 0;
     server->twin = 0;
     server->twin_matches = 0;
@@ -1138,9 +1190,9 @@ static void release_same_host(SmolTimeClient *client, int index, const char *why
 // (they are found again, against whichever is kept).
 static void release_twins_of(SmolTimeClient *client, int index, const char *why)
 {
-    for (int other = 0; other < NTP_SLOTS; other++)
+    for (int other = 0; other < SMOL_TIME_SLOTS; other++)
     {
-        NtpServer *server = &client->servers[other];
+        SmolTimeSource *server = &client->servers[other];
 
         if (other != index && server->same_as == index + 1 && server->same_how == SAME_HOST)
         {
@@ -1155,7 +1207,7 @@ static void release_twins_of(SmolTimeClient *client, int index, const char *why)
 }
 
 
-static void schedule_check(NtpServer *server)
+static void schedule_check(SmolTimeSource *server)
 {
     int64_t now = now_us();
 
@@ -1175,9 +1227,9 @@ static void schedule_check(NtpServer *server)
  * SAME_HOST_MISSES checks in a row without a match. The check's sample is
  * not used.
  */
-static void handle_check(SmolTimeClient *client, int index, const NtpPollResult *poll)
+static void handle_check(SmolTimeClient *client, int index, const SmolTimePollResult *poll)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
     int kept = server->same_as - 1;
 
     server->last = *poll;
@@ -1221,9 +1273,9 @@ static void start_checks_of(SmolTimeClient *client, int index)
 {
     int64_t now = now_us();
 
-    for (int other = 0; other < NTP_SLOTS; other++)
+    for (int other = 0; other < SMOL_TIME_SLOTS; other++)
     {
-        NtpServer *server = &client->servers[other];
+        SmolTimeSource *server = &client->servers[other];
 
         if (server->same_as == index + 1 && server->same_how == SAME_HOST &&
             now >= server->check_after_us)
@@ -1234,10 +1286,10 @@ static void start_checks_of(SmolTimeClient *client, int index)
 }
 
 
-static void handle_poll(SmolTimeClient *client, int index, const NtpPollResult *poll)
+static void handle_poll(SmolTimeClient *client, int index, const SmolTimePollResult *poll)
 {
-    NtpServer *server = &client->servers[index];
-    EspClockSample sample;
+    SmolTimeSource *server = &client->servers[index];
+    SmolTimeClockSample sample;
 
     if (server->same_as != 0 && server->same_how == SAME_HOST)
     {
@@ -1265,8 +1317,8 @@ static void handle_poll(SmolTimeClient *client, int index, const NtpPollResult *
             select_server(client, -1);
             return;
         }
-        ntp_event(client, "poll of %s failed (%s%s%s)", server->host, poll_failure(poll),
-                  poll->kiss[0] != '\0' ? " " : "", poll->kiss);
+        client_event(client, "poll of %s failed (%s%s%s)", server->host, poll_failure(poll),
+                     poll->kiss[0] != '\0' ? " " : "", poll->kiss);
         schedule_next(client, server, false);
         if (!reachable(client, index, now_us()))
         {
@@ -1293,7 +1345,7 @@ static void handle_poll(SmolTimeClient *client, int index, const NtpPollResult *
         server->rate_min_s = server->rate_min_s / 2U > POLL_MIN_S ? server->rate_min_s / 2U : 0U;
         server->good_since_rate = 0;
     }
-    // ntp.asymmetry: the ESP's own end of every path; ntp offset: this
+    // asymmetry_us: the ESP's own end of every path; offset_us: this
     // server's path.
     sample = poll->sample;
     sample.offset_us += client->config.asymmetry_us + client->config.offset_us[index];
@@ -1309,7 +1361,8 @@ static void handle_poll(SmolTimeClient *client, int index, const NtpPollResult *
         sample.offset_us -=
             client->compensation->correction_us(client->compensation->context, sample.local_us);
     }
-    server->measured_us = esp_clock_is_valid(&client->clock) ? against_clock(client, &sample) : 0;
+    server->measured_us =
+        smol_time_clock_is_valid(&client->clock) ? against_clock(client, &sample) : 0;
     server->sample = sample;
     server->count++;
     add_to_line(client, index, &sample);
@@ -1321,7 +1374,7 @@ static void handle_poll(SmolTimeClient *client, int index, const NtpPollResult *
 // ---- The ESP PPS ----------------------------------------------------------------
 
 /*
- * The clock's bound at local_us, ns (esp_clock_uncertainty_ns()); UINT32_MAX
+ * The clock's bound at local_us, ns (smol_time_clock_uncertainty_ns()); UINT32_MAX
  * when it is not bounded within 4.29 s.
  *
  * While the usable servers disagree (no majority), the truth is in one of
@@ -1340,9 +1393,9 @@ static void handle_poll(SmolTimeClient *client, int index, const NtpPollResult *
  * the last selection is in it (a bound taken at selection and carried on
  * understated it by however much had been slewed since).
  */
-static uint32_t ntp_uncertainty_ns(const SmolTimeClient *client, int64_t local_us)
+static uint32_t uncertainty_ns(const SmolTimeClient *client, int64_t local_us)
 {
-    uint32_t clock_ns = esp_clock_uncertainty_ns(&client->clock, local_us);
+    uint32_t clock_ns = smol_time_clock_uncertainty_ns(&client->clock, local_us);
     int64_t ns = clock_ns;
 
     if (clock_ns == UINT32_MAX)
@@ -1357,7 +1410,7 @@ static uint32_t ntp_uncertainty_ns(const SmolTimeClient *client, int64_t local_u
     }
     if (client->disagree)
     {
-        for (int index = 0; index < NTP_SLOTS; index++)
+        for (int index = 0; index < SMOL_TIME_SLOTS; index++)
         {
             int64_t edge_us;
 
@@ -1376,9 +1429,9 @@ static uint32_t ntp_uncertainty_ns(const SmolTimeClient *client, int64_t local_u
 }
 
 
-static NtpLock lock_now(const SmolTimeClient *client, const EspClockStatus *status)
+static SmolTimeLock lock_now(const SmolTimeClient *client, const SmolTimeClockStatus *status)
 {
-    if (ntp_is_synced(client))
+    if (smol_time_client_is_synced(client))
     {
         // LOCKED once the server followed has a settled line (its frequency is
         // known, not guessed from two or three samples).
@@ -1386,18 +1439,20 @@ static NtpLock lock_now(const SmolTimeClient *client, const EspClockStatus *stat
                           ? smol_time_line_settled(&client->lines[client->peer], now_us())
                           : status->frequency_samples != 0;
 
-        return status->frequency_samples != 0 && mature ? NTP_LOCK_LOCKED : NTP_LOCK_ACQUIRING;
+        return status->frequency_samples != 0 && mature ? SMOL_TIME_LOCK_LOCKED
+                                                        : SMOL_TIME_LOCK_ACQUIRING;
     }
-    return update_age_s(client) > FREE_RUN_AFTER_S ? NTP_LOCK_FREE_RUNNING : NTP_LOCK_HOLDOVER;
+    return update_age_s(client) > FREE_RUN_AFTER_S ? SMOL_TIME_LOCK_FREE_RUNNING
+                                                   : SMOL_TIME_LOCK_HOLDOVER;
 }
 
 
-static void note_edge(SmolTimeClient *client, const PpsEdge *pps)
+static void note_edge(SmolTimeClient *client, const SmolTimePpsEdge *pps)
 {
-    NtpEdge *edge = &client->edge;
-    const EspClockStatus *status = esp_clock_status(&client->clock);
+    SmolTimeEdge *edge = &client->edge;
+    const SmolTimeClockStatus *status = smol_time_clock_status(&client->clock);
     int64_t now = now_us();
-    int64_t utc = esp_clock_utc_us(&client->clock, pps->local_us);
+    int64_t utc = smol_time_clock_utc_us(&client->clock, pps->local_us);
     int64_t second = (utc + 500000) / 1000000;
 
     // A step after the first (which set the clock) moves the reference too.
@@ -1405,17 +1460,17 @@ static void note_edge(SmolTimeClient *client, const PpsEdge *pps)
     {
         if (client->steps_seen != 0)
         {
-            note_reference(client, NTP_CHANGE_STEP);
+            note_reference(client, SMOL_TIME_CHANGE_STEP);
         }
         client->steps_seen = status->steps;
     }
-    *edge = NtpEdge();
+    *edge = SmolTimeEdge();
     edge->sequence = pps->sequence;
     edge->utc_seconds = (uint32_t)second;
     edge->phase_ns = (int32_t)((utc - second * 1000000) * 1000);
-    edge->uncertainty_ns = ntp_uncertainty_ns(client, pps->local_us);
-    edge->correcting = esp_clock_correcting(&client->clock, pps->local_us);
-    edge->synced = ntp_is_synced(client);
+    edge->uncertainty_ns = uncertainty_ns(client, pps->local_us);
+    edge->correcting = smol_time_clock_correcting(&client->clock, pps->local_us);
+    edge->synced = smol_time_client_is_synced(client);
     edge->lock = lock_now(client, status);
     edge->updated = status->updates != 0;
     edge->last_update_utc = (uint32_t)(status->last_update_utc_us / 1000000);
@@ -1429,8 +1484,8 @@ static void note_edge(SmolTimeClient *client, const PpsEdge *pps)
                                  ? client->compensation->rate_ppb(client->compensation->context)
                                  : 0;
     edge->followed = client->peer;
-    edge->combined = ntp_servers_in_use(client);
-    for (int index = 0; index < NTP_SLOTS; index++)
+    edge->combined = smol_time_client_servers_in_use(client);
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         if (usable(client, index, now))
         {
@@ -1448,18 +1503,18 @@ static void note_edge(SmolTimeClient *client, const PpsEdge *pps)
 
 static void service_pps(SmolTimeClient *client)
 {
-    PpsEdge edge;
+    SmolTimePpsEdge edge;
 
-    if (!pps_output_take(&edge) || !esp_clock_is_valid(&client->clock))
+    if (!smol_time_pps_take(&edge) || !smol_time_clock_is_valid(&client->clock))
     {
         return;
     }
     client->edges++;
     note_edge(client, &edge);
     // The next edge: the next whole UTC second after this one.
-    pps_output_plan(
-        esp_clock_local_us(&client->clock, ((int64_t)client->edge.utc_seconds + 1) * 1000000),
-        esp_clock_period_adjust_q16(&client->clock));
+    smol_time_pps_plan(
+        smol_time_clock_local_us(&client->clock, ((int64_t)client->edge.utc_seconds + 1) * 1000000),
+        smol_time_clock_period_adjust_q16(&client->clock));
 }
 
 
@@ -1468,8 +1523,8 @@ static void service_pps(SmolTimeClient *client)
 // A poll of server index at address, by the client task.
 static void start_poll(SmolTimeClient *client, int index, const IPAddress *address)
 {
-    NtpServer *server = &client->servers[index];
-    NtpServerAddress target;
+    SmolTimeSource *server = &client->servers[index];
+    SmolTimeAddress target;
     IPAddress copy = *address;
 
     memset(&target, 0, sizeof(target));
@@ -1477,7 +1532,7 @@ static void start_poll(SmolTimeClient *client, int index, const IPAddress *addre
     memcpy(target.bytes, &copy[0], target.ipv6 ? 16 : 4);
     target.zone = copy.zone();
     snprintf(server->address, sizeof(server->address), "%s", copy.toString().c_str());
-    if (ntp_client_poll(&target))
+    if (smol_time_request_poll(&target))
     {
         client->polling = index;
     }
@@ -1485,7 +1540,7 @@ static void start_poll(SmolTimeClient *client, int index, const IPAddress *addre
 
 
 /*
- * The longest interval changed (ntp.interval set, or short polls asked for). Cut,
+ * The longest interval changed (interval_s set, or short polls asked for). Cut,
  * polls already scheduled would otherwise stand (a day, say, after going to
  * 128 s). Each one still to come is brought in by the ratio of its server's
  * interval now to before, so they keep their spread rather than all falling due at
@@ -1494,21 +1549,21 @@ static void start_poll(SmolTimeClient *client, int index, const IPAddress *addre
  */
 static void set_longest_poll(SmolTimeClient *client, uint32_t longest_s)
 {
-    uint32_t before_s[NTP_SLOTS];
+    uint32_t before_s[SMOL_TIME_SLOTS];
     int64_t now = now_us();
 
     if (longest_s == client->longest_s)
     {
         return;
     }
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         before_s[index] = server_interval_s(client, &client->servers[index]);
     }
     client->longest_s = longest_s;
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
-        NtpServer *server = &client->servers[index];
+        SmolTimeSource *server = &client->servers[index];
         uint32_t interval_s = server_interval_s(client, server);
         int64_t limit_us = (int64_t)interval_s * 1000000;
         int64_t left_us = server->next_poll_us - now;
@@ -1528,7 +1583,7 @@ static void set_longest_poll(SmolTimeClient *client, uint32_t longest_s)
 }
 
 
-// ntp.interval, or less while the temperature compensation wants short polls.
+// interval_s, or less while the temperature compensation wants short polls.
 static void update_longest_poll(SmolTimeClient *client)
 {
     uint32_t cap = short_polls_s(client, client->short_polls_s);
@@ -1537,7 +1592,7 @@ static void update_longest_poll(SmolTimeClient *client)
 }
 
 
-// A server's setting changed (ntp server, defaults): it starts again.
+// A server's setting changed: it starts again.
 static void check_settings(SmolTimeClient *client)
 {
     if (client->max_interval_s != client->config.interval_s)
@@ -1545,7 +1600,7 @@ static void check_settings(SmolTimeClient *client)
         client->max_interval_s = client->config.interval_s;
         update_longest_poll(client);
     }
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         if (index != client->polling && index != client->resolving &&
             strcmp(client->servers[index].host, slot_host(client, index)) != 0)
@@ -1559,10 +1614,10 @@ static void check_settings(SmolTimeClient *client)
 
 static void take_result(SmolTimeClient *client, bool network_up)
 {
-    NtpPollResult poll;
-    NtpServer *server;
+    SmolTimePollResult poll;
+    SmolTimeSource *server;
 
-    if (client->polling < 0 || !ntp_client_take(&poll))
+    if (client->polling < 0 || !smol_time_request_take(&poll))
     {
         return;
     }
@@ -1574,17 +1629,21 @@ static void take_result(SmolTimeClient *client, bool network_up)
     }
     // No reply at all, rather than a refusal (a kiss) or a bad reply: the
     // address family may not route. The other, if there is one.
-    bool silent = !poll.ok && poll.kiss[0] == '\0' && poll.last_result == NTP_REPLY_OK;
+    bool silent = !poll.ok && poll.kiss[0] == '\0' && poll.last_result == SMOL_TIME_REPLY_OK;
     int index = client->polling;
 
     client->polling = -1;
-    net_note_result(server->targets[server->target], !silent);
+    if (client->network->note_result != NULL)
+    {
+        client->network->note_result(server->targets[server->target], !silent,
+                                     client->network->context);
+    }
     if (silent && server->target + 1 < server->target_count && network_up)
     {
         server->target++;
         server->fallbacks++;
-        ntp_event(client, "no reply from %s, trying %s", poll.address,
-                  server->targets[server->target].toString().c_str());
+        client_event(client, "no reply from %s, trying %s", poll.address,
+                     server->targets[server->target].toString().c_str());
         start_poll(client, index, &server->targets[server->target]);
         return;
     }
@@ -1594,7 +1653,7 @@ static void take_result(SmolTimeClient *client, bool network_up)
 
 /*
  * The server's addresses: both families, the preferred first
- * (net_connect.h), looked up by the client task (ntp_client.h) so a slow
+ * (smol_time_network.h), looked up by the client task (smol_time_request.h) so a slow
  * DNS server never holds up the loop. Looked up once and kept, as chronyd
  * keeps a source's address: a pool or anycast name gives another address
  * almost every time, and each new address restarts the server's
@@ -1602,9 +1661,9 @@ static void take_result(SmolTimeClient *client, bool network_up)
  * (uk.pool.ntp.org restarted 22 times in 23 polls). Looked up again only:
  *
  *   - with none yet, or after the network came back;
- *   - after NTP_RESOLVE_FAILURES polls in a row without a good sample (the
+ *   - after RESOLVE_FAILURES polls in a row without a good sample (the
  *     address may have gone), taking the first address the name now gives;
- *   - once every NTP_REFRESH_S, a week (chronyd's refresh is two weeks), staying
+ *   - once every REFRESH_S, a week (chronyd's refresh is two weeks), staying
  *     on the address in use if the name still gives it.
  *
  * True if a lookup is wanted before this poll. DHCP's server needs none:
@@ -1612,7 +1671,7 @@ static void take_result(SmolTimeClient *client, bool network_up)
  */
 static bool lookup_wanted(SmolTimeClient *client, int index)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
     int64_t now = now_us();
     bool have = server->target_count > 0;
 
@@ -1622,7 +1681,7 @@ static bool lookup_wanted(SmolTimeClient *client, int index)
         // (a new lease may offer another; its statistics then restart).
         IPAddress offered;
 
-        if (dhcp_ntp_server(&offered) && (!have || !(server->targets[0] == offered)))
+        if (dhcp_server(client, &offered) && (!have || !(server->targets[0] == offered)))
         {
             server->targets[0] = offered;
             server->target_count = 1;
@@ -1632,8 +1691,8 @@ static bool lookup_wanted(SmolTimeClient *client, int index)
         }
         return false;
     }
-    return !have || server->resolve || server->failures >= NTP_RESOLVE_FAILURES ||
-           now - server->resolved_us >= (int64_t)NTP_REFRESH_S * 1000000;
+    return !have || server->resolve || server->failures >= RESOLVE_FAILURES ||
+           now - server->resolved_us >= (int64_t)REFRESH_S * 1000000;
 }
 
 
@@ -1643,10 +1702,10 @@ static bool lookup_wanted(SmolTimeClient *client, int index)
  */
 static void apply_lookup(SmolTimeClient *client, int index, const IPAddress *fresh, int count)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
     IPAddress current;
     bool have = server->target_count > 0;
-    bool failing = server->failures >= NTP_RESOLVE_FAILURES;
+    bool failing = server->failures >= RESOLVE_FAILURES;
 
     server->resolve = false;
     if (count == 0)
@@ -1686,7 +1745,7 @@ static int same_address_as(const SmolTimeClient *client, int index, const IPAddr
 {
     for (int other = 0; other < index; other++)
     {
-        const NtpServer *server = &client->servers[other];
+        const SmolTimeSource *server = &client->servers[other];
 
         if (server->configured && server->same_as == 0 && server->target_count > 0 &&
             server->targets[server->target] == *address)
@@ -1702,8 +1761,8 @@ static int same_address_as(const SmolTimeClient *client, int index, const IPAddr
 // and line dropped (they are other's), not polled until that changes.
 static void set_aside(SmolTimeClient *client, int index, int other, SameHow how)
 {
-    NtpServer *server = &client->servers[index];
-    char name[NTP_SERVER_TEXT];
+    SmolTimeSource *server = &client->servers[index];
+    char name[SMOL_TIME_SOURCE_TEXT];
 
     if (server->same_as == other + 1 && server->same_how == how)
     {
@@ -1718,7 +1777,7 @@ static void set_aside(SmolTimeClient *client, int index, int other, SameHow how)
              server->targets[server->target].toString().c_str());
     server->count = 0;
     server->reach = 0;
-    server->verdict = NTP_VERDICT_NONE;
+    server->verdict = SMOL_TIME_VERDICT_NONE;
     reset_line(client, index);
     if (client->peer == index)
     {
@@ -1733,15 +1792,15 @@ static void set_aside(SmolTimeClient *client, int index, int other, SameHow how)
         // Polled now and then (handle_check), to see that it still is.
         server->aside_at = server->targets[server->target];
         schedule_check(server);
-        ntp_event(client,
-                  "%s is the same host as server %d (its replies match): not used, checked "
-                  "every %u h",
-                  server_text(server, name), other, SAME_HOST_CHECK_S / 3600U);
+        client_event(client,
+                     "%s is the same host as server %d (its replies match): not used, checked "
+                     "every %u h",
+                     server_text(server, name), other, SAME_HOST_CHECK_S / 3600U);
     }
     else
     {
-        ntp_event(client, "%s is the same address as server %d: not polled",
-                  server_text(server, name), other);
+        client_event(client, "%s is the same address as server %d: not polled",
+                     server_text(server, name), other);
     }
     // Any set aside as this one's host: found again against the one kept.
     release_twins_of(client, index, "that one is set aside too");
@@ -1749,9 +1808,9 @@ static void set_aside(SmolTimeClient *client, int index, int other, SameHow how)
     {
         // One path, two corrections: server other's is the one used. Not
         // carried over, so which applies never depends on what DHCP offers.
-        ntp_event(client, "server %d's offset %+ld us is not used: server %d's (%+ld us) is", index,
-                  (long)client->config.offset_us[index], other,
-                  (long)client->config.offset_us[other]);
+        client_event(client, "server %d's offset %+ld us is not used: server %d's (%+ld us) is",
+                     index, (long)client->config.offset_us[index], other,
+                     (long)client->config.offset_us[other]);
     }
 }
 
@@ -1762,9 +1821,9 @@ static int next_due(const SmolTimeClient *client)
     int64_t now = now_us();
     int chosen = -1;
 
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
-        const NtpServer *server = &client->servers[index];
+        const SmolTimeSource *server = &client->servers[index];
 
         if (!server->configured || (!server->due && now < server->next_poll_us))
         {
@@ -1774,7 +1833,7 @@ static int next_due(const SmolTimeClient *client)
         {
             IPAddress offered;
 
-            if (!dhcp_ntp_server(&offered))
+            if (!dhcp_server(client, &offered))
             {
                 continue; // none offered (yet): nothing to poll
             }
@@ -1802,12 +1861,12 @@ static void short_polls_now(SmolTimeClient *client)
     {
         if (wanted_s != 0)
         {
-            ntp_event(client, "short polls: %s, %lu s", reason,
-                      (unsigned long)short_polls_s(client, wanted_s));
+            client_event(client, "short polls: %s, %lu s", reason,
+                         (unsigned long)short_polls_s(client, wanted_s));
         }
         else
         {
-            ntp_event(client, "short polls end");
+            client_event(client, "short polls end");
         }
         client->short_polls_s = wanted_s;
         client->short_polls_reason = reason;
@@ -1823,11 +1882,11 @@ static void poll_now(SmolTimeClient *client, int index);
 // started (the client is free again).
 static void take_lookup(SmolTimeClient *client, bool network_up)
 {
-    IPAddress fresh[NET_ADDRESSES];
+    IPAddress fresh[SMOL_TIME_ADDRESSES];
     int count = 0;
     int index = client->resolving;
 
-    if (index < 0 || !ntp_client_take_addresses(fresh, &count))
+    if (index < 0 || !smol_time_request_take_addresses(fresh, &count))
     {
         return;
     }
@@ -1847,9 +1906,9 @@ static void take_lookup(SmolTimeClient *client, bool network_up)
 }
 
 
-void ntp_service(SmolTimeClient *client, bool network_up)
+void smol_time_client_service(SmolTimeClient *client, bool network_up)
 {
-    NtpServer *server;
+    SmolTimeSource *server;
     int index;
 
     if (!client->started)
@@ -1864,7 +1923,7 @@ void ntp_service(SmolTimeClient *client, bool network_up)
 
     if (!network_up)
     {
-        for (index = 0; index < NTP_SLOTS; index++)
+        for (index = 0; index < SMOL_TIME_SLOTS; index++)
         {
             client->servers[index].due = true;     // poll as soon as it is back,
             client->servers[index].resolve = true; // the addresses may have changed
@@ -1880,12 +1939,12 @@ void ntp_service(SmolTimeClient *client, bool network_up)
     }
     // The first poll on this link: once there is a global IPv6 address, or
     // it is clear there will not be one soon (an IPv4-only network).
-    if (!client->polled_on_link && net_ipv6_allowed() && !net_ipv6_ready() &&
+    if (!client->polled_on_link && ipv6_pending(client) &&
         millis() - client->network_up_ms < IPV6_WAIT_MS)
     {
         return;
     }
-    if (client->polling >= 0 || client->resolving >= 0 || ntp_client_busy())
+    if (client->polling >= 0 || client->resolving >= 0 || smol_time_request_busy())
     {
         return;
     }
@@ -1900,7 +1959,7 @@ void ntp_service(SmolTimeClient *client, bool network_up)
     server->resync = false;
     if (lookup_wanted(client, index))
     {
-        if (ntp_client_resolve(server->host))
+        if (smol_time_request_resolve(server->host))
         {
             // Polled once its addresses are in (take_lookup).
             client->resolving = index;
@@ -1919,11 +1978,11 @@ void ntp_service(SmolTimeClient *client, bool network_up)
 // A server's poll, its addresses in hand (or none: a failed poll).
 static void poll_now(SmolTimeClient *client, int index)
 {
-    NtpServer *server = &client->servers[index];
+    SmolTimeSource *server = &client->servers[index];
 
     if (server->target_count == 0)
     {
-        NtpPollResult failed;
+        SmolTimePollResult failed;
 
         memset(&failed, 0, sizeof(failed));
         failed.dns_failed = true;
@@ -1940,8 +1999,8 @@ static void poll_now(SmolTimeClient *client, int index)
     }
     if (server->same_as != 0 && server->same_how == SAME_ADDRESS)
     {
-        ntp_event(client, "server %d is no longer the same address as server %d", index,
-                  server->same_as - 1);
+        client_event(client, "server %d is no longer the same address as server %d", index,
+                     server->same_as - 1);
         server->same_as = 0;
     }
     if (server->same_as != 0 && server->same_how == SAME_HOST &&
@@ -1957,7 +2016,7 @@ static void poll_now(SmolTimeClient *client, int index)
 }
 
 
-bool ntp_take_edge(SmolTimeClient *client, NtpEdge *edge)
+bool smol_time_client_take_edge(SmolTimeClient *client, SmolTimeEdge *edge)
 {
     if (!client->edge_ready)
     {
@@ -1969,7 +2028,7 @@ bool ntp_take_edge(SmolTimeClient *client, NtpEdge *edge)
 }
 
 
-uint32_t ntp_reference_changes(const SmolTimeClient *client)
+uint32_t smol_time_client_reference_changes(const SmolTimeClient *client)
 {
     return client->reference_changes;
 }
@@ -1977,30 +2036,31 @@ uint32_t ntp_reference_changes(const SmolTimeClient *client)
 
 // ---- Its status ----------------------------------------------------------------------
 
-void ntp_status(const SmolTimeClient *client, NtpStatus *status)
+void smol_time_client_status(const SmolTimeClient *client, SmolTimeStatus *status)
 {
-    const NtpClientStats *stats = ntp_client_stats();
+    const SmolTimeRequestStats *stats = smol_time_request_stats();
     const char *reason;
     uint32_t wanted_s = wanted_poll_s(client, &reason);
 
-    *status = NtpStatus();
-    status->valid = esp_clock_is_valid(&client->clock);
-    status->synced = ntp_is_synced(client);
+    *status = SmolTimeStatus();
+    status->valid = smol_time_clock_is_valid(&client->clock);
+    status->synced = smol_time_client_is_synced(client);
     status->uncertainty_ns = UINT32_MAX;
-    if (ntp_utc_now(client, &status->utc_seconds))
+    if (smol_time_client_utc_now(client, &status->utc_seconds))
     {
-        status->uncertainty_ns = ntp_uncertainty_ns(client, now_us());
+        status->uncertainty_ns = uncertainty_ns(client, now_us());
     }
     status->update_age_s = update_age_s(client);
-    status->clock = *esp_clock_status(&client->clock);
-    status->drift_ppb = esp_clock_drift_ppb(&client->clock);
+    status->clock = *smol_time_clock_status(&client->clock);
+    status->drift_ppb = smol_time_clock_drift_ppb(&client->clock);
 
     status->followed = client->peer;
-    for (int index = 0; index < NTP_SLOTS; index++)
+    for (int index = 0; index < SMOL_TIME_SLOTS; index++)
     {
         status->servers += client->servers[index].configured ? 1 : 0;
-        status->falsetickers += client->servers[index].verdict == NTP_VERDICT_FALSETICKER ? 1 : 0;
-        status->unusable += client->servers[index].verdict == NTP_VERDICT_UNUSABLE ? 1 : 0;
+        status->falsetickers +=
+            client->servers[index].verdict == SMOL_TIME_VERDICT_FALSETICKER ? 1 : 0;
+        status->unusable += client->servers[index].verdict == SMOL_TIME_VERDICT_UNUSABLE ? 1 : 0;
         status->offset_us[index] = client->config.offset_us[index];
     }
     status->disagree = client->disagree;
@@ -2044,16 +2104,17 @@ static int64_t line_span_us(const SmolTimeLine *line)
 }
 
 
-bool ntp_server_status(const SmolTimeClient *client, int index, NtpServerStatus *status)
+bool smol_time_client_source_status(const SmolTimeClient *client, int index,
+                                    SmolTimeSourceStatus *status)
 {
-    const NtpServer *server;
+    const SmolTimeSource *server;
     const SmolTimeLine *line;
     int64_t now = now_us();
 
-    *status = NtpServerStatus();
+    *status = SmolTimeSourceStatus();
     status->same_as = -1;
     status->twin = -1;
-    if (index < 0 || index >= NTP_SLOTS || !client->servers[index].configured)
+    if (index < 0 || index >= SMOL_TIME_SLOTS || !client->servers[index].configured)
     {
         return false;
     }
@@ -2084,7 +2145,7 @@ bool ntp_server_status(const SmolTimeClient *client, int index, NtpServerStatus 
         status->line_frequency_ppb = smol_time_line_frequency_ppb(line);
         status->line_bound_ppb = smol_time_line_frequency_bound_ppb(line);
         status->line_offset_us =
-            esp_clock_is_valid(&client->clock) ? line_against_clock(client, index, now) : 0;
+            smol_time_clock_is_valid(&client->clock) ? line_against_clock(client, index, now) : 0;
     }
     status->polls = server->polls;
     status->good_polls = server->good_polls;

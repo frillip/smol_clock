@@ -37,7 +37,7 @@ static void build(SML_STAT_NET_PAYLOAD *net)
         net->rssi_dbm = (int8_t)WiFi.RSSI();
     }
     flags |= SML_NET_NTP_ENABLED;
-    if (ntp_is_synced(&clock_ntp))
+    if (smol_time_client_is_synced(&clock_ntp))
     {
         flags |= SML_NET_NTP_SYNCED;
     }

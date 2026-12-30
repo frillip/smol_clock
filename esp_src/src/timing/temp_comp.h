@@ -17,7 +17,7 @@
  * left about -40 ppb/C, -200 a little the other way. -180 since
  * 2026-11-22: the two boards learnt about -200 and -155.
  *
- * The correction is a phase, us, added to UTC - local (esp_clock.h; local
+ * The correction is a phase, us, added to UTC - local (smol_time_clock.h; local
  * is the ESP's microsecond timer, not local time): the integral of the
  * rate, rate = -coefficient x (temperature - reference) in esp_clock's
  * sense (+ = local slow). NTP samples have it taken off before they reach
@@ -65,7 +65,7 @@
  * NVS (ntp_settings.cpp). Learning goes on after; a change of followed server, or
  * the temperature lost, starts the window again.
  *
- * Short polls (ntp.cpp), from temp_comp_short_polls(): more samples through
+ * Short polls (smol_time_client.cpp), from temp_comp_short_polls(): more samples through
  * each swing, for learning, and between polls less of whatever the
  * compensation does not explain. Asked for while on, with a temperature:
  *   - START, 128 s: nothing set or learnt yet, for TEMP_COMP_START_US;
@@ -84,7 +84,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "ntp_compensation.h"
+#include <smol_time_compensation.h>
 
 #define TEMP_COMP_DEFAULT_PPB_PER_C (-180) // + = the crystal runs fast when warmer
 #define TEMP_COMP_MAX_PPB_PER_C     2000
@@ -170,8 +170,8 @@ typedef struct
     int steady_minutes;   // moving, but within TEMP_COMP_STEADY_CENTIC so long
 } TempCompStatus;
 
-// It, for the NTP client's configuration (ntp_config.h).
-extern const NtpCompensation temp_comp_compensation;
+// It, for the NTP client's configuration (smol_time_config.h).
+extern const SmolTimeCompensation temp_comp_compensation;
 
 void temp_comp_init(void);
 // What was learnt before (NVS), at start or after temp_comp_forget().

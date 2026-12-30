@@ -682,7 +682,7 @@ const char *temp_comp_source_name(TempCompSource source)
 }
 
 
-// ---- For the NTP client (ntp_compensation.h): there is one, so no context ---------------
+// ---- For the NTP client (smol_time_compensation.h): there is one, so no context ---------------
 
 static int64_t client_correction_us(void *, int64_t local_us)
 {
@@ -717,7 +717,7 @@ static uint32_t client_longest_poll_s(void *, int64_t local_us, const char **rea
 }
 
 
-const NtpCompensation temp_comp_compensation = {
-    NULL,          client_correction_us,  client_rate_ppb, client_active,
-    client_sample, client_longest_poll_s,
+const SmolTimeCompensation temp_comp_compensation = {
+    NULL,          client_correction_us, client_rate_ppb,
+    client_active, client_sample,        client_longest_poll_s,
 };

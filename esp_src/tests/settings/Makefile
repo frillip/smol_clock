@@ -9,7 +9,7 @@ test: test_user_prefs
 
 test_user_prefs: test_user_prefs.cpp $(SRC)/settings/user_prefs.cpp $(SRC)/util/time_text.cpp \
                  $(wildcard stubs/*.h)
-	$(CXX) $(CXXFLAGS) -I stubs -o $@ test_user_prefs.cpp $(SRC)/settings/user_prefs.cpp \
+	$(CXX) $(CXXFLAGS) -I stubs -I ../../libraries/SmolTime/src -o $@ test_user_prefs.cpp $(SRC)/settings/user_prefs.cpp \
 	    $(SRC)/util/time_text.cpp
 
 clean:

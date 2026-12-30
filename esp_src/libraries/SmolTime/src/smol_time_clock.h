@@ -11,39 +11,39 @@
  * from the moment of the update, never retroactively: an update moves the
  * clock (and so the ESP PPS edge) only as fast as the slew allows.
  *
- *   - The first sample, or one more than ESP_CLOCK_STEP_US from the model,
+ *   - The first sample, or one more than SMOL_TIME_CLOCK_STEP_US from the model,
  *     steps the clock.
- *   - A correction up to ESP_CLOCK_GENTLE_US is slewed in over the time
+ *   - A correction up to SMOL_TIME_CLOCK_GENTLE_US is slewed in over the time
  *     constant the caller gives (about two poll intervals), but never faster
- *     than SML_NTP_GENTLE_SLEW_PPM: slow enough for the PIC to follow
- *     without stepping, and the next sample replaces what is left of it, so
+ *     than SMOL_TIME_CLOCK_GENTLE_PPM: slow enough for what is locked to the
+ *     PPS to follow without stepping, and the next sample replaces what is left of it, so
  *     each sample's noise is only half applied.
- *   - A larger one is slewed in at ESP_CLOCK_FAST_SLEW_PPM, reported as
- *     correcting (SML_NTP_CORRECTING) until done: the PIC cannot follow it
- *     in any case, so it might as well be quick.
+ *   - A larger one is slewed in at SMOL_TIME_CLOCK_FAST_SLEW_PPM, reported as
+ *     correcting until done: what is locked to the PPS cannot follow it in
+ *     any case, so it might as well be quick.
  *   - With an estimate from the caller (the servers' fitted lines,
- *     lib/smol_time_combine.h), the correction is that estimate's offset at the update
+ *     core/smol_time_combine.h), the correction is that estimate's offset at the update
  *     against the model, and the frequency is the estimate's.
  *   - Without one, or before it knows the frequency: the sample's offset,
  *     and a least-squares line through the raw offsets of the latest
- *     ESP_CLOCK_WINDOW samples, those with a round trip well above the
+ *     SMOL_TIME_CLOCK_WINDOW samples, those with a round trip well above the
  *     window's best left out (their asymmetry is unknown). Needs
- *     ESP_CLOCK_FREQUENCY_MIN_US of span; two samples give a first estimate.
+ *     SMOL_TIME_CLOCK_FREQUENCY_MIN_US of span; two samples give a first estimate.
  *
- * A compensation (ntp_compensation.h; the crystal's temperature's, temp_comp.h) sits outside the
- * model: samples come in with it taken off, so the model fits what it does
- * not explain, and esp_clock_utc_us() adds it back.
+ * A compensation (smol_time_compensation.h; for the crystal's temperature, say) sits
+ * outside the model: samples come in with it taken off, so the model fits what it does
+ * not explain, and smol_time_clock_utc_us() adds it back.
  *
- * The uncertainty is a +/- bound in the sense of SML, the tightest that any
+ * The uncertainty is a +/- bound, the tightest that any
  * sample in the frequency window gives: how far the model, run back to the
  * sample's time and on by what is still being slewed in, is from the
  * sample, plus half its round trip, the server's root delay / 2 and root
  * dispersion, and a drift allowance for the time since. The drift allowance
- * is 50 ppm until the frequency is known, ESP_CLOCK_DRIFT_YOUNG_PPB after
+ * is 50 ppm until the frequency is known, SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB after
  * one estimate, then the estimate's skew (or three times the window's
- * standard error of the frequency) plus ESP_CLOCK_DRIFT_FLOOR_PPB (the
- * crystal's wander with temperature), at most ESP_CLOCK_DRIFT_MAX_PPB
- * (ESP_CLOCK_DRIFT_YOUNG_PPB for the skew, large while the lines are
+ * standard error of the frequency) plus SMOL_TIME_CLOCK_DRIFT_FLOOR_PPB (the
+ * crystal's wander with temperature), at most SMOL_TIME_CLOCK_DRIFT_MAX_PPB
+ * (SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB for the skew, large while the lines are
  * young). That cap is the crystal's own tolerance (the ESP32 needs one
  * within 10 ppm, and temperature adds as much): a frequency from two or
  * three samples a minute or two apart can be that far off when one
@@ -51,28 +51,28 @@
  * smaller cap (5 ppm until 2026-11-15) let the bound grow too slowly
  * between the first polls.
  */
-#ifndef ESP_CLOCK_H
-#define ESP_CLOCK_H
+#ifndef SMOL_TIME_CLOCK_H
+#define SMOL_TIME_CLOCK_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "ntp_compensation.h"
+#include "smol_time_compensation.h"
 
-#define ESP_CLOCK_STEP_US           128000LL
-#define ESP_CLOCK_GENTLE_US         8000LL
-#define ESP_CLOCK_GENTLE_PPM        5 // = SML_NTP_GENTLE_SLEW_PPM
-#define ESP_CLOCK_FAST_SLEW_PPM     100
-#define ESP_CLOCK_WINDOW            8
-#define ESP_CLOCK_WINDOW_MAX_US     (6LL * 3600 * 1000000)
-#define ESP_CLOCK_FREQUENCY_MIN_US  120000000LL
-#define ESP_CLOCK_FREQUENCY_MAX_PPB 500000
-#define ESP_CLOCK_DRIFT_FLOOR_PPB   500
-#define ESP_CLOCK_DRIFT_MAX_PPB     2000
-#define ESP_CLOCK_DRIFT_YOUNG_PPB   20000 // the cap on the lines' skew + floor
+#define SMOL_TIME_CLOCK_STEP_US           128000LL
+#define SMOL_TIME_CLOCK_GENTLE_US         8000LL
+#define SMOL_TIME_CLOCK_GENTLE_PPM        5
+#define SMOL_TIME_CLOCK_FAST_SLEW_PPM     100
+#define SMOL_TIME_CLOCK_WINDOW            8
+#define SMOL_TIME_CLOCK_WINDOW_MAX_US     (6LL * 3600 * 1000000)
+#define SMOL_TIME_CLOCK_FREQUENCY_MIN_US  120000000LL
+#define SMOL_TIME_CLOCK_FREQUENCY_MAX_PPB 500000
+#define SMOL_TIME_CLOCK_DRIFT_FLOOR_PPB   500
+#define SMOL_TIME_CLOCK_DRIFT_MAX_PPB     2000
+#define SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB   20000 // the cap on the lines' skew + floor
 // A window fit of fewer samples is young too: its 3 x standard error + floor
-// capped at ESP_CLOCK_DRIFT_YOUNG_PPB, not ESP_CLOCK_DRIFT_MAX_PPB.
-#define ESP_CLOCK_YOUNG_SAMPLES     6
+// capped at SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB, not SMOL_TIME_CLOCK_DRIFT_MAX_PPB.
+#define SMOL_TIME_CLOCK_YOUNG_SAMPLES 6
 
 typedef struct
 {
@@ -82,7 +82,7 @@ typedef struct
     uint32_t root_delay_us;
     uint32_t root_dispersion_us;
     uint8_t stratum;
-} EspClockSample;
+} SmolTimeClockSample;
 
 // The caller's best estimate at the update, from its fitted lines.
 typedef struct
@@ -91,14 +91,14 @@ typedef struct
     bool frequency_known;
     int32_t frequency_ppb; // + = local slow
     int32_t skew_ppb;      // the frequency's bound
-} EspClockEstimate;
+} SmolTimeClockEstimate;
 
 typedef enum
 {
-    ESP_CLOCK_STEPPED,
-    ESP_CLOCK_SLEWED,      // gently
-    ESP_CLOCK_SLEWED_FAST, // faster than ESP_CLOCK_GENTLE_PPM
-} EspClockAction;
+    SMOL_TIME_CLOCK_STEPPED,
+    SMOL_TIME_CLOCK_SLEWED,      // gently
+    SMOL_TIME_CLOCK_SLEWED_FAST, // faster than SMOL_TIME_CLOCK_GENTLE_PPM
+} SmolTimeClockAction;
 
 typedef struct
 {
@@ -119,17 +119,17 @@ typedef struct
     int64_t slew_us;              // the correction being slewed in
     int64_t slew_end_us;          // local time it completes
     bool fast;                    // ... at the fast rate
-    EspClockSample last;          // the latest sample
-} EspClockStatus;
+    SmolTimeClockSample last;     // the latest sample
+} SmolTimeClockStatus;
 
-// The clock. Its fields are its own: esp_clock_status() is for the rest.
+// The clock. Its fields are its own: smol_time_clock_status() is for the rest.
 typedef struct
 {
     int64_t local_us;
     int64_t offset_us;
     int64_t delay_us;
     int64_t server_us; // root delay / 2 + root dispersion
-} EspClockRaw;
+} SmolTimeClockRaw;
 
 typedef struct
 {
@@ -138,50 +138,52 @@ typedef struct
     int64_t slew_start_us;
     int64_t slew_duration_us;
     int64_t step_local_us; // local time of the latest step
-    EspClockRaw window[ESP_CLOCK_WINDOW];
+    SmolTimeClockRaw window[SMOL_TIME_CLOCK_WINDOW];
     uint8_t window_count;
     uint8_t window_next;
-    EspClockStatus status;
-    const NtpCompensation *compensation; // NULL for none
-} EspClock;
+    SmolTimeClockStatus status;
+    const SmolTimeCompensation *compensation; // NULL for none
+} SmolTimeClock;
 
-void esp_clock_init(EspClock *clock);
-// What is added to the model from now on (ntp_compensation.h), NULL for nothing,
+void smol_time_clock_init(SmolTimeClock *clock);
+// What is added to the model from now on (smol_time_compensation.h), NULL for nothing,
 // as at first. Before the clock is set: its phase would step the clock.
-void esp_clock_set_compensation(EspClock *clock, const NtpCompensation *compensation);
+void smol_time_clock_set_compensation(SmolTimeClock *clock,
+                                      const SmolTimeCompensation *compensation);
 // now_us: local time of the update. time_constant_us: how long a gentle
-// correction should take (the slew is never faster than ESP_CLOCK_GENTLE_PPM).
+// correction should take (the slew is never faster than SMOL_TIME_CLOCK_GENTLE_PPM).
 // estimate: the caller's, or NULL. The sample is kept either way, for the
 // uncertainty and the fallback frequency.
-EspClockAction esp_clock_update(EspClock *clock, const EspClockSample *sample, int64_t now_us,
-                                int64_t time_constant_us, const EspClockEstimate *estimate);
+SmolTimeClockAction smol_time_clock_update(SmolTimeClock *clock, const SmolTimeClockSample *sample,
+                                           int64_t now_us, int64_t time_constant_us,
+                                           const SmolTimeClockEstimate *estimate);
 
-bool esp_clock_is_valid(const EspClock *clock);
-// Valid only while esp_clock_is_valid(). With the compensation, if any,
+bool smol_time_clock_is_valid(const SmolTimeClock *clock);
+// Valid only while smol_time_clock_is_valid(). With the compensation, if any,
 // added: the clock's UTC.
-int64_t esp_clock_utc_us(const EspClock *clock, int64_t local_us);
+int64_t smol_time_clock_utc_us(const SmolTimeClock *clock, int64_t local_us);
 // ... without it: the model alone, which the samples (given with the
-// compensation taken off, ntp.cpp) are judged against.
-int64_t esp_clock_model_utc_us(const EspClock *clock, int64_t local_us);
+// compensation taken off, smol_time_client.cpp) are judged against.
+int64_t smol_time_clock_model_utc_us(const SmolTimeClock *clock, int64_t local_us);
 // The local time at which UTC reaches utc_us.
-int64_t esp_clock_local_us(const EspClock *clock, int64_t utc_us);
-uint32_t esp_clock_uncertainty_ns(const EspClock *clock, int64_t local_us);
-// A step or fast slew is moving the clock at local_us (SML_NTP_CORRECTING).
-bool esp_clock_correcting(const EspClock *clock, int64_t local_us);
+int64_t smol_time_clock_local_us(const SmolTimeClock *clock, int64_t utc_us);
+uint32_t smol_time_clock_uncertainty_ns(const SmolTimeClock *clock, int64_t local_us);
+// A step or fast slew is moving the clock at local_us.
+bool smol_time_clock_correcting(const SmolTimeClock *clock, int64_t local_us);
 // Local microseconds to add to 1 000 000 for one UTC second, Q16 (the PPS
 // uses it to run on while the loop is busy).
 // With the compensation's rate now.
-int32_t esp_clock_period_adjust_q16(const EspClock *clock);
+int32_t smol_time_clock_period_adjust_q16(const SmolTimeClock *clock);
 
 // The drift allowed for since a sample, ppb (see above).
-int64_t esp_clock_drift_ppb(const EspClock *clock);
+int64_t smol_time_clock_drift_ppb(const SmolTimeClock *clock);
 // Samples from now on come from another server: the frequency is kept, but
 // the window starts again, as raw offsets from two servers differ by their
 // paths' asymmetry and would read as a frequency error.
-void esp_clock_new_reference(EspClock *clock);
+void smol_time_clock_new_reference(SmolTimeClock *clock);
 // The samples the frequency window and the bound are taken from now.
-uint8_t esp_clock_window_samples(const EspClock *clock);
+uint8_t smol_time_clock_window_samples(const SmolTimeClock *clock);
 
-const EspClockStatus *esp_clock_status(const EspClock *clock);
+const SmolTimeClockStatus *smol_time_clock_status(const SmolTimeClock *clock);
 
-#endif // ESP_CLOCK_H
+#endif // SMOL_TIME_CLOCK_H

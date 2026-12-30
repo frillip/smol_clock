@@ -7,7 +7,8 @@
 
 #define PPS_SYNC_LIMIT_NS 1000000 // phase within which the edge marks its second
 
-static_assert(ESP_CLOCK_GENTLE_PPM == SML_NTP_GENTLE_SLEW_PPM, "what the PIC takes as gentle");
+static_assert(SMOL_TIME_CLOCK_GENTLE_PPM == SML_NTP_GENTLE_SLEW_PPM,
+              "what the PIC takes as gentle");
 
 static SML_TIME_ESP_PAYLOAD esp_report;
 static bool withheld; // ntp pic off: a test aid, not saved
@@ -22,34 +23,34 @@ static int32_t clamp32(int64_t value)
     return value > INT32_MAX ? INT32_MAX : value < INT32_MIN ? INT32_MIN : (int32_t)value;
 }
 
-static uint8_t change_code(NtpChange change)
+static uint8_t change_code(SmolTimeChange change)
 {
     switch (change)
     {
-        case NTP_CHANGE_FOLLOWED: return SML_ESP_CHANGE_FOLLOWED;
-        case NTP_CHANGE_ADDRESS: return SML_ESP_CHANGE_ADDRESS;
-        case NTP_CHANGE_RESTART: return SML_ESP_CHANGE_RESTART;
-        case NTP_CHANGE_COMBINED: return SML_ESP_CHANGE_COMBINED;
-        case NTP_CHANGE_STEP: return SML_ESP_CHANGE_STEP;
-        case NTP_CHANGE_SETTING: return SML_ESP_CHANGE_SETTING;
-        case NTP_CHANGE_NONE: break;
+        case SMOL_TIME_CHANGE_FOLLOWED: return SML_ESP_CHANGE_FOLLOWED;
+        case SMOL_TIME_CHANGE_ADDRESS: return SML_ESP_CHANGE_ADDRESS;
+        case SMOL_TIME_CHANGE_RESTART: return SML_ESP_CHANGE_RESTART;
+        case SMOL_TIME_CHANGE_COMBINED: return SML_ESP_CHANGE_COMBINED;
+        case SMOL_TIME_CHANGE_STEP: return SML_ESP_CHANGE_STEP;
+        case SMOL_TIME_CHANGE_SETTING: return SML_ESP_CHANGE_SETTING;
+        case SMOL_TIME_CHANGE_NONE: break;
     }
     return SML_ESP_CHANGE_NONE;
 }
 
-static uint8_t lock_code(NtpLock lock)
+static uint8_t lock_code(SmolTimeLock lock)
 {
     switch (lock)
     {
-        case NTP_LOCK_ACQUIRING: return SML_LOCK_ACQUIRING;
-        case NTP_LOCK_LOCKED: return SML_LOCK_LOCKED;
-        case NTP_LOCK_HOLDOVER: return SML_LOCK_HOLDOVER;
-        case NTP_LOCK_FREE_RUNNING: break;
+        case SMOL_TIME_LOCK_ACQUIRING: return SML_LOCK_ACQUIRING;
+        case SMOL_TIME_LOCK_LOCKED: return SML_LOCK_LOCKED;
+        case SMOL_TIME_LOCK_HOLDOVER: return SML_LOCK_HOLDOVER;
+        case SMOL_TIME_LOCK_FREE_RUNNING: break;
     }
     return SML_LOCK_FREE_RUNNING;
 }
 
-static void build_esp_report(const NtpEdge *edge, SML_TIME_ESP_PAYLOAD *report)
+static void build_esp_report(const SmolTimeEdge *edge, SML_TIME_ESP_PAYLOAD *report)
 {
     const TempCompStatus *comp = temp_comp_status();
 
@@ -96,7 +97,7 @@ static void build_esp_report(const NtpEdge *edge, SML_TIME_ESP_PAYLOAD *report)
                                                             : SML_ESP_TCOMP_DEFAULT;
 }
 
-static void build_report(const NtpEdge *edge, SML_TIME_NTP_PAYLOAD *report)
+static void build_report(const SmolTimeEdge *edge, SML_TIME_NTP_PAYLOAD *report)
 {
     int64_t age_ms = edge->update_age_us / 1000;
 
@@ -135,9 +136,9 @@ static void build_report(const NtpEdge *edge, SML_TIME_NTP_PAYLOAD *report)
 
 bool ntp_take_report(SML_TIME_NTP_PAYLOAD *payload)
 {
-    NtpEdge edge;
+    SmolTimeEdge edge;
 
-    if (!ntp_take_edge(&clock_ntp, &edge))
+    if (!smol_time_client_take_edge(&clock_ntp, &edge))
     {
         return false;
     }

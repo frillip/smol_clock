@@ -52,6 +52,7 @@ SUITES = [
     ("esp-pic-update", "esp_src/tests/pic_update", ["make", "test"]),
     ("esp-settings", "esp_src/tests/settings", ["make", "test"]),
     ("esp-tz", "esp_src/tests/tz", ["make", "test"]),
+    ("smol-time", "esp_src/libraries/SmolTime/tests", ["make", "test"]),
     # Every dsPIC source through host gcc against the real XC16 headers; 77
     # (SKIPPED) where they are not installed.
     ("dspic-compile", ".", [PYTHON, "tools/dspic_compile_check.py"]),

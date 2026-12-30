@@ -16,7 +16,7 @@
 #include <Arduino.h>
 #include <stdint.h>
 
-#include "../timing/ntp_config.h" // NTP_SERVERS, the limits, NtpDhcpMode
+#include <smol_time_config.h> // SMOL_TIME_SERVERS, the limits, SmolTimeDhcpMode
 
 // "SMOL". Settings saved under any other header, including V2's and up to
 // 0.3.0's (0xC0FFEEEE), are not taken: the clock starts from its defaults.
@@ -29,7 +29,7 @@
 #define TELNET_PORT_DEFAULT    23
 
 // NTP: interval is the longest poll interval; the ESP polls more often
-// while the crystal wanders (ntp.h). 512 s: a server's line of 16 samples
+// while the crystal wanders (smol_time_client.h). 512 s: a server's line of 16 samples
 // then spans about two hours, long enough to measure the crystal to a
 // fraction of a ppm through a few ms of jitter, short enough to follow its
 // wander with temperature. Four servers at 512 s are a
@@ -149,7 +149,7 @@ typedef struct
 // others) or preferred (followed alone while it agrees with the others, as
 // chronyd's prefer). Enabled by default: a router's own NTP server is
 // usually the nearest there is. Stored under its own key.
-#define NTP_DHCP_DEFAULT NTP_DHCP_ENABLED
+#define NTP_DHCP_DEFAULT SMOL_TIME_DHCP_ENABLED
 
 // tzinfo: a zone pinned by name (IANA, as "Europe/London"), looked up with
 // ?zone= in place of a position: for a clock on a boundary, or one wanted
@@ -180,20 +180,20 @@ extern UserPrefsAssist user_prefs_assist;
 typedef struct __attribute__((packed))
 {
     uint32_t header;
-    char server[NTP_SERVERS - 1][USER_PREFS_STORED_STRING_SIZE];
+    char server[SMOL_TIME_SERVERS - 1][USER_PREFS_STORED_STRING_SIZE];
 } UserPrefsNtp;
 
 extern UserPrefs user_prefs;
 extern UserPrefsNtp user_prefs_ntp;
 extern UserPrefsTcomp user_prefs_esp_tcomp;
 extern int32_t user_prefs_ntp_asymmetry_us;
-extern int32_t user_prefs_ntp_dhcp; // NtpDhcpMode
+extern int32_t user_prefs_ntp_dhcp; // SmolTimeDhcpMode
 // Wi-Fi: IPv6 (SLAAC) on the next connection, 1 or 0; key WIFI_IPV6.
 extern int32_t user_prefs_wifi_ipv6;
 // Wi-Fi: the radio on, 1 or 0; key WIFI_ON. Off keeps every other setting,
 // the network's credentials included.
 extern int32_t user_prefs_wifi_enabled;
-extern int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
+extern int32_t user_prefs_ntp_offset_us[SMOL_TIME_SERVERS + 1];
 
 // Loads, checks and repairs; saves if anything was repaired.
 void user_prefs_init(Stream *output);
@@ -211,7 +211,7 @@ void user_prefs_print(Stream *output);
 void user_prefs_set_string(char *field, const char *value);
 // "disable", "enable", "prefer": ntp.dhcp as the command takes it.
 const char *user_prefs_ntp_dhcp_name(int32_t mode);
-// NTP server index (0 to NTP_SERVERS - 1): server 1 is user_prefs' own.
+// NTP server index (0 to SMOL_TIME_SERVERS - 1): server 1 is user_prefs' own.
 // Empty if not set.
 char *user_prefs_ntp_server(int index);
 

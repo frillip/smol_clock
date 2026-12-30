@@ -10,7 +10,7 @@
  * family costs one timeout an hour, not one per request.
  *
  * Names are resolved here, one family at a time (lwip_getaddrinfo), by the
- * loop task (HTTP) and the NTP client's task (ntp_client.h).
+ * loop task (HTTP) and the NTP client's task (smol_time_request.h).
  */
 #ifndef NET_CONNECT_H
 #define NET_CONNECT_H

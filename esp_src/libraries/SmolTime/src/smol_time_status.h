@@ -1,32 +1,32 @@
 /*
- * What the NTP client (ntp.h) says of itself, as plain structs: the clock and
- * the servers together (ntp_status()), one server (ntp_server_status()), and
- * each ESP PPS edge (ntp_take_edge()). Showing them, or sending them on, is
- * the caller's: in the clock console/ntp_print.h and pic/ntp_report.h.
+ * What the NTP client (smol_time_client.h) says of itself, as plain structs: the
+ * clock and the servers together (smol_time_client_status()), one server
+ * (smol_time_client_source_status()), and each ESP PPS edge
+ * (smol_time_client_take_edge()). Showing them, or sending them on, is the caller's.
  *
  * Copies, taken when asked for: nothing in them changes afterwards.
  */
-#ifndef NTP_STATUS_H
-#define NTP_STATUS_H
+#ifndef SMOL_TIME_STATUS_H
+#define SMOL_TIME_STATUS_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_clock.h"
-#include "ntp_config.h"
-#include "ntp_select.h"
+#include "smol_time_clock.h"
+#include "smol_time_config.h"
+#include "smol_time_select.h"
 
 // The cause of a change to the clock's reference.
 typedef enum
 {
-    NTP_CHANGE_NONE = 0, // none since the start
-    NTP_CHANGE_FOLLOWED, // another server followed
-    NTP_CHANGE_ADDRESS,  // the followed server's address (its name looked up again)
-    NTP_CHANGE_RESTART,  // the followed server's line started again (its time jumped)
-    NTP_CHANGE_COMBINED, // the set of servers combined
-    NTP_CHANGE_STEP,     // the clock stepped
-    NTP_CHANGE_SETTING,  // the asymmetry, or a server's offset
-} NtpChange;
+    SMOL_TIME_CHANGE_NONE = 0, // none since the start
+    SMOL_TIME_CHANGE_FOLLOWED, // another server followed
+    SMOL_TIME_CHANGE_ADDRESS,  // the followed server's address (its name looked up again)
+    SMOL_TIME_CHANGE_RESTART,  // the followed server's line started again (its time jumped)
+    SMOL_TIME_CHANGE_COMBINED, // the set of servers combined
+    SMOL_TIME_CHANGE_STEP,     // the clock stepped
+    SMOL_TIME_CHANGE_SETTING,  // the asymmetry, or a server's offset
+} SmolTimeChange;
 
 typedef struct
 {
@@ -36,7 +36,7 @@ typedef struct
     uint32_t utc_seconds;
     uint32_t uncertainty_ns; // UINT32_MAX: not bounded within 4.29 s
     uint32_t update_age_s;
-    EspClockStatus clock; // its model (esp_clock.h)
+    SmolTimeClockStatus clock; // its model (smol_time_clock.h)
     int64_t drift_ppb;    // allowed for since the latest sample
     // The servers
     int followed; // -1 if none
@@ -63,24 +63,24 @@ typedef struct
     uint32_t timeouts;
     // The clock's reference
     uint32_t reference_changes;     // since the start
-    NtpChange change;               // the latest's cause
+    SmolTimeChange change;          // the latest's cause
     uint32_t reference_changed_utc; // ... and when, 0 if the clock was not set
     // The corrections in force
     int32_t asymmetry_us;
-    int32_t offset_us[NTP_SERVERS + 1]; // by server number, 0 DHCP's
+    int32_t offset_us[SMOL_TIME_SERVERS + 1]; // by server number, 0 DHCP's
     // The ESP PPS
     uint32_t edges;
     int32_t last_edge_phase_ns; // the latest edge less its whole second
-} NtpStatus;
+} SmolTimeStatus;
 
-#define NTP_ADDRESS_SIZE 48
+#define SMOL_TIME_ADDRESS_SIZE 48
 
 typedef struct
 {
     bool configured; // if not, nothing else is filled in
-    char host[NTP_HOST_SIZE];
-    char address[NTP_ADDRESS_SIZE]; // the one last polled, "" if none yet
-    NtpVerdict verdict;
+    char host[SMOL_TIME_HOST_SIZE];
+    char address[SMOL_TIME_ADDRESS_SIZE]; // the one last polled, "" if none yet
+    SmolTimeVerdict verdict;
     bool combined;
     uint32_t interval_s; // its poll interval now
     uint8_t reach;       // a bit for each of the last eight polls, the latest lowest: 1 = good
@@ -124,16 +124,16 @@ typedef struct
     // The latest poll, if it failed
     const char *failure;  // why, NULL if it did not
     char failure_kiss[5]; // ... with this kiss code, "" if none
-} NtpServerStatus;
+} SmolTimeSourceStatus;
 
 // How well the clock was held at an edge.
 typedef enum
 {
-    NTP_LOCK_ACQUIRING, // synced, the followed server's line not settled
-    NTP_LOCK_LOCKED,
-    NTP_LOCK_HOLDOVER,     // no update for a while: on its frequency estimate
-    NTP_LOCK_FREE_RUNNING, // ... for a day
-} NtpLock;
+    SMOL_TIME_LOCK_ACQUIRING, // synced, the followed server's line not settled
+    SMOL_TIME_LOCK_LOCKED,
+    SMOL_TIME_LOCK_HOLDOVER,     // no update for a while: on its frequency estimate
+    SMOL_TIME_LOCK_FREE_RUNNING, // ... for a day
+} SmolTimeLock;
 
 // An ESP PPS edge, and the clock as it was then.
 typedef struct
@@ -144,7 +144,7 @@ typedef struct
     uint32_t uncertainty_ns; // UINT32_MAX: not bounded within 4.29 s
     bool correcting;         // a step or fast slew is moving it
     bool synced;
-    NtpLock lock;
+    SmolTimeLock lock;
     // The latest update
     bool updated;
     uint32_t last_update_utc;
@@ -164,13 +164,14 @@ typedef struct
     bool disagree;
     bool split;
     uint32_t reference_changes;
-    NtpChange change;
+    SmolTimeChange change;
     uint32_t reference_changed_utc;
-} NtpEdge;
+} SmolTimeEdge;
 
 // A server as named, and the address it was polled at unless that is its name:
 // "pool.example (192.0.2.10)", "192.0.2.10". Returns text.
-#define NTP_SERVER_TEXT (NTP_HOST_SIZE + 52)
-const char *ntp_server_text(const char *host, const char *address, char text[NTP_SERVER_TEXT]);
+#define SMOL_TIME_SOURCE_TEXT (SMOL_TIME_HOST_SIZE + 52)
+const char *smol_time_source_text(const char *host, const char *address,
+                                  char text[SMOL_TIME_SOURCE_TEXT]);
 
-#endif // NTP_STATUS_H
+#endif // SMOL_TIME_STATUS_H

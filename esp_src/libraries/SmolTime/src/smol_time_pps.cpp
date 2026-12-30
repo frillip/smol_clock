@@ -1,4 +1,4 @@
-#include "pps_output.h"
+#include "smol_time_pps.h"
 
 #include <Arduino.h>
 #include <driver/gpio.h>
@@ -7,7 +7,7 @@
 #include <soc/gpio_reg.h>
 #include <soc/soc_caps.h>
 
-#include "pps_edge_slot.h"
+#include "smol_time_pps_edge_slot.h"
 
 #define SECOND_US   1000000LL
 #define MIN_LEAD_US 2000LL // an alarm closer than this is too late to arm
@@ -17,7 +17,7 @@
 #define LEAD_WEIGHT 16
 #define LEAD_MAX_US 30
 
-static gptimer_handle_t timer; // NULL until pps_output_init()
+static gptimer_handle_t timer; // NULL until smol_time_pps_init()
 // The pin, as the registers that raise and lower it.
 static volatile uint32_t *set_register;
 static volatile uint32_t *clear_register;
@@ -33,9 +33,9 @@ static int32_t period_adjust_q16;
 static int32_t adjust_remainder_q16;
 static int32_t lead_q4; // the rising edge's lead, 1/16 us
 static int32_t lead_us; // ... as armed
-static PpsOutputStats output_stats;
+static SmolTimePpsStats output_stats;
 
-static PpsEdgeSlot output_edge = PPS_EDGE_SLOT;
+static SmolTimePpsEdgeSlot output_edge = SMOL_TIME_PPS_EDGE_SLOT;
 
 static void IRAM_ATTR arm(uint64_t count)
 {
@@ -105,7 +105,7 @@ static bool IRAM_ATTR on_alarm(gptimer_handle_t handle, const gptimer_alarm_even
         // The edge against the alarm, as before: what the lead is learnt from.
         int32_t latency = (int32_t)(now - (int64_t)event->alarm_value - count_offset_us);
 
-        pps_edge_record(&output_edge, now);
+        smol_time_pps_edge_record(&output_edge, now);
         high = true;
         last_rise_count = intended;
         output_stats.latency_us = latency;
@@ -115,7 +115,7 @@ static bool IRAM_ATTR on_alarm(gptimer_handle_t handle, const gptimer_alarm_even
         }
         learn_lead(latency);
         output_stats.lead_us = lead_us;
-        arm(intended + PPS_PULSE_US);
+        arm(intended + SMOL_TIME_PPS_PULSE_US);
     }
     else
     {
@@ -160,7 +160,7 @@ static void use_pin(int pin)
     digitalWrite(pin, LOW);
 }
 
-bool pps_output_init(int pin)
+bool smol_time_pps_init(int pin)
 {
     gptimer_config_t config = {};
     gptimer_event_callbacks_t callbacks = {};
@@ -172,7 +172,7 @@ bool pps_output_init(int pin)
     if (timer != NULL)
     {
         // Started before: the same timer, on the pin given now.
-        pps_output_stop();
+        smol_time_pps_stop();
         use_pin(pin);
         return true;
     }
@@ -194,7 +194,7 @@ bool pps_output_init(int pin)
     return true;
 }
 
-void pps_output_start(int64_t first_rise_local_us, int32_t adjust_q16)
+void smol_time_pps_start(int64_t first_rise_local_us, int32_t adjust_q16)
 {
     uint64_t now;
     uint64_t rise = (uint64_t)(first_rise_local_us - count_offset_us);
@@ -205,7 +205,7 @@ void pps_output_start(int64_t first_rise_local_us, int32_t adjust_q16)
     }
     if (running)
     {
-        pps_output_plan(first_rise_local_us, adjust_q16);
+        smol_time_pps_plan(first_rise_local_us, adjust_q16);
         return;
     }
     gptimer_get_raw_count(timer, &now);
@@ -224,7 +224,7 @@ void pps_output_start(int64_t first_rise_local_us, int32_t adjust_q16)
     portEXIT_CRITICAL(&output_lock);
 }
 
-void pps_output_plan(int64_t next_rise_local_us, int32_t adjust_q16)
+void smol_time_pps_plan(int64_t next_rise_local_us, int32_t adjust_q16)
 {
     portENTER_CRITICAL(&output_lock);
     plan_rise_count = (uint64_t)(next_rise_local_us - count_offset_us);
@@ -233,7 +233,7 @@ void pps_output_plan(int64_t next_rise_local_us, int32_t adjust_q16)
     portEXIT_CRITICAL(&output_lock);
 }
 
-void pps_output_stop(void)
+void smol_time_pps_stop(void)
 {
     if (timer == NULL)
     {
@@ -247,17 +247,17 @@ void pps_output_stop(void)
     portEXIT_CRITICAL(&output_lock);
 }
 
-bool pps_output_running(void)
+bool smol_time_pps_running(void)
 {
     return running;
 }
 
-bool pps_output_take(PpsEdge *edge)
+bool smol_time_pps_take(SmolTimePpsEdge *edge)
 {
-    return pps_edge_take(&output_edge, edge, true);
+    return smol_time_pps_edge_take(&output_edge, edge, true);
 }
 
-const PpsOutputStats *pps_output_stats(void)
+const SmolTimePpsStats *smol_time_pps_stats(void)
 {
     return &output_stats;
 }

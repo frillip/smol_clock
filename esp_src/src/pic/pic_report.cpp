@@ -301,7 +301,7 @@ static void print_time(Stream *output, bool verbose)
 {
     SML_TIME_AUTH_PAYLOAD auth;
     PicTime time;
-    PpsEdge gnss;
+    SmolTimePpsEdge gnss;
 
     if (verbose)
     {
@@ -370,7 +370,7 @@ bool pic_report_epoch_vs_ntp(int64_t *ns)
     PicTime time;
     int64_t ntp_utc;
 
-    if (!pic_link_time(&time) || !ntp_utc_at(&clock_ntp, time.edge_local_us, &ntp_utc))
+    if (!pic_link_time(&time) || !smol_time_client_utc_at(&clock_ntp, time.edge_local_us, &ntp_utc))
     {
         return false;
     }

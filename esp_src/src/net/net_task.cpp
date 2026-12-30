@@ -164,7 +164,7 @@ void net_task_init(void)
 }
 
 
-// Certificates' dates need the system clock: NTP sets it (ntp.cpp), but a
+// Certificates' dates need the system clock: NTP sets it (smol_time_client.cpp), but a
 // GNSS clock's first time-zone lookup comes before NTP's first poll, and
 // failed certificate verification (2026-12-09). Set from the PIC's time
 // then; whole seconds do for dates.

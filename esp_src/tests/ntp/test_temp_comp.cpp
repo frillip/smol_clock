@@ -10,10 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "../../src/timing/esp_clock.h"
+#include <smol_time_clock.h>
 #include "../../src/timing/temp_comp.h"
 
-static EspClock esp_clock;
+static SmolTimeClock esp_clock;
 static int failures, checks;
 #define CHECK(cond)                                          \
     do                                                       \
@@ -80,27 +80,29 @@ static void test_phase(void)
 
 static void test_clock(void)
 {
-    EspClockSample sample = {};
+    SmolTimeClockSample sample = {};
 
     printf("The clock: UTC with the compensation, the model without\n");
     temp_comp_init();
-    esp_clock_init(&esp_clock);
-    esp_clock_set_compensation(&esp_clock, &temp_comp_compensation);
+    smol_time_clock_init(&esp_clock);
+    smol_time_clock_set_compensation(&esp_clock, &temp_comp_compensation);
     sample.local_us = 100 * S;
     sample.offset_us = 1800000000LL * S;
     sample.delay_us = 2000;
-    esp_clock_update(&esp_clock, &sample, sample.local_us, 1024 * S, NULL);
+    smol_time_clock_update(&esp_clock, &sample, sample.local_us, 1024 * S, NULL);
     temp_comp_configure(100 * S, true, -165);
     temp_comp_temperature(100 * S, 3000);
     temp_comp_temperature(101 * S, 3500); // +825 ppb from here
     int64_t local = 10101 * S;
-    CHECK(esp_clock_utc_us(&esp_clock, local) - esp_clock_model_utc_us(&esp_clock, local) == temp_comp_us(local));
+    CHECK(smol_time_clock_utc_us(&esp_clock, local) -
+              smol_time_clock_model_utc_us(&esp_clock, local) ==
+          temp_comp_us(local));
     CHECK(temp_comp_us(local) == 8250);
     // The inverse, through the compensation.
-    int64_t utc = esp_clock_utc_us(&esp_clock, local);
-    CHECK(llabs(esp_clock_local_us(&esp_clock, utc) - local) <= 1);
+    int64_t utc = smol_time_clock_utc_us(&esp_clock, local);
+    CHECK(llabs(smol_time_clock_local_us(&esp_clock, utc) - local) <= 1);
     // A UTC second is 825 ppb (0.825 us) fewer local microseconds, Q16.
-    CHECK(llabs(esp_clock_period_adjust_q16(&esp_clock) + 825 * 65536 / 1000) <= 1);
+    CHECK(llabs(smol_time_clock_period_adjust_q16(&esp_clock) + 825 * 65536 / 1000) <= 1);
 }
 
 
@@ -125,8 +127,8 @@ static Result run_day(int32_t coefficient, double tempco, double swing_s, unsign
 
     srand(seed);
     temp_comp_init();
-    esp_clock_init(&esp_clock);
-    esp_clock_set_compensation(&esp_clock, &temp_comp_compensation);
+    smol_time_clock_init(&esp_clock);
+    smol_time_clock_set_compensation(&esp_clock, &temp_comp_compensation);
     temp_comp_configure(1, coefficient != 0, coefficient);
     for (int64_t t = 1; t <= 86400; t++)
     {
@@ -142,17 +144,18 @@ static Result run_day(int32_t coefficient, double tempco, double swing_s, unsign
         temp_comp_service(local);
         if (t % 512 == 10)
         {
-            EspClockSample sample = {};
+            SmolTimeClockSample sample = {};
 
             sample.local_us = local;
             sample.offset_us = base + (int64_t)llround(truth + 50.0 * (2.0 * rand() / RAND_MAX - 1.0));
             sample.delay_us = 2000;
-            sample.offset_us -= temp_comp_us(local); // as ntp.cpp
-            esp_clock_update(&esp_clock, &sample, local, 1024 * S, NULL);
+            sample.offset_us -= temp_comp_us(local); // as smol_time_client.cpp
+            smol_time_clock_update(&esp_clock, &sample, local, 1024 * S, NULL);
         }
-        if (t > 3 * 3600 && esp_clock_is_valid(&esp_clock))
+        if (t > 3 * 3600 && smol_time_clock_is_valid(&esp_clock))
         {
-            double error = (double)(esp_clock_utc_us(&esp_clock, local) - local - base) - truth;
+            double error =
+                (double)(smol_time_clock_utc_us(&esp_clock, local) - local - base) - truth;
 
             squares += error * error;
             seconds++;

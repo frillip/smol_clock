@@ -406,7 +406,7 @@ static void handle_command(const SML_CMD_USER_PAYLOAD *command)
 
 static void pair_time(const SML_TIME_AUTH_PAYLOAD *auth)
 {
-    PpsEdge edge;
+    SmolTimePpsEdge edge;
     int64_t now = esp_timer_get_time();
 
     if (backlog || !pps_pic_latest(&edge) || now - edge.local_us > PAIR_WINDOW_US ||

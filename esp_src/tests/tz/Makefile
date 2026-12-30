@@ -29,7 +29,7 @@ update_time.o: $(SRC)/net/update_time.c $(SRC)/net/update_time.h
 
 test_tzinfo: test_tzinfo.cpp $(TZ)/tzinfo.cpp $(TZ)/leap.cpp $(ADAPTERS) $(SRC)/util/time_text.cpp \
              $(LIB_O) update_time.o $(HEADERS)
-	$(CXX) $(CXXFLAGS) -I stubs -o $@ test_tzinfo.cpp $(TZ)/tzinfo.cpp $(TZ)/leap.cpp $(ADAPTERS) \
+	$(CXX) $(CXXFLAGS) -I stubs -I ../../libraries/SmolTime/src -o $@ test_tzinfo.cpp $(TZ)/tzinfo.cpp $(TZ)/leap.cpp $(ADAPTERS) \
 	    $(SRC)/util/time_text.cpp $(LIB_O) update_time.o
 
 clean:

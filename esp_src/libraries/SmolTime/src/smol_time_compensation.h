@@ -1,8 +1,8 @@
 /*
- * A correction to the NTP client's clock (ntp.h) from something that knows how
- * the crystal runs between polls: its temperature, say (temp_comp.h). Given to
- * the client in its configuration. Without one, which is the default, the clock
- * runs on the servers alone and none of this is linked in.
+ * A correction to the NTP client's clock (smol_time_client.h) from something that
+ * knows how the crystal runs between polls: its temperature, say. Given to the
+ * client in its configuration. Without one, which is the default, the clock runs on
+ * the servers alone and none of this is linked in.
  *
  * The correction is a phase, us, added to UTC - local: the samples have it
  * taken off before they reach the servers' lines and the clock model, and the
@@ -13,8 +13,8 @@
  * Every call is given context, whatever the compensation wants it to be, and is
  * made from the client's own calls, never from an interrupt.
  */
-#ifndef NTP_COMPENSATION_H
-#define NTP_COMPENSATION_H
+#ifndef SMOL_TIME_COMPENSATION_H
+#define SMOL_TIME_COMPENSATION_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -37,6 +37,6 @@ typedef struct
     // The longest it wants between polls now, s, and why, a constant text; 0
     // for no wish. NULL if it never has one.
     uint32_t (*longest_poll_s)(void *context, int64_t local_us, const char **reason);
-} NtpCompensation;
+} SmolTimeCompensation;
 
-#endif // NTP_COMPENSATION_H
+#endif // SMOL_TIME_COMPENSATION_H

@@ -1,5 +1,5 @@
 /*
- * The NTP client's PPS edges (timing/ntp_status.h) as the PIC's messages:
+ * The NTP client's PPS edges (smol_time_status.h) as the PIC's messages:
  * TIME-NTP, labelling the edge, and TIME-ESP, what the clock follows.
  */
 #ifndef NTP_REPORT_H

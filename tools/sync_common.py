@@ -9,7 +9,7 @@
                            PATH (or $SMOL_ASSIST): copied, with the version
                            and commit recorded; with --check, compared
   --smol-tzinfo PATH       the same for SmolTzinfo's (or $SMOL_TZINFO)
-  --smol-time PATH         the same for SmolTime's src (or $SMOL_TIME)
+  --smol-time PATH         the same for SmolTime's statistics (or $SMOL_TIME)
 
 The Arduino build compiles only what is inside the sketch, so the ESP keeps
 copies of the SML codec and the bootloader's layout from common/, and the
@@ -20,10 +20,10 @@ tests run --check, so a copy left behind fails them.
 
 The portable cores of two clients live in the repositories of the services
 they ask: SmolAssist's client_c, copied to esp_src/src/assist/lib/, and
-SmolTzinfo's, to esp_src/src/tz/lib/. SmolTime, the NTP statistics, has a
-repository of its own too: its src, to esp_src/src/timing/lib/. Each is
-refreshed only when a checkout is named. lib/SOURCE records where the copies came from and each
-file's SHA-256: without a checkout, --check compares the copies with those,
+SmolTzinfo's, to esp_src/src/tz/lib/. SmolTime's statistics are written
+elsewhere too: its src, to esp_src/libraries/SmolTime/src/core/. Each is
+refreshed only when a checkout is named. SOURCE beside them records where the
+copies came from and each file's SHA-256: without a checkout, --check compares the copies with those,
 so a copy edited here (instead of in its own repository) fails the tests.
 
 A copy git still holds as a symbolic link (mode 120000) is reported. On
@@ -82,7 +82,7 @@ CLIENT_CS = [
             ["assist_json", "assist_store", "assist_plan"]),
     ClientC("smol_tzinfo", "esp_src/src/tz/lib", "tzinfo_schedule.h", "TZINFO_CLIENT_C_VERSION",
             ["tzinfo_json", "tzinfo_schedule", "tzinfo_leap", "tzinfo_response", "tzinfo_request"]),
-    ClientC("smol_time", "esp_src/src/timing/lib", "smol_time_line.h", None,
+    ClientC("smol_time", "esp_src/libraries/SmolTime/src/core", "smol_time_line.h", None,
             ["smol_time_line", "smol_time_combine", "smol_time_poll"],
             original="src", others=["src/smol_time_line_t.h", "LICENSE"]),
 ]

@@ -22,7 +22,7 @@
 #include "../../src/settings/user_prefs.h"
 #include "../../src/console/ntp_print.h"
 #include "../../src/pic/ntp_report.h"
-#include "../../src/timing/ntp.h"
+#include <smol_time_client.h>
 #include "../../src/timing/pps_capture.h"
 #include "../../src/tz/leap.h"
 #include "../../src/tz/tzinfo.h"
@@ -321,13 +321,15 @@ uint32_t wifi_link_clock_id(void)
 }
 
 int32_t user_prefs_ntp_asymmetry_us;
-int32_t user_prefs_ntp_dhcp = NTP_DHCP_ENABLED;
+int32_t user_prefs_ntp_dhcp = SMOL_TIME_DHCP_ENABLED;
 int32_t user_prefs_wifi_ipv6 = 1;
 const char *user_prefs_ntp_dhcp_name(int32_t mode)
 {
-    return mode == NTP_DHCP_DISABLED ? "disable" : mode == NTP_DHCP_PREFERRED ? "prefer" : "enable";
+    return mode == SMOL_TIME_DHCP_DISABLED    ? "disable"
+           : mode == SMOL_TIME_DHCP_PREFERRED ? "prefer"
+                                              : "enable";
 }
-int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
+int32_t user_prefs_ntp_offset_us[SMOL_TIME_SERVERS + 1];
 bool ntp_settings_apply(void)
 {
     called("ntp-settings");
@@ -335,7 +337,7 @@ bool ntp_settings_apply(void)
 }
 
 static bool ntp_known = true;
-void ntp_resync(SmolTimeClient *)
+void smol_time_client_resync(SmolTimeClient *)
 {
     called("ntp-sync");
 }
@@ -343,12 +345,12 @@ struct SmolTimeClient
 {
 };
 SmolTimeClient clock_ntp;
-bool ntp_utc_now(const SmolTimeClient *, uint32_t *utc_seconds)
+bool smol_time_client_utc_now(const SmolTimeClient *, uint32_t *utc_seconds)
 {
     *utc_seconds = 1800000000UL;
     return ntp_known;
 }
-bool ntp_utc_at(const SmolTimeClient *, int64_t, int64_t *)
+bool smol_time_client_utc_at(const SmolTimeClient *, int64_t, int64_t *)
 {
     return false;
 }
@@ -491,11 +493,11 @@ void leap_print(Stream *output, bool)
     output->printf("(leap)\n");
 }
 
-bool pps_pic_latest(PpsEdge *)
+bool pps_pic_latest(SmolTimePpsEdge *)
 {
     return false;
 }
-bool pps_gnss_latest(PpsEdge *)
+bool pps_gnss_latest(SmolTimePpsEdge *)
 {
     return false;
 }
@@ -1107,16 +1109,18 @@ static void test_esp(void)
     out = run("ntp server dhcp offset 0");
     CHECK(user_prefs_ntp_offset_us[0] == 0);
     out = run("ntp server dhcp prefer");
-    CHECK(user_prefs_ntp_dhcp == NTP_DHCP_PREFERRED && contains(out, "ntp server 0: dhcp, prefer"));
+    CHECK(user_prefs_ntp_dhcp == SMOL_TIME_DHCP_PREFERRED &&
+          contains(out, "ntp server 0: dhcp, prefer"));
     out = run("ntp server 0 disable");
-    CHECK(user_prefs_ntp_dhcp == NTP_DHCP_DISABLED && contains(out, "dhcp, disable"));
+    CHECK(user_prefs_ntp_dhcp == SMOL_TIME_DHCP_DISABLED && contains(out, "dhcp, disable"));
     out = run("ntp server dhcp sometimes");
-    CHECK(user_prefs_ntp_dhcp == NTP_DHCP_DISABLED && contains(out, "disable, enable, prefer or offset <us>"));
+    CHECK(user_prefs_ntp_dhcp == SMOL_TIME_DHCP_DISABLED &&
+          contains(out, "disable, enable, prefer or offset <us>"));
     out = run("ntp server 2 dhcp");
     CHECK(contains(out, "server 0: ntp server dhcp enable"));
     out = run("ntp server");
     CHECK(contains(out, "ntp server 0: dhcp, disable") && contains(out, "ntp server 1:"));
-    user_prefs_ntp_dhcp = NTP_DHCP_ENABLED;
+    user_prefs_ntp_dhcp = SMOL_TIME_DHCP_ENABLED;
     out = run("ntp interval 17m");
     CHECK(user_prefs.fields.ntp.interval == 1020 && contains(out, "ntp interval: 1020 s"));
     out = run("ntp interval 10");

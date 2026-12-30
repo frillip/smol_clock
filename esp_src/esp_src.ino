@@ -18,6 +18,7 @@
  * receive buffer holds several seconds of PIC traffic.
  */
 #include <Arduino.h>
+#include <SmolTime.h>
 #include <esp_timer.h>
 
 #include "src/assist/assist.h"
@@ -37,7 +38,6 @@
 #include "src/settings/ntp_settings.h"
 #include "src/settings/nvs_cache.h"
 #include "src/settings/user_prefs.h"
-#include "src/timing/ntp_state.h"
 #include "src/timing/ntp_gnss.h"
 #include "src/timing/esp_time.h"
 #include "src/timing/pps_capture.h"
@@ -82,7 +82,7 @@ void setup()
     pic_boot_init(&Serial);
     wifi_link_init(&Serial);
     telnet_init(&Serial);
-    ntp_set_event_handler(&clock_ntp, ntp_print_event, NULL);
+    smol_time_client_set_event_handler(&clock_ntp, ntp_print_event, NULL);
     if (!ntp_settings_init())
     {
         Serial.print("NTP: configuration refused, NOT STARTED\n");
@@ -114,7 +114,7 @@ static void service_temperature(void)
 static void service_ntp(bool network_up)
 {
     ntp_settings_service(); // the settings to the client, what it learns kept
-    ntp_service(&clock_ntp, network_up);
+    smol_time_client_service(&clock_ntp, network_up);
 }
 
 static void service_ntp_report(void)
@@ -132,11 +132,12 @@ static void service_ntp_report(void)
         ntp_esp_report(&esp);
         pic_link_send(SML_CLASS_TIME, SML_TIME_ESP, &esp);
     }
-    if (ntp_is_synced(&clock_ntp) && wifi_link_is_up())
+    if (smol_time_client_is_synced(&clock_ntp) && wifi_link_is_up())
     {
         digitalWrite(BOARD_STATUS_LED_PIN, HIGH);
         led_on_ms = millis();
-        led_double = ntp_servers_disagree(&clock_ntp) || ntp_servers_split(&clock_ntp);
+        led_double = smol_time_client_servers_disagree(&clock_ntp) ||
+                     smol_time_client_servers_split(&clock_ntp);
     }
 }
 

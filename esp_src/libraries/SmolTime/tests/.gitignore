@@ -1,0 +1,4 @@
+# What the Makefile builds: the test programs (no extension) and objects.
+test_*
+!test_*.*
+*.o

@@ -4,12 +4,12 @@
 
 #include "../pic/ntp_report.h"
 #include "../settings/ntp_settings.h"
-#include "../timing/pps_output.h"
+#include <smol_time_pps.h>
 #include "../util/time_text.h"
 #include "console.h"
 
 // How the servers stand together, after "; ": nothing with only one.
-static void print_agreement(Stream *output, const NtpStatus *ntp)
+static void print_agreement(Stream *output, const SmolTimeStatus *ntp)
 {
     if (ntp->servers < 2)
     {
@@ -34,7 +34,7 @@ static void print_agreement(Stream *output, const NtpStatus *ntp)
     }
 }
 
-static void print_clock_line(Stream *output, const NtpStatus *ntp, const char *label)
+static void print_clock_line(Stream *output, const SmolTimeStatus *ntp, const char *label)
 {
     output->printf("%s", label);
     if (!ntp->valid)
@@ -57,19 +57,19 @@ static void print_clock_line(Stream *output, const NtpStatus *ntp, const char *l
 }
 
 // The server followed, by its name and address.
-static void print_followed(Stream *output, const NtpStatus *ntp)
+static void print_followed(Stream *output, const SmolTimeStatus *ntp)
 {
-    NtpServerStatus server;
-    char name[NTP_SERVER_TEXT];
+    SmolTimeSourceStatus server;
+    char name[SMOL_TIME_SOURCE_TEXT];
 
-    ntp_server_status(&clock_ntp, ntp->followed, &server);
-    output->printf("%s, stratum %u", ntp_server_text(server.host, server.address, name),
+    smol_time_client_source_status(&clock_ntp, ntp->followed, &server);
+    output->printf("%s, stratum %u", smol_time_source_text(server.host, server.address, name),
                    ntp->clock.last.stratum);
 }
 
 // Two lines: the ESP's time and how well it is known, as the PIC's UTC
 // line; then the server followed and how the others stand.
-static void print_brief(Stream *output, const NtpStatus *ntp)
+static void print_brief(Stream *output, const SmolTimeStatus *ntp)
 {
     print_clock_line(output, ntp, "NTP:      ");
     output->printf("Server:   ");
@@ -97,7 +97,7 @@ static void print_us(Stream *output, int64_t us, bool plus)
 }
 
 // ntp -v: what each server's polls have come to.
-static void print_server_counts(Stream *output, int index, const NtpServerStatus *server)
+static void print_server_counts(Stream *output, int index, const SmolTimeSourceStatus *server)
 {
     output->printf("  %d: %lu polls (%lu good), %lu to the other address family, "
                    "resolved %lu times, %lu DNS failures, statistics restarted %lu times",
@@ -149,10 +149,10 @@ static void print_server_counts(Stream *output, int index, const NtpServerStatus
  */
 void ntp_print_sources(Stream *output, bool verbose)
 {
-    NtpStatus ntp;
-    NtpServerStatus server;
+    SmolTimeStatus ntp;
+    SmolTimeSourceStatus server;
 
-    ntp_status(&clock_ntp, &ntp);
+    smol_time_client_status(&clock_ntp, &ntp);
     output->printf("  # %-24s %2s %6s %5s %6s %10s %10s", "Server", "St", "Poll", "Reach", "LastRx",
                    "Offset", "+/-");
     if (verbose)
@@ -160,11 +160,11 @@ void ntp_print_sources(Stream *output, bool verbose)
         output->printf(" %10s %10s", "Delay", "Jitter");
     }
     output->printf("  Address\n");
-    for (int index = 0; index <= NTP_SERVERS; index++)
+    for (int index = 0; index <= SMOL_TIME_SERVERS; index++)
     {
         char age[TIME_AGE_TEXT];
 
-        if (!ntp_server_status(&clock_ntp, index, &server))
+        if (!smol_time_client_source_status(&clock_ntp, index, &server))
         {
             if (verbose)
             {
@@ -172,10 +172,10 @@ void ntp_print_sources(Stream *output, bool verbose)
             }
             continue;
         }
-        output->printf("%c %d %-24.24s",
-                       server.same_as >= 0 ? '='
-                                           : ntp_verdict_marker(server.verdict, server.combined),
-                       index, server.host);
+        output->printf(
+            "%c %d %-24.24s",
+            server.same_as >= 0 ? '=' : smol_time_verdict_marker(server.verdict, server.combined),
+            index, server.host);
         if (!server.have_sample)
         {
             output->printf(" %2s %5lus %5o %6s %10s %10s", "-", (unsigned long)server.interval_s,
@@ -227,9 +227,9 @@ void ntp_print_sources(Stream *output, bool verbose)
         return;
     }
     ntp_print_stats(output);
-    for (int index = 0; index <= NTP_SERVERS; index++)
+    for (int index = 0; index <= SMOL_TIME_SERVERS; index++)
     {
-        if (ntp_server_status(&clock_ntp, index, &server))
+        if (smol_time_client_source_status(&clock_ntp, index, &server))
         {
             print_server_counts(output, index, &server);
         }
@@ -245,15 +245,15 @@ void ntp_print_sources(Stream *output, bool verbose)
  */
 void ntp_print_stats(Stream *output)
 {
-    NtpServerStatus server;
+    SmolTimeSourceStatus server;
 
     output->printf("  # %-24s %4s %6s %10s %10s %10s %10s\n", "Server", "Used", "Span", "Freq ppm",
                    "Bound ppm", "Offset", "Scatter");
-    for (int index = 0; index <= NTP_SERVERS; index++)
+    for (int index = 0; index <= SMOL_TIME_SERVERS; index++)
     {
         char span[TIME_AGE_TEXT];
 
-        if (!ntp_server_status(&clock_ntp, index, &server) || !server.have_sample)
+        if (!smol_time_client_source_status(&clock_ntp, index, &server) || !server.have_sample)
         {
             continue;
         }
@@ -278,25 +278,25 @@ void ntp_print_stats(Stream *output)
     }
 }
 
-static const char *change_name(NtpChange change)
+static const char *change_name(SmolTimeChange change)
 {
     switch (change)
     {
-        case NTP_CHANGE_FOLLOWED: return "another server followed";
-        case NTP_CHANGE_ADDRESS: return "the followed server's new address";
-        case NTP_CHANGE_RESTART: return "the followed server's line restarted";
-        case NTP_CHANGE_COMBINED: return "the servers combined";
-        case NTP_CHANGE_STEP: return "a step";
-        case NTP_CHANGE_SETTING: return "a setting";
-        case NTP_CHANGE_NONE: break;
+        case SMOL_TIME_CHANGE_FOLLOWED: return "another server followed";
+        case SMOL_TIME_CHANGE_ADDRESS: return "the followed server's new address";
+        case SMOL_TIME_CHANGE_RESTART: return "the followed server's line restarted";
+        case SMOL_TIME_CHANGE_COMBINED: return "the servers combined";
+        case SMOL_TIME_CHANGE_STEP: return "a step";
+        case SMOL_TIME_CHANGE_SETTING: return "a setting";
+        case SMOL_TIME_CHANGE_NONE: break;
     }
     return "none";
 }
 
 // Like chronyc tracking: the server followed and the clock's state.
-static void print_tracking(Stream *output, const NtpStatus *ntp)
+static void print_tracking(Stream *output, const SmolTimeStatus *ntp)
 {
-    const EspClockStatus *clock = &ntp->clock;
+    const SmolTimeClockStatus *clock = &ntp->clock;
     int64_t slewing_us = clock->slew_end_us - esp_timer_get_time();
 
     output->printf("Server:    ");
@@ -389,7 +389,7 @@ static void print_tracking(Stream *output, const NtpStatus *ntp)
     output->printf("\n");
     // The corrections set by hand: ntp asymmetry, then each ntp server offset.
     output->printf("Asymmetry: %+ld us", (long)ntp->asymmetry_us);
-    for (int server = 0; server <= NTP_SERVERS; server++)
+    for (int server = 0; server <= SMOL_TIME_SERVERS; server++)
     {
         if (ntp->offset_us[server] != 0)
         {
@@ -401,18 +401,18 @@ static void print_tracking(Stream *output, const NtpStatus *ntp)
 
 void ntp_print_tracking(Stream *output)
 {
-    NtpStatus ntp;
+    SmolTimeStatus ntp;
 
-    ntp_status(&clock_ntp, &ntp);
+    smol_time_client_status(&clock_ntp, &ntp);
     print_tracking(output, &ntp);
 }
 
 void ntp_print(Stream *output, bool verbose)
 {
-    const PpsOutputStats *pps = pps_output_stats();
-    NtpStatus ntp;
+    const SmolTimePpsStats *pps = smol_time_pps_stats();
+    SmolTimeStatus ntp;
 
-    ntp_status(&clock_ntp, &ntp);
+    smol_time_client_status(&clock_ntp, &ntp);
     if (!verbose)
     {
         print_brief(output, &ntp);
@@ -427,7 +427,7 @@ void ntp_print(Stream *output, bool verbose)
                    (unsigned long)ntp.clock.updates, (unsigned long)ntp.clock.steps);
     output->printf("ESP PPS:   %s, %lu edges, %lu planned, %lu ran on, latency %ld us (max %ld), "
                    "armed %ld us early\n",
-                   pps_output_running() ? "running" : "stopped", (unsigned long)ntp.edges,
+                   smol_time_pps_running() ? "running" : "stopped", (unsigned long)ntp.edges,
                    (unsigned long)pps->planned, (unsigned long)pps->extrapolated,
                    (long)pps->latency_us, (long)pps->latency_max_us, (long)pps->lead_us);
     if (ntp.edges != 0)
@@ -444,7 +444,7 @@ void ntp_print_event(const char *text, void *context)
     uint32_t utc;
 
     (void)context;
-    if (ntp_utc_now(&clock_ntp, &utc))
+    if (smol_time_client_utc_now(&clock_ntp, &utc))
     {
         uint32_t day_s = utc % 86400U;
 

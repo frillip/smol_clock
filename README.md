@@ -331,6 +331,6 @@ However good the timekeeping, the 'real' limit of displayed accuracy here is sti
 
 Smol Clock is under the [MIT licence](LICENSE): the firmware, the tools, and the hardware design files in `hardware/` too.
 
-- The libraries in `esp_src/libraries/` are other people's, each under its own licence.
+- The libraries in `esp_src/libraries/`, except for SmolTime, are other people's, each under its own licence.
 - The linker scripts (`*.gld`) are based on Microchip's and keep Microchip's notice.
 - ESP firmware before 0.6.14 contained NTP statistics derived from [chrony](https://chrony-project.org/), which is under the GPL, version 2. SmolTime, written from published statistics, replaced them in December 2026. The MIT licence does not cover that code in earlier commits and releases.

@@ -1,4 +1,4 @@
-#include "esp_clock.h"
+#include "smol_time_clock.h"
 
 #include <math.h>
 #include <string.h>
@@ -12,7 +12,7 @@ static int64_t magnitude(int64_t value)
 }
 
 
-void esp_clock_init(EspClock *clock)
+void smol_time_clock_init(SmolTimeClock *clock)
 {
     memset(clock, 0, sizeof(*clock));
     clock->status.skew_ppb = -1;
@@ -20,14 +20,14 @@ void esp_clock_init(EspClock *clock)
 }
 
 
-void esp_clock_set_compensation(EspClock *clock, const NtpCompensation *wanted)
+void smol_time_clock_set_compensation(SmolTimeClock *clock, const SmolTimeCompensation *wanted)
 {
     clock->compensation = wanted;
 }
 
 
 // What it adds at local_us, us, and its rate now, ppb.
-static int64_t correction_us(const EspClock *clock, int64_t local_us)
+static int64_t correction_us(const SmolTimeClock *clock, int64_t local_us)
 {
     return clock->compensation != NULL
                ? clock->compensation->correction_us(clock->compensation->context, local_us)
@@ -35,21 +35,21 @@ static int64_t correction_us(const EspClock *clock, int64_t local_us)
 }
 
 
-static int64_t correction_ppb(const EspClock *clock)
+static int64_t correction_ppb(const SmolTimeClock *clock)
 {
     return clock->compensation != NULL ? clock->compensation->rate_ppb(clock->compensation->context)
                                        : 0;
 }
 
 
-bool esp_clock_is_valid(const EspClock *clock)
+bool smol_time_clock_is_valid(const SmolTimeClock *clock)
 {
     return clock->status.valid;
 }
 
 
 // The part of the slew applied by local_us.
-static int64_t slewed(const EspClock *clock, int64_t local_us)
+static int64_t slewed(const SmolTimeClock *clock, int64_t local_us)
 {
     int64_t elapsed = local_us - clock->slew_start_us;
     int64_t slew = clock->status.slew_us;
@@ -68,7 +68,7 @@ static int64_t slewed(const EspClock *clock, int64_t local_us)
 
 // UTC as the model has it, without the compensation: what the
 // NTP samples, with the compensation taken off, are judged against.
-static int64_t model_utc(const EspClock *clock, int64_t local_us)
+static int64_t model_utc(const SmolTimeClock *clock, int64_t local_us)
 {
     int64_t elapsed = local_us - clock->anchor_local_us;
 
@@ -77,19 +77,19 @@ static int64_t model_utc(const EspClock *clock, int64_t local_us)
 }
 
 
-int64_t esp_clock_model_utc_us(const EspClock *clock, int64_t local_us)
+int64_t smol_time_clock_model_utc_us(const SmolTimeClock *clock, int64_t local_us)
 {
     return model_utc(clock, local_us);
 }
 
 
-int64_t esp_clock_utc_us(const EspClock *clock, int64_t local_us)
+int64_t smol_time_clock_utc_us(const SmolTimeClock *clock, int64_t local_us)
 {
     return model_utc(clock, local_us) + correction_us(clock, local_us);
 }
 
 
-int64_t esp_clock_local_us(const EspClock *clock, int64_t utc_us)
+int64_t smol_time_clock_local_us(const SmolTimeClock *clock, int64_t utc_us)
 {
     int64_t local = clock->anchor_local_us + (utc_us - clock->anchor_utc_us);
     int pass;
@@ -97,7 +97,7 @@ int64_t esp_clock_local_us(const EspClock *clock, int64_t utc_us)
     // Newton steps: the clock's slope is 1 to within a few hundred ppm.
     for (pass = 0; pass < 3; pass++)
     {
-        local -= esp_clock_utc_us(clock, local) - utc_us;
+        local -= smol_time_clock_utc_us(clock, local) - utc_us;
     }
     return local;
 }
@@ -105,16 +105,16 @@ int64_t esp_clock_local_us(const EspClock *clock, int64_t utc_us)
 
 // ---- Frequency --------------------------------------------------------------
 
-static void remember(EspClock *clock, const EspClockSample *sample)
+static void remember(SmolTimeClock *clock, const SmolTimeClockSample *sample)
 {
-    EspClockRaw *slot = &clock->window[clock->window_next];
+    SmolTimeClockRaw *slot = &clock->window[clock->window_next];
 
     slot->local_us = sample->local_us;
     slot->offset_us = sample->offset_us;
     slot->delay_us = sample->delay_us;
     slot->server_us = (int64_t)sample->root_delay_us / 2 + (int64_t)sample->root_dispersion_us;
-    clock->window_next = (uint8_t)((clock->window_next + 1) % ESP_CLOCK_WINDOW);
-    if (clock->window_count < ESP_CLOCK_WINDOW)
+    clock->window_next = (uint8_t)((clock->window_next + 1) % SMOL_TIME_CLOCK_WINDOW);
+    if (clock->window_count < SMOL_TIME_CLOCK_WINDOW)
     {
         clock->window_count++;
     }
@@ -128,7 +128,7 @@ static void remember(EspClock *clock, const EspClockSample *sample)
  * adds delay on one side, so the slower exchanges carry the most asymmetry.
  * True with *ppb set if the samples span enough time.
  */
-static bool estimate_frequency(const EspClock *clock, int64_t now_us, int64_t *ppb,
+static bool estimate_frequency(const SmolTimeClock *clock, int64_t now_us, int64_t *ppb,
                                int64_t *error_ppb, uint8_t *used)
 {
     int64_t best_delay = INT64_MAX;
@@ -143,9 +143,9 @@ static bool estimate_frequency(const EspClock *clock, int64_t now_us, int64_t *p
 
     for (index = 0; index < clock->window_count; index++)
     {
-        const EspClockRaw *raw = &clock->window[index];
+        const SmolTimeClockRaw *raw = &clock->window[index];
 
-        if (now_us - raw->local_us <= ESP_CLOCK_WINDOW_MAX_US && raw->delay_us < best_delay)
+        if (now_us - raw->local_us <= SMOL_TIME_CLOCK_WINDOW_MAX_US && raw->delay_us < best_delay)
         {
             best_delay = raw->delay_us;
         }
@@ -158,11 +158,11 @@ static bool estimate_frequency(const EspClock *clock, int64_t now_us, int64_t *p
     limit = best_delay + (best_delay / 2 > 1000 ? best_delay / 2 : 1000);
     for (index = 0; index < clock->window_count; index++)
     {
-        const EspClockRaw *raw = &clock->window[index];
+        const SmolTimeClockRaw *raw = &clock->window[index];
         double t;
         double x;
 
-        if (now_us - raw->local_us > ESP_CLOCK_WINDOW_MAX_US || raw->delay_us > limit)
+        if (now_us - raw->local_us > SMOL_TIME_CLOCK_WINDOW_MAX_US || raw->delay_us > limit)
         {
             continue;
         }
@@ -181,7 +181,7 @@ static bool estimate_frequency(const EspClock *clock, int64_t now_us, int64_t *p
         last = raw->local_us > last ? raw->local_us : last;
         count++;
     }
-    if (count < 2 || last - first < ESP_CLOCK_FREQUENCY_MIN_US)
+    if (count < 2 || last - first < SMOL_TIME_CLOCK_FREQUENCY_MIN_US)
     {
         return false;
     }
@@ -197,10 +197,10 @@ static bool estimate_frequency(const EspClock *clock, int64_t now_us, int64_t *p
         // known) with only two samples.
         for (index = 0; index < clock->window_count && count > 2; index++)
         {
-            const EspClockRaw *raw = &clock->window[index];
+            const SmolTimeClockRaw *raw = &clock->window[index];
             double residual;
 
-            if (now_us - raw->local_us > ESP_CLOCK_WINDOW_MAX_US || raw->delay_us > limit)
+            if (now_us - raw->local_us > SMOL_TIME_CLOCK_WINDOW_MAX_US || raw->delay_us > limit)
             {
                 continue;
             }
@@ -220,7 +220,7 @@ static bool estimate_frequency(const EspClock *clock, int64_t now_us, int64_t *p
 
 // ---- Updates ----------------------------------------------------------------
 
-static void step(EspClock *clock, int64_t offset_us, int64_t now_us)
+static void step(SmolTimeClock *clock, int64_t offset_us, int64_t now_us)
 {
     // The offset holds at now as well, to within the frequency error over
     // the few seconds since the sample: negligible next to a step.
@@ -237,22 +237,23 @@ static void step(EspClock *clock, int64_t offset_us, int64_t now_us)
 
 static int64_t clamp_frequency(int64_t ppb)
 {
-    if (ppb > ESP_CLOCK_FREQUENCY_MAX_PPB)
+    if (ppb > SMOL_TIME_CLOCK_FREQUENCY_MAX_PPB)
     {
-        return ESP_CLOCK_FREQUENCY_MAX_PPB;
+        return SMOL_TIME_CLOCK_FREQUENCY_MAX_PPB;
     }
-    if (ppb < -ESP_CLOCK_FREQUENCY_MAX_PPB)
+    if (ppb < -SMOL_TIME_CLOCK_FREQUENCY_MAX_PPB)
     {
-        return -ESP_CLOCK_FREQUENCY_MAX_PPB;
+        return -SMOL_TIME_CLOCK_FREQUENCY_MAX_PPB;
     }
     return ppb;
 }
 
 
-EspClockAction esp_clock_update(EspClock *clock, const EspClockSample *sample, int64_t now_us,
-                                int64_t time_constant_us, const EspClockEstimate *estimate)
+SmolTimeClockAction smol_time_clock_update(SmolTimeClock *clock, const SmolTimeClockSample *sample,
+                                           int64_t now_us, int64_t time_constant_us,
+                                           const SmolTimeClockEstimate *estimate)
 {
-    EspClockStatus *status = &clock->status;
+    SmolTimeClockStatus *status = &clock->status;
     int64_t error;
     int64_t old_ppb = status->frequency_ppb;
     int64_t new_ppb = old_ppb;
@@ -280,7 +281,7 @@ EspClockAction esp_clock_update(EspClock *clock, const EspClockSample *sample, i
         status->last_error_us = 0;
         status->last_correction_us = 0;
         step(clock, target, now_us);
-        return ESP_CLOCK_STEPPED;
+        return SMOL_TIME_CLOCK_STEPPED;
     }
 
     error = sample->local_us + sample->offset_us - model_utc(clock, sample->local_us);
@@ -296,11 +297,11 @@ EspClockAction esp_clock_update(EspClock *clock, const EspClockSample *sample, i
     {
         correction = error;
     }
-    if (magnitude(correction) > ESP_CLOCK_STEP_US)
+    if (magnitude(correction) > SMOL_TIME_CLOCK_STEP_US)
     {
         status->last_correction_us = correction;
         step(clock, target, now_us);
-        return ESP_CLOCK_STEPPED;
+        return SMOL_TIME_CLOCK_STEPPED;
     }
 
     if (estimate != NULL && estimate->frequency_known)
@@ -339,15 +340,15 @@ EspClockAction esp_clock_update(EspClock *clock, const EspClockSample *sample, i
 
     status->slew_us = correction;
     clock->slew_start_us = now_us;
-    status->fast = magnitude(correction) > ESP_CLOCK_GENTLE_US;
+    status->fast = magnitude(correction) > SMOL_TIME_CLOCK_GENTLE_US;
     if (status->fast)
     {
-        duration = magnitude(correction) * (1000000 / ESP_CLOCK_FAST_SLEW_PPM);
+        duration = magnitude(correction) * (1000000 / SMOL_TIME_CLOCK_FAST_SLEW_PPM);
         status->fast_slews++;
     }
     else
     {
-        duration = magnitude(correction) * (1000000 / ESP_CLOCK_GENTLE_PPM);
+        duration = magnitude(correction) * (1000000 / SMOL_TIME_CLOCK_GENTLE_PPM);
         if (duration < time_constant_us)
         {
             duration = time_constant_us;
@@ -359,13 +360,13 @@ EspClockAction esp_clock_update(EspClock *clock, const EspClockSample *sample, i
     }
     clock->slew_duration_us = duration;
     status->slew_end_us = now_us + duration;
-    return status->fast ? ESP_CLOCK_SLEWED_FAST : ESP_CLOCK_SLEWED;
+    return status->fast ? SMOL_TIME_CLOCK_SLEWED_FAST : SMOL_TIME_CLOCK_SLEWED;
 }
 
 
-int64_t esp_clock_drift_ppb(const EspClock *clock)
+int64_t smol_time_clock_drift_ppb(const SmolTimeClock *clock)
 {
-    const EspClockStatus *status = &clock->status;
+    const SmolTimeClockStatus *status = &clock->status;
     int64_t ppb;
 
     if (status->frequency_samples == 0)
@@ -376,34 +377,34 @@ int64_t esp_clock_drift_ppb(const EspClock *clock)
     {
         // A young line's skew is large (Student's t on one or two degrees
         // of freedom): believed up to the crystal's tolerance.
-        ppb = (int64_t)status->skew_ppb + ESP_CLOCK_DRIFT_FLOOR_PPB;
-        return ppb > ESP_CLOCK_DRIFT_YOUNG_PPB ? ESP_CLOCK_DRIFT_YOUNG_PPB : ppb;
+        ppb = (int64_t)status->skew_ppb + SMOL_TIME_CLOCK_DRIFT_FLOOR_PPB;
+        return ppb > SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB ? SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB : ppb;
     }
     if (status->frequency_samples == 1 || status->frequency_error_ppb < 0)
     {
-        return ESP_CLOCK_DRIFT_YOUNG_PPB; // one estimate: as good as two samples
+        return SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB; // one estimate: as good as two samples
     }
-    ppb = 3LL * status->frequency_error_ppb + ESP_CLOCK_DRIFT_FLOOR_PPB;
-    if (status->frequency_used < ESP_CLOCK_YOUNG_SAMPLES)
+    ppb = 3LL * status->frequency_error_ppb + SMOL_TIME_CLOCK_DRIFT_FLOOR_PPB;
+    if (status->frequency_used < SMOL_TIME_CLOCK_YOUNG_SAMPLES)
     {
         // A fit of three to five samples: its standard error is believed up
         // to the crystal's tolerance, as a young line's skew is. Capped at
         // 2 ppm, a second estimate from three samples with one held up by
         // Wi-Fi could understate the drift several times over.
-        return ppb > ESP_CLOCK_DRIFT_YOUNG_PPB ? ESP_CLOCK_DRIFT_YOUNG_PPB : ppb;
+        return ppb > SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB ? SMOL_TIME_CLOCK_DRIFT_YOUNG_PPB : ppb;
     }
-    return ppb > ESP_CLOCK_DRIFT_MAX_PPB ? ESP_CLOCK_DRIFT_MAX_PPB : ppb;
+    return ppb > SMOL_TIME_CLOCK_DRIFT_MAX_PPB ? SMOL_TIME_CLOCK_DRIFT_MAX_PPB : ppb;
 }
 
 
-void esp_clock_new_reference(EspClock *clock)
+void smol_time_clock_new_reference(SmolTimeClock *clock)
 {
     clock->window_count = 0;
     clock->window_next = 0;
 }
 
 
-uint8_t esp_clock_window_samples(const EspClock *clock)
+uint8_t smol_time_clock_window_samples(const SmolTimeClock *clock)
 {
     return clock->window_count;
 }
@@ -415,7 +416,7 @@ uint8_t esp_clock_window_samples(const EspClock *clock)
  * the sample's offset; half its round trip and the server's share, as the
  * truth could be anywhere in them; and the drift since.
  */
-static int64_t bound_from(const EspClock *clock, const EspClockRaw *raw, int64_t local_us,
+static int64_t bound_from(const SmolTimeClock *clock, const SmolTimeClockRaw *raw, int64_t local_us,
                           int64_t drift_ppb)
 {
     int64_t age = local_us - raw->local_us;
@@ -431,10 +432,10 @@ static int64_t bound_from(const EspClock *clock, const EspClockRaw *raw, int64_t
 }
 
 
-uint32_t esp_clock_uncertainty_ns(const EspClock *clock, int64_t local_us)
+uint32_t smol_time_clock_uncertainty_ns(const SmolTimeClock *clock, int64_t local_us)
 {
-    const EspClockStatus *status = &clock->status;
-    int64_t drift_ppb = esp_clock_drift_ppb(clock);
+    const SmolTimeClockStatus *status = &clock->status;
+    int64_t drift_ppb = smol_time_clock_drift_ppb(clock);
     int64_t ns = INT64_MAX;
     uint8_t index;
 
@@ -452,7 +453,7 @@ uint32_t esp_clock_uncertainty_ns(const EspClock *clock, int64_t local_us)
     {
         // No window (just started again on another server): the latest
         // sample, as the window would hold it.
-        EspClockRaw latest;
+        SmolTimeClockRaw latest;
 
         latest.local_us = status->last.local_us;
         latest.offset_us = status->last.offset_us;
@@ -465,9 +466,9 @@ uint32_t esp_clock_uncertainty_ns(const EspClock *clock, int64_t local_us)
 }
 
 
-bool esp_clock_correcting(const EspClock *clock, int64_t local_us)
+bool smol_time_clock_correcting(const SmolTimeClock *clock, int64_t local_us)
 {
-    const EspClockStatus *status = &clock->status;
+    const SmolTimeClockStatus *status = &clock->status;
 
     if (!status->valid)
     {
@@ -481,7 +482,7 @@ bool esp_clock_correcting(const EspClock *clock, int64_t local_us)
 }
 
 
-int32_t esp_clock_period_adjust_q16(const EspClock *clock)
+int32_t smol_time_clock_period_adjust_q16(const SmolTimeClock *clock)
 {
     // A UTC second lasts 1e6 / (1 + f) local microseconds, about 1e6 x (1 - f),
     // f the model's and the compensation's rates together.
@@ -490,7 +491,7 @@ int32_t esp_clock_period_adjust_q16(const EspClock *clock)
 }
 
 
-const EspClockStatus *esp_clock_status(const EspClock *clock)
+const SmolTimeClockStatus *smol_time_clock_status(const SmolTimeClock *clock)
 {
     return &clock->status;
 }

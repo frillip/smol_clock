@@ -159,7 +159,7 @@ int main(void)
     user_prefs_init(&out);
     CHECK(user_prefs_ntp_asymmetry_us == 120 && !user_prefs_unsaved());
     {
-        int32_t bad = NTP_ASYMMETRY_MAX_US + 1;
+        int32_t bad = SMOL_TIME_ASYMMETRY_MAX_US + 1;
         fake_nvs["NTP_ASYM"].assign((unsigned char *)&bad, (unsigned char *)&bad + 4);
     }
     out.out.clear();
@@ -226,7 +226,7 @@ int main(void)
     printf("NTP offsets: none if never stored, kept, repaired if out of range\n");
     fake_nvs.erase("NTP_OFFS");
     user_prefs_init(&out);
-    CHECK(user_prefs_ntp_offset_us[0] == 0 && user_prefs_ntp_offset_us[NTP_SERVERS] == 0 &&
+    CHECK(user_prefs_ntp_offset_us[0] == 0 && user_prefs_ntp_offset_us[SMOL_TIME_SERVERS] == 0 &&
           !user_prefs_unsaved());
     user_prefs_ntp_offset_us[0] = 120;
     user_prefs_ntp_offset_us[3] = -450;
@@ -239,7 +239,7 @@ int main(void)
     out.out.clear();
     user_prefs_print(&out);
     CHECK(out.out.find("; 0 offset +120 us; 3 offset -450 us\n") != std::string::npos);
-    user_prefs_ntp_offset_us[3] = NTP_OFFSET_MAX_US + 1;
+    user_prefs_ntp_offset_us[3] = SMOL_TIME_OFFSET_MAX_US + 1;
     user_prefs_save();
     out.out.clear();
     user_prefs_init(&out);
@@ -251,20 +251,21 @@ int main(void)
     printf("DHCP's NTP server: enabled if never stored, kept, repaired if out of range\n");
     fake_nvs.erase("NTP_DHCP");
     user_prefs_init(&out);
-    CHECK(user_prefs_ntp_dhcp == NTP_DHCP_ENABLED && !user_prefs_unsaved());
-    user_prefs_ntp_dhcp = NTP_DHCP_PREFERRED;
+    CHECK(user_prefs_ntp_dhcp == SMOL_TIME_DHCP_ENABLED && !user_prefs_unsaved());
+    user_prefs_ntp_dhcp = SMOL_TIME_DHCP_PREFERRED;
     CHECK(user_prefs_unsaved());
     user_prefs_save();
-    user_prefs_ntp_dhcp = NTP_DHCP_DISABLED;
+    user_prefs_ntp_dhcp = SMOL_TIME_DHCP_DISABLED;
     user_prefs_init(&out);
-    CHECK(user_prefs_ntp_dhcp == NTP_DHCP_PREFERRED);
+    CHECK(user_prefs_ntp_dhcp == SMOL_TIME_DHCP_PREFERRED);
     {
         int32_t bad = 7;
         fake_nvs["NTP_DHCP"].assign((unsigned char *)&bad, (unsigned char *)&bad + 4);
     }
     out.out.clear();
     user_prefs_init(&out);
-    CHECK(user_prefs_ntp_dhcp == NTP_DHCP_ENABLED && out.out.find("ntp.dhcp invalid") != std::string::npos);
+    CHECK(user_prefs_ntp_dhcp == SMOL_TIME_DHCP_ENABLED &&
+          out.out.find("ntp.dhcp invalid") != std::string::npos);
     out.out.clear();
     user_prefs_print(&out);
     CHECK(out.out.find("0: DHCP's, enable; 1: ") != std::string::npos);

@@ -24,7 +24,7 @@ int32_t user_prefs_ntp_asymmetry_us;
 int32_t user_prefs_ntp_dhcp;
 int32_t user_prefs_wifi_ipv6;
 int32_t user_prefs_wifi_enabled;
-int32_t user_prefs_ntp_offset_us[NTP_SERVERS + 1];
+int32_t user_prefs_ntp_offset_us[SMOL_TIME_SERVERS + 1];
 UserPrefsTcomp user_prefs_esp_tcomp;
 char user_prefs_tz_zone[TZ_ZONE_SIZE];
 UserPrefsAssist user_prefs_assist;
@@ -36,7 +36,7 @@ static int32_t saved_asymmetry_us;
 static int32_t saved_dhcp;
 static int32_t saved_ipv6;
 static int32_t saved_wifi;
-static int32_t saved_offset_us[NTP_SERVERS + 1];
+static int32_t saved_offset_us[SMOL_TIME_SERVERS + 1];
 static UserPrefsTcomp saved_tcomp;
 static char saved_zone[TZ_ZONE_SIZE];
 static UserPrefsAssist saved_assist;
@@ -50,7 +50,7 @@ static void tcomp_defaults(void)
     user_prefs_esp_tcomp.learnt_ppb_per_c = 0;
     user_prefs_esp_tcomp.learnt_estimates = 0;
 }
-static const char *const ntp_defaults[NTP_SERVERS] = NTP_SERVER_DEFAULTS;
+static const char *const ntp_defaults[SMOL_TIME_SERVERS] = NTP_SERVER_DEFAULTS;
 
 static void assist_defaults(void)
 {
@@ -147,7 +147,7 @@ void user_prefs_reset(void)
     user_prefs_esp_tcomp.set_ppb_per_c = TEMP_COMP_NOT_SET;
     memset(&user_prefs_ntp, 0, sizeof(user_prefs_ntp));
     user_prefs_ntp.header = USER_PREFS_HEADER_VALUE;
-    for (int index = 0; index < NTP_SERVERS; index++)
+    for (int index = 0; index < SMOL_TIME_SERVERS; index++)
     {
         user_prefs_set_string(user_prefs_ntp_server(index), ntp_defaults[index]);
     }
@@ -215,21 +215,23 @@ static unsigned repair(Stream *output)
     REPAIR(p->fields.telnet.port != 0, "telnet.port", p->fields.telnet.port = TELNET_PORT_DEFAULT);
     REPAIR(string_ok(p->fields.ntp.server) && p->fields.ntp.server[0] != '\0', "ntp.server",
            user_prefs_set_string(p->fields.ntp.server, ntp_defaults[0]));
-    REPAIR(p->fields.ntp.interval >= NTP_INTERVAL_MIN && p->fields.ntp.interval <= NTP_INTERVAL_MAX,
+    REPAIR(p->fields.ntp.interval >= SMOL_TIME_INTERVAL_MIN &&
+               p->fields.ntp.interval <= SMOL_TIME_INTERVAL_MAX,
            "ntp.interval", p->fields.ntp.interval = NTP_INTERVAL_DEFAULT);
-    REPAIR(user_prefs_ntp_asymmetry_us >= -NTP_ASYMMETRY_MAX_US &&
-               user_prefs_ntp_asymmetry_us <= NTP_ASYMMETRY_MAX_US,
+    REPAIR(user_prefs_ntp_asymmetry_us >= -SMOL_TIME_ASYMMETRY_MAX_US &&
+               user_prefs_ntp_asymmetry_us <= SMOL_TIME_ASYMMETRY_MAX_US,
            "ntp.asymmetry", user_prefs_ntp_asymmetry_us = NTP_ASYMMETRY_DEFAULT_US);
-    REPAIR(user_prefs_ntp_dhcp >= NTP_DHCP_DISABLED && user_prefs_ntp_dhcp <= NTP_DHCP_PREFERRED,
+    REPAIR(user_prefs_ntp_dhcp >= SMOL_TIME_DHCP_DISABLED &&
+               user_prefs_ntp_dhcp <= SMOL_TIME_DHCP_PREFERRED,
            "ntp.dhcp", user_prefs_ntp_dhcp = NTP_DHCP_DEFAULT);
     REPAIR(user_prefs_wifi_ipv6 == 0 || user_prefs_wifi_ipv6 == 1, "wifi.ipv6",
            user_prefs_wifi_ipv6 = WIFI_IPV6_DEFAULT);
     REPAIR(user_prefs_wifi_enabled == 0 || user_prefs_wifi_enabled == 1, "wifi.enabled",
            user_prefs_wifi_enabled = WIFI_ENABLED_DEFAULT);
-    for (int index = 0; index <= NTP_SERVERS; index++)
+    for (int index = 0; index <= SMOL_TIME_SERVERS; index++)
     {
-        REPAIR(user_prefs_ntp_offset_us[index] >= -NTP_OFFSET_MAX_US &&
-                   user_prefs_ntp_offset_us[index] <= NTP_OFFSET_MAX_US,
+        REPAIR(user_prefs_ntp_offset_us[index] >= -SMOL_TIME_OFFSET_MAX_US &&
+                   user_prefs_ntp_offset_us[index] <= SMOL_TIME_OFFSET_MAX_US,
                "ntp.offset", user_prefs_ntp_offset_us[index] = 0);
     }
     REPAIR((user_prefs_esp_tcomp.enabled == 0 || user_prefs_esp_tcomp.enabled == 1) &&
@@ -266,7 +268,7 @@ static unsigned repair(Stream *output)
            user_prefs_set_string(p->fields.updater.config, UPDATER_CONFIG_DEFAULT));
     REPAIR(p->fields.updater.flags.auto_time <= UPDATER_AUTO_HOUR_MAX, "updater.auto_time",
            p->fields.updater.flags.auto_time = UPDATER_AUTO_HOUR_DEFAULT);
-    for (int index = 1; index < NTP_SERVERS; index++)
+    for (int index = 1; index < SMOL_TIME_SERVERS; index++)
     {
         char *server = user_prefs_ntp_server(index);
 
@@ -332,7 +334,7 @@ void user_prefs_init(Stream *output)
     {
         memset(&user_prefs_ntp, 0, sizeof(user_prefs_ntp));
         user_prefs_ntp.header = USER_PREFS_HEADER_VALUE;
-        for (int index = 1; index < NTP_SERVERS; index++)
+        for (int index = 1; index < SMOL_TIME_SERVERS; index++)
         {
             user_prefs_set_string(user_prefs_ntp_server(index), ntp_defaults[index]);
         }
@@ -426,8 +428,8 @@ const char *user_prefs_ntp_dhcp_name(int32_t mode)
 {
     switch (mode)
     {
-        case NTP_DHCP_DISABLED: return "disable";
-        case NTP_DHCP_PREFERRED: return "prefer";
+        case SMOL_TIME_DHCP_DISABLED: return "disable";
+        case SMOL_TIME_DHCP_PREFERRED: return "prefer";
         default: return "enable";
     }
 }
@@ -440,7 +442,7 @@ void user_prefs_print(Stream *output)
     output->printf("Settings: %s\n", user_prefs_unsaved() ? "NOT SAVED" : "saved");
     output->printf("  NTP: 0: DHCP's, %s; 1: %s", user_prefs_ntp_dhcp_name(user_prefs_ntp_dhcp),
                    p->fields.ntp.server);
-    for (int index = 1; index < NTP_SERVERS; index++)
+    for (int index = 1; index < SMOL_TIME_SERVERS; index++)
     {
         if (user_prefs_ntp_server(index)[0] != '\0')
         {
@@ -449,7 +451,7 @@ void user_prefs_print(Stream *output)
     }
     output->printf("; interval %lu s; asymmetry %+ld us", (unsigned long)p->fields.ntp.interval,
                    (long)user_prefs_ntp_asymmetry_us);
-    for (int index = 0; index <= NTP_SERVERS; index++)
+    for (int index = 0; index <= SMOL_TIME_SERVERS; index++)
     {
         if (user_prefs_ntp_offset_us[index] != 0)
         {
