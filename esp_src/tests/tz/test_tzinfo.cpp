@@ -14,6 +14,8 @@
 
 #include "../../src/console/console.h"
 #include "../../src/net/net_task.h"
+#include "../../src/net/update_time.h"
+#include "../../src/net/wifi_link.h"
 #include "../../src/pic/pic_link.h"
 #include "../../src/pic/pic_report.h"
 #include "../../src/settings/nvs_cache.h"
@@ -116,6 +118,10 @@ void net_task_release(NetResult *result)
 {
     free(result->body);
     result->body = NULL;
+}
+uint32_t wifi_link_clock_id(void)
+{
+    return 0x06D4D0;
 }
 bool net_task_clock_ready(void)
 {
@@ -615,6 +621,52 @@ static void test_leap(void)
     CHECK(console.out == "Leap:     TAI-UTC 37 s (GNSS)\n");
 }
 
+// The daily lookup keeps out of the way of the daily update.
+static void test_update_quiet(void)
+{
+    const uint32_t start = update_time_start_s(4, wifi_link_clock_id());
+    uint32_t looked_up_at = 0;
+
+    // The clock restarts as an update ends, 45 s after its time, and looks up:
+    // a day later that is during the next update.
+    fresh();
+    user_prefs.fields.updater.flags.auto_enabled = 1;
+    user_prefs.fields.updater.flags.auto_time = 4;
+    fake_utc = GENERATED / 86400 * 86400 + start + 45; // no offset from the PIC: local is UTC
+    boot();
+    tzinfo_service(true);
+    CHECK(job_running); // at the start, though
+    answer(200, london);
+    CHECK(tzinfo_last_ok());
+    for (int day = 1; day <= 3; day++)
+    {
+        for (uint32_t s = 0; s < 86400 + 600 && !job_running; s++)
+        {
+            fake_millis += 1000;
+            fake_utc++;
+            tzinfo_service(true);
+        }
+        CHECK(job_running);
+        looked_up_at = fake_utc % 86400;
+        CHECK(looked_up_at >= start + UPDATE_QUIET_S && looked_up_at < start + UPDATE_QUIET_S + 60);
+        answer(200, london);
+    }
+
+    // Automatic updates off: when it is due.
+    fresh(); // with no answer kept, so it asks at once
+    fake_utc = GENERATED / 86400 * 86400 + start + 45;
+    tzinfo_service(true);
+    CHECK(job_running);
+    answer(200, london);
+    for (uint32_t s = 0; s < 86400 + 10 && !job_running; s++)
+    {
+        fake_millis += 1000;
+        fake_utc++;
+        tzinfo_service(true);
+    }
+    CHECK(job_running && fake_utc % 86400 < start + UPDATE_QUIET_S);
+}
+
 int main(void)
 {
     london = fixture("tzinfo_pretty.json");
@@ -631,6 +683,7 @@ int main(void)
     test_check();
     test_local_time();
     test_leap();
+    test_update_quiet();
     printf("tzinfo: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

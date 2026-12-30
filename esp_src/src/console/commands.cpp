@@ -10,6 +10,7 @@
 #include "../net/app_image.h"
 #include "../net/telnet.h"
 #include "../net/telnet_auth.h"
+#include "../net/update_time.h"
 #include "../net/updater.h"
 #include "../net/wifi_link.h"
 #include "../pic/ntp_report.h"
@@ -1894,7 +1895,12 @@ static void print_update_auto(Stream *output)
 {
     if (user_prefs.fields.updater.flags.auto_enabled)
     {
-        output->printf("update auto: %02u:00\n", user_prefs.fields.updater.flags.auto_time);
+        uint32_t start_s = update_time_start_s(user_prefs.fields.updater.flags.auto_time,
+                                               wifi_link_clock_id());
+
+        output->printf("update auto: %02u:00, this clock's at %02lu:%02lu:%02lu\n",
+                       user_prefs.fields.updater.flags.auto_time, (unsigned long)(start_s / 3600U),
+                       (unsigned long)(start_s / 60U % 60U), (unsigned long)(start_s % 60U));
     }
     else
     {

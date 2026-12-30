@@ -20,6 +20,8 @@
 #include "net_connect.h"
 #include "net_task.h"
 #include "root_ca.h"
+#include "update_time.h"
+#include "wifi_link.h"
 
 extern "C"
 {
@@ -129,7 +131,7 @@ static uint32_t esp_offered;
 static uint32_t pic_offered;
 static uint32_t spl_offered;
 static bool day_known;
-static uint32_t checked_day; // local day number of the last automatic check
+static uint32_t checked_day; // day number of the last automatic check (update_time_due)
 static char last_address[48]; // the server the latest request connected to
 static char last_failure[64]; // why it failed, if it did
 static NetTiming last_timing; // the latest request's parts, timed (net_connect.h)
@@ -1807,23 +1809,28 @@ void updater_poll(bool network_up)
 
 void updater_service(bool have_local, uint32_t local_seconds)
 {
-    uint32_t day = local_seconds / 86400;
-    uint32_t hour = local_seconds / 3600 % 24;
+    uint32_t day;
+    bool due;
 
     if (!have_local)
     {
         return;
     }
+    due = update_time_due(local_seconds,
+                          update_time_start_s(user_prefs.fields.updater.flags.auto_time,
+                                              wifi_link_clock_id()),
+                          &day);
     if (!day_known)
     {
-        // Started inside the update hour: skip today, it may be the update.
+        // Started within the hour after its time: skip today, it may be the
+        // update.
         day_known = true;
-        checked_day = hour == user_prefs.fields.updater.flags.auto_time ? day : day - 1;
+        checked_day = due ? day : day - 1;
     }
     // One under way: tried again next minute, still in the hour.
     if (!user_prefs.fields.updater.flags.auto_enabled || app_image_pending() || checked_day == day ||
-        hour != user_prefs.fields.updater.flags.auto_time || pic_boot_updating() || app_after_spl ||
-        resuming || esp_after_pic || pass.active || op.kind != OP_NONE)
+        !due || pic_boot_updating() || app_after_spl || resuming || esp_after_pic || pass.active ||
+        op.kind != OP_NONE)
     {
         return;
     }

@@ -38,6 +38,8 @@ void wifi_link_print_addresses(Stream *output, uint16_t port);
 // SML_WIFI_* for STAT-NET.
 uint8_t wifi_link_state(void);
 const char *wifi_link_hostname(void);
+// The clock's ID, as in its hostname: the last three bytes of the MAC.
+uint32_t wifi_link_clock_id(void);
 
 // Forget the credentials, and with clear() restart.
 void wifi_link_forget(void);

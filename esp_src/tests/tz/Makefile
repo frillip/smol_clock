@@ -24,10 +24,13 @@ test: test_tz test_tzinfo
 test_tz: test_tz.cpp $(ADAPTERS) $(LIB_O) $(HEADERS)
 	$(CXX) $(CXXFLAGS) -o $@ test_tz.cpp $(ADAPTERS) $(LIB_O)
 
+update_time.o: $(SRC)/net/update_time.c $(SRC)/net/update_time.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 test_tzinfo: test_tzinfo.cpp $(TZ)/tzinfo.cpp $(TZ)/leap.cpp $(ADAPTERS) $(SRC)/util/time_text.cpp \
-             $(LIB_O) $(HEADERS)
+             $(LIB_O) update_time.o $(HEADERS)
 	$(CXX) $(CXXFLAGS) -I stubs -o $@ test_tzinfo.cpp $(TZ)/tzinfo.cpp $(TZ)/leap.cpp $(ADAPTERS) \
-	    $(SRC)/util/time_text.cpp $(LIB_O)
+	    $(SRC)/util/time_text.cpp $(LIB_O) update_time.o
 
 clean:
 	rm -f test_tz test_tzinfo *.o

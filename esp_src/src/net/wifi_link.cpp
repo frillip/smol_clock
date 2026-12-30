@@ -55,7 +55,7 @@ static void power_save_off(void)
 }
 
 
-void wifi_link_init(Stream *output)
+uint32_t wifi_link_clock_id(void)
 {
     uint64_t mac = ESP.getEfuseMac();
     uint32_t id = 0;
@@ -66,7 +66,13 @@ void wifi_link_init(Stream *output)
     {
         id |= ((mac >> (40 - index)) & 0xFF) << index;
     }
-    snprintf(hostname, sizeof(hostname), "SMOL_CLOCK_%06lX", (unsigned long)(id & 0xFFFFFF));
+    return id & 0xFFFFFF;
+}
+
+
+void wifi_link_init(Stream *output)
+{
+    snprintf(hostname, sizeof(hostname), "SMOL_CLOCK_%06lX", (unsigned long)wifi_link_clock_id());
     WiFi.setHostname(hostname);
     output->printf("%s\n", hostname);
 

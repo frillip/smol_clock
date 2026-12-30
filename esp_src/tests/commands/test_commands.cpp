@@ -315,6 +315,10 @@ const char *wifi_link_hostname(void)
 {
     return "smol";
 }
+uint32_t wifi_link_clock_id(void)
+{
+    return 0x06D4D0;
+}
 
 int32_t user_prefs_ntp_asymmetry_us;
 int32_t user_prefs_ntp_dhcp = NTP_DHCP_ENABLED;
@@ -1198,7 +1202,8 @@ static void test_esp(void)
     CHECK(calls == "telnet-start ");
     run("telnet port 2323");
     CHECK(user_prefs.fields.telnet.port == 2323);
-    run("update auto 3");
+    out = run("update auto 3");
+    CHECK(contains(out, "update auto: 03:00, this clock's at 03:20:37"));
     CHECK(user_prefs.fields.updater.flags.auto_enabled &&
           user_prefs.fields.updater.flags.auto_time == 3);
     run("update auto off");

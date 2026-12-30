@@ -6,6 +6,8 @@
 #include "../net/net_connect.h"
 #include "../net/net_task.h"
 #include "../net/root_ca.h"
+#include "../net/update_time.h"
+#include "../net/wifi_link.h"
 #include "../pic/pic_link.h"
 #include "../pic/pic_report.h"
 #include "../settings/nvs_cache.h"
@@ -742,6 +744,20 @@ void tzinfo_init(Stream *output)
     tz.force = !tz.schedule.valid;
 }
 
+// How long to leave the network to this clock's daily update yet, s.
+static uint32_t update_quiet_s(void)
+{
+    uint32_t local;
+
+    if (!user_prefs.fields.updater.flags.auto_enabled || !tzinfo_local_now(&local))
+    {
+        return 0U;
+    }
+    return update_time_quiet_s(local,
+                               update_time_start_s(user_prefs.fields.updater.flags.auto_time,
+                                                   wifi_link_clock_id()));
+}
+
 static bool lookup_due(void)
 {
     uint32_t now = millis();
@@ -761,6 +777,15 @@ static bool lookup_due(void)
     }
     if ((int32_t)(now - tz.next_lookup_ms) >= 0)
     {
+        uint32_t wait_s = tz.schedule.valid ? update_quiet_s() : 0U;
+
+        // Not across the daily update. The day after one, the lookup would
+        // otherwise fall due just then: a day after the restart it ended in.
+        if (wait_s != 0U)
+        {
+            tz.next_lookup_ms = now + wait_s * 1000U;
+            return false;
+        }
         return true;
     }
     // Moved (or a fix arrived after a GeoIP lookup): only after a good lookup,

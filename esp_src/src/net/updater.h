@@ -27,9 +27,10 @@
  * once the PIC answers again or after a minute, unless the failure says the
  * same file cannot do better (pic_boot_outcome()).
  *
- * Automatic updates: once a day, in the local hour updater.auto_hour, as
- * "update install". Not in the hour it started in, so an update does not run
- * twice.
+ * Automatic updates: once a day, in the local hour updater.auto_hour at this
+ * clock's own second of it (update_time.h), as "update install". Tried for an
+ * hour from then. Not if the ESP started in that hour, so an update does not
+ * run twice.
  */
 #ifndef UPDATER_H
 #define UPDATER_H
