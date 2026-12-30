@@ -1,6 +1,6 @@
 # smol_tzinfo's client_c, copied by tools/sync_common.py --smol-tzinfo PATH.
 # Edit the originals in smol_tzinfo, never these.
-smol_tzinfo 1.0.0-dev 425941d580e3dcf6655e3f94bb7bc3b9384c5bd4
+smol_tzinfo 1.0.0-dev a9d81abc1860af7195c387a1de543f8a505a0dc5
 sha256 9e2b551bd8f6e74ac9a7beda6caba964057312fa66d120f8dd48811012457b2f tzinfo_json.c
 sha256 d9de99c104223b7242301b8810c5abb89178d5abba78a86554c0ef955b7acd51 tzinfo_json.h
 sha256 c766b9e51551ba82ceae67bc1a10fdf9a2aad2183a81c8251525bd64fafeda8e tzinfo_schedule.c
