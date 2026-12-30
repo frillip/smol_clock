@@ -12,7 +12,8 @@
 #define SEEN_HORIZON   (1U << 6)
 #define SEEN_POSIX     (1U << 7)
 #define SEEN_CURRENT   (1U << 8)
-#define SEEN_ALL       ((1U << 9) - 1U)
+#define SEEN_NEXT      (1U << 9)
+#define SEEN_ALL       ((1U << 10) - 1U)
 
 // TzinfoResponse.pending_seen: an entry's fields, and the objects' below.
 #define ENTRY_UTC    (1U << 0)
@@ -28,6 +29,7 @@
 #define LEAP_EXPIRES   (1U << 4)
 #define LEAP_NEXT_UTC  (1U << 5)
 #define LEAP_NEXT_DTAI (1U << 6)
+#define LEAP_NEXT      (1U << 7) // null, or an object with both
 
 #define PLACE_LAT (1U << 0)
 #define PLACE_LON (1U << 1)
@@ -268,9 +270,15 @@ static void tz_field(TzinfoResponse *response, const char *key, TzinfoJsonEvent 
     {
         response->seen |= SEEN_HORIZON;
     }
-    else if (strcmp(key, "next") == 0 || strcmp(key, "current") == 0)
+    else if (strcmp(key, "next") == 0 && event == TZINFO_JSON_ARRAY_END &&
+             (response->seen & SEEN_NEXT) == 0U)
     {
-        problem(response, TZINFO_PARSE_MISSING); // not an array
+        response->seen |= SEEN_NEXT; // empty or not: missing would hide the changes
+    }
+    else if (strcmp(key, "next") == 0 ||
+             (strcmp(key, "current") == 0 && event != TZINFO_JSON_ARRAY_END))
+    {
+        problem(response, TZINFO_PARSE_MISSING); // not an array, or there twice
     }
 }
 
@@ -318,8 +326,8 @@ static void entry_field(TzinfoResponse *response, const char *key, TzinfoJsonEve
 }
 
 
-// The state that just closed: tz.current[index], or the next in tz.next.
-static void commit_entry(TzinfoResponse *response, bool current, uint16_t index)
+// The state that just closed: the one in tz.current, or the next in tz.next.
+static void commit_entry(TzinfoResponse *response, bool current)
 {
     TzinfoSchedule *schedule = &response->schedule;
     const TzinfoEntry *entry = &response->pending;
@@ -329,13 +337,22 @@ static void commit_entry(TzinfoResponse *response, bool current, uint16_t index)
         problem(response, TZINFO_PARSE_MISSING);
         return;
     }
+    // Each part is in range by itself; so must the offset be that they make.
+    if (tzinfo_entry_offset(entry) < -TZINFO_OFFSET_MAX ||
+        tzinfo_entry_offset(entry) > TZINFO_OFFSET_MAX)
+    {
+        problem(response, TZINFO_PARSE_RANGE);
+        return;
+    }
     if (current)
     {
-        if (index == 0U)
+        if ((response->seen & SEEN_CURRENT) != 0U)
         {
-            schedule->entries[0] = *entry;
-            response->seen |= SEEN_CURRENT;
+            problem(response, TZINFO_PARSE_MISSING); // two states in force: which one?
+            return;
         }
+        schedule->entries[0] = *entry;
+        response->seen |= SEEN_CURRENT;
         return;
     }
     if (response->have_changes && entry->utc_seconds <= response->last_change_utc)
@@ -390,9 +407,13 @@ static void leap_field(TzinfoResponse *response, const char *key, TzinfoJsonEven
     {
         (void)parse_u32(text, &leap->issued_utc);
     }
-    else if (strcmp(key, "next") == 0 && event != TZINFO_JSON_NULL)
+    else if (strcmp(key, "next") == 0 && event == TZINFO_JSON_NULL)
     {
-        problem(response, TZINFO_PARSE_LEAP);
+        response->pending_seen |= LEAP_NEXT;
+    }
+    else if (strcmp(key, "next") == 0)
+    {
+        problem(response, TZINFO_PARSE_LEAP); // an array, say: neither null nor a change
     }
 }
 
@@ -422,7 +443,7 @@ static void commit_leap(TzinfoResponse *response)
     TzinfoLeap *leap = &response->leap;
     uint8_t seen = response->pending_seen;
 
-    if ((seen & (LEAP_FILE | LEAP_HASH)) != (LEAP_FILE | LEAP_HASH))
+    if ((seen & (LEAP_FILE | LEAP_HASH | LEAP_NEXT)) != (LEAP_FILE | LEAP_HASH | LEAP_NEXT))
     {
         problem(response, TZINFO_PARSE_LEAP);
         return;
@@ -515,6 +536,7 @@ static void on_json(void *context, const TzinfoJsonPath *path, TzinfoJsonEvent e
             const uint8_t both = LEAP_NEXT_UTC | LEAP_NEXT_DTAI;
 
             response->leap.have_next = (response->pending_seen & both) == both;
+            response->pending_seen |= LEAP_NEXT;
             if (!response->leap.have_next)
             {
                 problem(response, TZINFO_PARSE_LEAP);
@@ -560,7 +582,7 @@ static void on_json(void *context, const TzinfoJsonPath *path, TzinfoJsonEvent e
         if (path->depth == 3)
         {
             // Anything but an object here has read no fields: MISSING.
-            commit_entry(response, current, l[2].index);
+            commit_entry(response, current);
             memset(&response->pending, 0, sizeof(response->pending));
             response->pending_seen = 0;
         }
@@ -624,6 +646,14 @@ static TzinfoParseResult judge(TzinfoResponse *response)
     {
         return TZINFO_PARSE_ORDER;
     }
+    // The answer was made while its first state was in force, and before it was stale.
+    if (schedule->entries[0].utc_seconds > schedule->generated_utc ||
+        schedule->generated_utc >= schedule->horizon_end_utc ||
+        schedule->generated_utc >= schedule->refresh_utc ||
+        (response->have_changes && schedule->generated_utc >= schedule->entries[1].utc_seconds))
+    {
+        return TZINFO_PARSE_ORDER;
+    }
     if (response->dropped_utc != 0U)
     {
         schedule->horizon_end_utc = response->dropped_utc;
@@ -658,7 +688,7 @@ const char *tzinfo_parse_result_name(TzinfoParseResult result)
         case TZINFO_PARSE_VERSION: return "not version 1";
         case TZINFO_PARSE_MISSING: return "a field missing, or not of its type";
         case TZINFO_PARSE_RANGE: return "an offset out of range";
-        case TZINFO_PARSE_ORDER: return "changes out of order";
+        case TZINFO_PARSE_ORDER: return "times out of order";
         case TZINFO_PARSE_LEAP: return "leap object malformed";
         default: return "?";
     }

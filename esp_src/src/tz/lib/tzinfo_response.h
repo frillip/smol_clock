@@ -62,7 +62,7 @@ extern "C"
         TZINFO_PARSE_VERSION, // not version 1
         TZINFO_PARSE_MISSING, // a field missing, or not of its type
         TZINFO_PARSE_RANGE,   // an offset out of range
-        TZINFO_PARSE_ORDER,   // changes not ascending, or the horizon before the last
+        TZINFO_PARSE_ORDER,   // changes not ascending, or not around generated and the horizon
         TZINFO_PARSE_LEAP,    // the leap object malformed
     } TzinfoParseResult;
 

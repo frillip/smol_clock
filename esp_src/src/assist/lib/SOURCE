@@ -1,8 +1,8 @@
 # smol_assist's client_c, copied by tools/sync_common.py --smol-assist PATH.
 # Edit the originals in smol_assist, never these.
-smol_assist 1.2.0-dev a43d528a87c92f44be25299ac5daac4a97221d4a
-sha256 f5d676f5f2a7c2c127fddacd952e2f8324cedb20fc2faa249cc0428b25124dd1 assist_json.c
-sha256 a3cfacf379d4496b48afd883a6eb7349ada2afaf39999051ed34e4c343a5c755 assist_json.h
+smol_assist 1.2.0-dev f8a3110fff4872ced7ac143ce09863c2f7281dba
+sha256 94dff583fd66b506e9ca94d14de569cc230119245e7c78f6d81ff83207bab396 assist_json.c
+sha256 df15dee8131d2c43dce0b5e937fd3e7ffcd8725692896dad393f84e5f9b30d57 assist_json.h
 sha256 481da5d36706b26aaf84d5375028583d61c5ce523d72133d23ab7f1dffa7703d assist_store.c
 sha256 b9a224423d0eec63627fada170863f72b3511233412d37d32726b573b7e76c30 assist_store.h
 sha256 5fc1ba3e905fd52c93ee32aa5e2727537538848ce98e892ed42a1729169d6354 assist_plan.c

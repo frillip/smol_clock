@@ -431,6 +431,10 @@ static void test_failures(void)
     CHECK(tzinfo_update(&console));
     answer(500, troll);
     CHECK(!tzinfo_last_ok() && strcmp(tzinfo_schedule()->zone, "Europe/London") == 0);
+    // One without its changes to come: not a zone that has none.
+    CHECK(tzinfo_update(&console));
+    answer(200, replaced(london, "\"next\": [", "\"was\": ["));
+    CHECK(!tzinfo_last_ok() && tzinfo_schedule()->count == 9);
     // A good answer cut short.
     CHECK(tzinfo_update(&console));
     answer(200, london.substr(0, london.size() - 3));

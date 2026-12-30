@@ -28,8 +28,8 @@ extern "C"
         bool have_next;  // next_* hold an announced change
         int16_t dtai;    // TAI-UTC when the service answered
         int16_t next_dtai;
-        uint32_t next_utc; // the first UTC second of the new value: a midnight
-        uint32_t since_utc;
+        uint32_t next_utc;  // the first UTC second of the new value: a midnight
+        uint32_t since_utc; // dtai holds from here
         uint32_t issued_utc;
         uint32_t expires_utc;
     } TzinfoLeap;
@@ -42,7 +42,8 @@ extern "C"
         TZINFO_LEAP_INVALID,    // file_valid or hash_valid false
         TZINFO_LEAP_NO_VALUE,   // no dtai
         TZINFO_LEAP_EXPIRED,    // expires reached
-        TZINFO_LEAP_BAD_CHANGE, // next is not a step of 1
+        TZINFO_LEAP_BAD_CHANGE, // next is not a step of 1 at a later midnight
+        TZINFO_LEAP_NOT_YET,    // utc_now is before since_utc: an earlier value's time
     } TzinfoLeapUse;
 
     typedef struct
