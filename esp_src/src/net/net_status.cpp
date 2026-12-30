@@ -5,8 +5,8 @@
 #include <string.h>
 
 #include "../pic/pic_link.h"
+#include "../settings/ntp_settings.h"
 #include "../settings/user_prefs.h"
-#include "../timing/ntp.h"
 #include "../tz/tzinfo.h"
 #include "../version.h"
 #include "telnet.h"
@@ -37,7 +37,7 @@ static void build(SML_STAT_NET_PAYLOAD *net)
         net->rssi_dbm = (int8_t)WiFi.RSSI();
     }
     flags |= SML_NET_NTP_ENABLED;
-    if (ntp_is_synced())
+    if (ntp_is_synced(&clock_ntp))
     {
         flags |= SML_NET_NTP_SYNCED;
     }

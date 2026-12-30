@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "../timing/ntp.h"
+#include "../settings/ntp_settings.h"
 #include "../timing/temp_comp.h"
 
 #define PPS_SYNC_LIMIT_NS 1000000 // phase within which the edge marks its second
@@ -137,7 +137,7 @@ bool ntp_take_report(SML_TIME_NTP_PAYLOAD *payload)
 {
     NtpEdge edge;
 
-    if (!ntp_take_edge(&edge))
+    if (!ntp_take_edge(&clock_ntp, &edge))
     {
         return false;
     }

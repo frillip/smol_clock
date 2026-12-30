@@ -1,8 +1,8 @@
 #include "ntp_gnss.h"
 
 #include "../pic/pic_link.h"
+#include "../settings/ntp_settings.h"
 #include "../util/time_text.h"
-#include "ntp.h"
 #include "phase_stats.h"
 
 #include <string.h>
@@ -29,14 +29,14 @@ void ntp_gnss_service(void)
     last_edge_us = time.edge_local_us;
     if (time.source != SML_SOURCE_GNSS || time.lock_state != SML_LOCK_LOCKED ||
         !time.uncertainty_valid || time.uncertainty_ns > NTP_GNSS_MAX_NS ||
-        !ntp_is_synced() || !ntp_utc_at(time.edge_local_us, &ntp_utc_us))
+        !ntp_is_synced(&clock_ntp) || !ntp_utc_at(&clock_ntp, time.edge_local_us, &ntp_utc_us))
     {
         return;
     }
     latest_ns = (ntp_utc_us - time.edge_utc_us) * 1000;
     have_latest = true;
     phase_stats_add_tagged(&stats, (uint32_t)(time.edge_utc_us / 1000000), latest_ns,
-                           ntp_servers_in_use());
+                           ntp_servers_in_use(&clock_ntp));
 }
 
 
@@ -162,7 +162,7 @@ void ntp_gnss_print(Stream *output, bool verbose)
         output->printf("NTP vs GNSS: nothing yet (needs the PIC locked on GNSS)\n");
         return;
     }
-    if (!ntp_utc_now(&now_s))
+    if (!ntp_utc_now(&clock_ntp, &now_s))
     {
         now_s = stats.minute * 60U + 59U;
     }

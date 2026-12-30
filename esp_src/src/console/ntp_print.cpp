@@ -3,7 +3,7 @@
 #include <esp_timer.h>
 
 #include "../pic/ntp_report.h"
-#include "../timing/ntp.h"
+#include "../settings/ntp_settings.h"
 #include "../timing/pps_output.h"
 #include "../util/time_text.h"
 #include "console.h"
@@ -62,7 +62,7 @@ static void print_followed(Stream *output, const NtpStatus *ntp)
     NtpServerStatus server;
     char name[NTP_SERVER_TEXT];
 
-    ntp_server_status(ntp->followed, &server);
+    ntp_server_status(&clock_ntp, ntp->followed, &server);
     output->printf("%s, stratum %u", ntp_server_text(server.host, server.address, name),
                    ntp->clock.last.stratum);
 }
@@ -152,7 +152,7 @@ void ntp_print_sources(Stream *output, bool verbose)
     NtpStatus ntp;
     NtpServerStatus server;
 
-    ntp_status(&ntp);
+    ntp_status(&clock_ntp, &ntp);
     output->printf("  # %-24s %2s %6s %5s %6s %10s %10s", "Server", "St", "Poll", "Reach", "LastRx",
                    "Offset", "+/-");
     if (verbose)
@@ -164,7 +164,7 @@ void ntp_print_sources(Stream *output, bool verbose)
     {
         char age[TIME_AGE_TEXT];
 
-        if (!ntp_server_status(index, &server))
+        if (!ntp_server_status(&clock_ntp, index, &server))
         {
             if (verbose)
             {
@@ -229,7 +229,7 @@ void ntp_print_sources(Stream *output, bool verbose)
     ntp_print_stats(output);
     for (int index = 0; index <= NTP_SERVERS; index++)
     {
-        if (ntp_server_status(index, &server))
+        if (ntp_server_status(&clock_ntp, index, &server))
         {
             print_server_counts(output, index, &server);
         }
@@ -253,7 +253,7 @@ void ntp_print_stats(Stream *output)
     {
         char span[TIME_AGE_TEXT];
 
-        if (!ntp_server_status(index, &server) || !server.have_sample)
+        if (!ntp_server_status(&clock_ntp, index, &server) || !server.have_sample)
         {
             continue;
         }
@@ -403,7 +403,7 @@ void ntp_print_tracking(Stream *output)
 {
     NtpStatus ntp;
 
-    ntp_status(&ntp);
+    ntp_status(&clock_ntp, &ntp);
     print_tracking(output, &ntp);
 }
 
@@ -412,7 +412,7 @@ void ntp_print(Stream *output, bool verbose)
     const PpsOutputStats *pps = pps_output_stats();
     NtpStatus ntp;
 
-    ntp_status(&ntp);
+    ntp_status(&clock_ntp, &ntp);
     if (!verbose)
     {
         print_brief(output, &ntp);
@@ -444,7 +444,7 @@ void ntp_print_event(const char *text, void *context)
     uint32_t utc;
 
     (void)context;
-    if (ntp_utc_now(&utc))
+    if (ntp_utc_now(&clock_ntp, &utc))
     {
         uint32_t day_s = utc % 86400U;
 

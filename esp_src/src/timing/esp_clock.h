@@ -122,43 +122,66 @@ typedef struct
     EspClockSample last;          // the latest sample
 } EspClockStatus;
 
-void esp_clock_init(void);
+// The clock. Its fields are its own: esp_clock_status() is for the rest.
+typedef struct
+{
+    int64_t local_us;
+    int64_t offset_us;
+    int64_t delay_us;
+    int64_t server_us; // root delay / 2 + root dispersion
+} EspClockRaw;
+
+typedef struct
+{
+    int64_t anchor_local_us;
+    int64_t anchor_utc_us;
+    int64_t slew_start_us;
+    int64_t slew_duration_us;
+    int64_t step_local_us; // local time of the latest step
+    EspClockRaw window[ESP_CLOCK_WINDOW];
+    uint8_t window_count;
+    uint8_t window_next;
+    EspClockStatus status;
+    const NtpCompensation *compensation; // NULL for none
+} EspClock;
+
+void esp_clock_init(EspClock *clock);
 // What is added to the model from now on (ntp_compensation.h), NULL for nothing,
 // as at first. Before the clock is set: its phase would step the clock.
-void esp_clock_set_compensation(const NtpCompensation *compensation);
+void esp_clock_set_compensation(EspClock *clock, const NtpCompensation *compensation);
 // now_us: local time of the update. time_constant_us: how long a gentle
 // correction should take (the slew is never faster than ESP_CLOCK_GENTLE_PPM).
 // estimate: the caller's, or NULL. The sample is kept either way, for the
 // uncertainty and the fallback frequency.
-EspClockAction esp_clock_update(const EspClockSample *sample, int64_t now_us,
+EspClockAction esp_clock_update(EspClock *clock, const EspClockSample *sample, int64_t now_us,
                                 int64_t time_constant_us, const EspClockEstimate *estimate);
 
-bool esp_clock_is_valid(void);
+bool esp_clock_is_valid(const EspClock *clock);
 // Valid only while esp_clock_is_valid(). With the compensation, if any,
 // added: the clock's UTC.
-int64_t esp_clock_utc_us(int64_t local_us);
+int64_t esp_clock_utc_us(const EspClock *clock, int64_t local_us);
 // ... without it: the model alone, which the samples (given with the
 // compensation taken off, ntp.cpp) are judged against.
-int64_t esp_clock_model_utc_us(int64_t local_us);
+int64_t esp_clock_model_utc_us(const EspClock *clock, int64_t local_us);
 // The local time at which UTC reaches utc_us.
-int64_t esp_clock_local_us(int64_t utc_us);
-uint32_t esp_clock_uncertainty_ns(int64_t local_us);
+int64_t esp_clock_local_us(const EspClock *clock, int64_t utc_us);
+uint32_t esp_clock_uncertainty_ns(const EspClock *clock, int64_t local_us);
 // A step or fast slew is moving the clock at local_us (SML_NTP_CORRECTING).
-bool esp_clock_correcting(int64_t local_us);
+bool esp_clock_correcting(const EspClock *clock, int64_t local_us);
 // Local microseconds to add to 1 000 000 for one UTC second, Q16 (the PPS
 // uses it to run on while the loop is busy).
 // With the compensation's rate now.
-int32_t esp_clock_period_adjust_q16(void);
+int32_t esp_clock_period_adjust_q16(const EspClock *clock);
 
 // The drift allowed for since a sample, ppb (see above).
-int64_t esp_clock_drift_ppb(void);
+int64_t esp_clock_drift_ppb(const EspClock *clock);
 // Samples from now on come from another server: the frequency is kept, but
 // the window starts again, as raw offsets from two servers differ by their
 // paths' asymmetry and would read as a frequency error.
-void esp_clock_new_reference(void);
+void esp_clock_new_reference(EspClock *clock);
 // The samples the frequency window and the bound are taken from now.
-uint8_t esp_clock_window_samples(void);
+uint8_t esp_clock_window_samples(const EspClock *clock);
 
-const EspClockStatus *esp_clock_status(void);
+const EspClockStatus *esp_clock_status(const EspClock *clock);
 
 #endif // ESP_CLOCK_H

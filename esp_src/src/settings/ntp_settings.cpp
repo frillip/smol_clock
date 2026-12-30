@@ -4,7 +4,6 @@
 
 #include "../board.h"
 #include "../console/ntp_print.h"
-#include "../timing/ntp.h"
 #include "../timing/temp_comp.h"
 #include "user_prefs.h"
 
@@ -37,7 +36,7 @@ bool ntp_settings_init(void)
     temp_comp_init();
     temp_comp_restore(user_prefs_esp_tcomp.learnt_ppb_per_c, user_prefs_esp_tcomp.learnt_estimates);
     config_from_settings(&config);
-    return ntp_init(&config);
+    return ntp_init(&clock_ntp, &config);
 }
 
 bool ntp_settings_apply(void)
@@ -45,7 +44,7 @@ bool ntp_settings_apply(void)
     NtpConfig config;
 
     config_from_settings(&config);
-    return ntp_configure(&config);
+    return ntp_configure(&clock_ntp, &config);
 }
 
 static void keep_learnt(int64_t now)

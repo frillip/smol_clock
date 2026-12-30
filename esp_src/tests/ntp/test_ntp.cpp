@@ -4,6 +4,7 @@
  * bias. Which server is followed, the verdicts, the clock's error, and the
  * tables.
  */
+#include <new>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -18,11 +19,13 @@
 #include "../../src/timing/esp_clock.h"
 #include "../../src/console/ntp_print.h"
 #include "../../src/pic/ntp_report.h"
-#include "../../src/timing/ntp.h"
+#include "../../src/timing/ntp_state.h"
 #include "../../src/timing/ntp_client.h"
 #include "../../src/timing/ntp_packet.h"
 #include "../../src/timing/temp_comp.h"
 #include "../../src/timing/pps_output.h"
+
+SmolTimeClient clock_ntp; // as the sketch declares it
 
 static int failures, checks;
 #define CHECK(cond)                                          \
@@ -326,8 +329,8 @@ static void run_s(int seconds)
         fake_now_us += 1000000;
         fake_millis += 1000;
         ntp_settings_service(); // as loop() does
-        ntp_service(true);
-        ntp_service(true); // the result, taken
+        ntp_service(&clock_ntp, true);
+        ntp_service(&clock_ntp, true); // the result, taken
     }
 }
 
@@ -390,7 +393,7 @@ static std::string sources(void)
 // The clock's error now, us.
 static int64_t error_us(void)
 {
-    return esp_clock_utc_us(fake_now_us) - (fake_now_us + TRUTH_US);
+    return esp_clock_utc_us(&clock_ntp.clock, fake_now_us) - (fake_now_us + TRUTH_US);
 }
 
 
@@ -404,7 +407,7 @@ int main(void)
 {
     std::string table;
 
-    ntp_set_event_handler(ntp_print_event, NULL); // as setup() does
+    ntp_set_event_handler(&clock_ntp, ntp_print_event, NULL); // as setup() does
     user_prefs_set_string(user_prefs.fields.ntp.server, "s1.example");
     user_prefs.fields.ntp.interval = 1024;
     for (int n = 0; n < 10; n++)
@@ -417,7 +420,7 @@ int main(void)
     printf("One server sets the clock\n");
     ntp_settings_init();
     run_s(3);
-    CHECK(fake[1].polls == 1 && esp_clock_is_valid() && magnitude(error_us() - 300) < 10);
+    CHECK(fake[1].polls == 1 && esp_clock_is_valid(&clock_ntp.clock) && magnitude(error_us() - 300) < 10);
     CHECK(contains(console, "NTP: clock set from s1.example (192.0.2.1)"));
     table = sources();
     CHECK(contains(table, "* 1 s1.example") && contains(table, "192.0.2.1"));
@@ -447,7 +450,7 @@ int main(void)
     CHECK(contains(table, "* 1 s1.example") && contains(table, "? 2 s2.example") &&
           contains(table, "? 3 s3.example"));
     CHECK(!contains(console, "NTP: following s2") && !contains(console, "NTP: following s3"));
-    CHECK(!ntp_servers_disagree());
+    CHECK(!ntp_servers_disagree(&clock_ntp));
     // The first, and the first to agree, is followed; the three are
     // combined, equally weighted: (300 - 200 + 500) / 3.
     run_s(5000);
@@ -459,7 +462,7 @@ int main(void)
         CHECK(contains(out.out, "Combined:  3 servers"));
         // Steered by the servers' lines, the polls lengthening as the
         // lines grow, from the shortest after learning.
-        CHECK(contains(out.out, "the servers' lines") && esp_clock_status()->skew_ppb >= 0);
+        CHECK(contains(out.out, "the servers' lines") && esp_clock_status(&clock_ntp.clock)->skew_ppb >= 0);
         CHECK(contains(out.out, "Interval:  256 s") || contains(out.out, "Interval:  512 s"));
         out.out.clear();
         ntp_print_stats(&out);
@@ -479,12 +482,12 @@ int main(void)
     printf("  clock error %+lld us, combined from 2 at +300, -200\n", (long long)error_us());
     // Each sample is slewed in over two polls, so the clock is caught
     // part-way to it.
-    CHECK(!ntp_servers_disagree() && magnitude(error_us() - 50) < 75);
+    CHECK(!ntp_servers_disagree(&clock_ntp) && magnitude(error_us() - 50) < 75);
     CHECK(contains(console, "NTP: combining 1, 2\n"));
     // Events are led by the clock's UTC time of day, and the servers in use
     // are those combined.
     CHECK(contains(console, "Z NTP: combining 1, 2\n") && !contains(console, "--:--:--Z NTP: combining"));
-    CHECK(ntp_servers_in_use() == 0x06); // servers 1 and 2 (bit 0 is DHCP's)
+    CHECK(ntp_servers_in_use(&clock_ntp) == 0x06); // servers 1 and 2 (bit 0 is DHCP's)
     {
         Stream out;
         ntp_print(&out, false);
@@ -498,13 +501,13 @@ int main(void)
     }
 
     printf("The server followed goes quiet: the other that agrees takes over\n");
-    uint32_t changes_before = ntp_reference_changes();
+    uint32_t changes_before = ntp_reference_changes(&clock_ntp);
     fake[1].answers = false;
     console.clear();
     run_s(2100);
     // Another server followed: a change of reference (TIME-ESP), said in
     // ntp tracking.
-    CHECK(ntp_reference_changes() > changes_before);
+    CHECK(ntp_reference_changes(&clock_ntp) > changes_before);
     {
         Stream out;
         ntp_print_tracking(&out);
@@ -520,12 +523,12 @@ int main(void)
     // The clock follows s2 now, 200 us early, slewing gently.
     run_s(4000);
     CHECK(magnitude(error_us() + 200) < 100);
-    CHECK(esp_clock_status()->steps == 1);
+    CHECK(esp_clock_status(&clock_ntp.clock)->steps == 1);
 
     printf("Two left, disagreeing: keep the one in use, and say so\n");
     console.clear();
     run_s(2100);
-    CHECK(ntp_servers_disagree()); // since s1 went: said so then
+    CHECK(ntp_servers_disagree(&clock_ntp)); // since s1 went: said so then
     table = sources();
     CHECK(contains(table, "* 2 s2.example") && contains(table, "x 3 s3.example") &&
           contains(table, "Servers DISAGREE"));
@@ -543,7 +546,7 @@ int main(void)
     run_s(5);
     table = sources();
     // One sample: not selectable yet, so s2 is the only usable server.
-    CHECK(contains(table, "? 3 s4.example") && !ntp_servers_disagree());
+    CHECK(contains(table, "? 3 s4.example") && !ntp_servers_disagree(&clock_ntp));
     CHECK(contains(console, "NTP: servers agree"));
     user_prefs_set_string(user_prefs_ntp_server(1), "");
     run_s(2);
@@ -612,11 +615,11 @@ int main(void)
     user_prefs_ntp_dhcp = NTP_DHCP_PREFERRED;
     console.clear();
     run_s(600);
-    CHECK(contains(sources(), "* 0 dhcp") && ntp_servers_in_use() == 0x01);
+    CHECK(contains(sources(), "* 0 dhcp") && ntp_servers_in_use(&clock_ntp) == 0x01);
     CHECK(contains(console, "NTP: following dhcp (192.0.2.9)"));
     user_prefs_ntp_dhcp = NTP_DHCP_DISABLED;
     run_s(600);
-    CHECK(!contains(sources(), " 0 dhcp") && (ntp_servers_in_use() & 0x01) == 0);
+    CHECK(!contains(sources(), " 0 dhcp") && (ntp_servers_in_use(&clock_ntp) & 0x01) == 0);
     dhcp_offered = false;
 
     printf("ntp.asymmetry: every sample moved, the clock with them, the lines kept\n");
@@ -647,16 +650,16 @@ int main(void)
         before = error_us();
         CHECK(set_asymmetry(2000));
         run_s(6000);
-        changes = ntp_reference_changes();
+        changes = ntp_reference_changes(&clock_ntp);
         user_prefs_ntp_asymmetry_us = 0; // user_prefs_reset()
         run_s(1);
-        CHECK(ntp_reference_changes() == changes + 1);
+        CHECK(ntp_reference_changes(&clock_ntp) == changes + 1);
         run_s(9000);
         printf("  clock error %+lld us before, %+lld us after\n", (long long)before,
                (long long)error_us());
         CHECK(magnitude(error_us() - before) < 75);
-        changes = ntp_reference_changes();
-        CHECK(set_asymmetry(0) && ntp_reference_changes() == changes); // the same again
+        changes = ntp_reference_changes(&clock_ntp);
+        CHECK(set_asymmetry(0) && ntp_reference_changes(&clock_ntp) == changes); // the same again
     }
 
     printf("A configuration: names copied, out of range refused whole\n");
@@ -679,15 +682,54 @@ int main(void)
         memset(name, 'a', sizeof name);
         name[NTP_HOST_SIZE] = '\0';
         wanted.server[3] = name; // one too long; the rest NULL, no servers
-        CHECK(!ntp_configure(&wanted) && !ntp_init(&wanted));
+        CHECK(!ntp_configure(&clock_ntp, &wanted) && !ntp_init(&clock_ntp, &wanted));
         CHECK(contains(sources(), " 1 192.0.2.6")); // as it was
         snprintf(name, sizeof name, "192.0.2.6");
-        CHECK(ntp_configure(&wanted));
+        CHECK(ntp_configure(&clock_ntp, &wanted));
         memset(name, 'b', NTP_HOST_SIZE); // the caller's string, used for something else
-        ntp_service(true);
+        ntp_service(&clock_ntp, true);
         CHECK(contains(sources(), " 4 192.0.2.6") && !contains(sources(), " 1 "));
         run_s(6000); // the clock's own settings again
         CHECK(contains(sources(), " 1 192.0.2.6") && !contains(sources(), " 4 "));
+    }
+
+    printf("One client at a time, and started again from nothing\n");
+    {
+        SmolTimeClient *other = (SmolTimeClient *)malloc(sizeof(SmolTimeClient));
+        NtpConfig plain;
+        NtpStatus status;
+        std::vector<std::string> events;
+        const auto keep = [](const char *text, void *context)
+        { static_cast<std::vector<std::string> *>(context)->push_back(text); };
+
+        memset((void *)other, 0xA5, sizeof(*other));
+        new (other) SmolTimeClient; // as one on the heap, or a stack: not zeroed first
+        plain.server[0] = "192.0.2.6";
+        pps_pin = -2;
+        CHECK(!ntp_init(other, &plain)); // the clock's is started
+        ntp_service(other, true);        // ... so this one does nothing
+        CHECK(!other->started);
+        ntp_status(&clock_ntp, &status);
+        CHECK(status.valid && status.clock.updates != 0 && status.servers != 1);
+
+        ntp_set_event_handler(&clock_ntp, keep, &events);
+        CHECK(ntp_init(&clock_ntp, &plain));
+        ntp_status(&clock_ntp, &status);
+        CHECK(!status.valid && status.clock.updates == 0 && status.reference_changes == 0 &&
+              status.edges == 0 && status.servers == 1 && status.followed == -1);
+        for (int n = 0; n < 200; n++)
+        {
+            fake_now_us += 1000000;
+            fake_millis += 1000;
+            ntp_service(&clock_ntp, true);
+        }
+        CHECK(!events.empty()); // the handler set before is still there
+
+        ntp_set_event_handler(&clock_ntp, ntp_print_event, NULL);
+        ntp_settings_init(); // the clock's own again
+        run_s(6000);
+        console.clear();
+        free(other);
     }
 
     printf("The client alone: no PPS pin and no compensation unless given\n");
@@ -705,38 +747,38 @@ int main(void)
         // As if the board warmed 10 C: nothing to do with this client.
         temp_comp_configure(fake_now_us, true, -190);
         temp_comp_temperature(fake_now_us, 3000);
-        CHECK(ntp_init(&plain) && pps_pin == -2); // no pin touched
+        CHECK(ntp_init(&clock_ntp, &plain) && pps_pin == -2); // no pin touched
         for (int n = 0; n < 20000; n++)
         {
             fake_now_us += 1000000;
             fake_millis += 1000;
             temp_comp_temperature(fake_now_us, 4000);
-            ntp_service(true);
-            ntp_service(true);
+            ntp_service(&clock_ntp, true);
+            ntp_service(&clock_ntp, true);
         }
-        ntp_status(&status);
+        ntp_status(&clock_ntp, &status);
         printf("  clock error %+lld us\n", (long long)error_us());
         CHECK(temp_comp_rate_ppb() == 1900 && status.synced && magnitude(error_us() - fake[6].bias_us) < 30);
-        CHECK(esp_clock_utc_us(fake_now_us) == esp_clock_model_utc_us(fake_now_us));
+        CHECK(esp_clock_utc_us(&clock_ntp.clock, fake_now_us) == esp_clock_model_utc_us(&clock_ntp.clock, fake_now_us));
         CHECK(status.short_polls_s == 0 && status.short_polls_reason[0] == '\0');
-        CHECK(!ntp_take_edge(&edge) && status.edges == 0);
+        CHECK(!ntp_take_edge(&clock_ntp, &edge) && status.edges == 0);
 
         // A pin that cannot be used, or half a compensation: refused.
         plain.pps_pin = 34;
         pps_refused = true;
-        CHECK(!ntp_init(&plain) && pps_pin == 34);
+        CHECK(!ntp_init(&clock_ntp, &plain) && pps_pin == 34);
         pps_refused = false;
         plain.pps_pin = -1;
         half.rate_ppb = NULL;
         plain.compensation = &half;
-        CHECK(!ntp_init(&plain));
+        CHECK(!ntp_init(&clock_ntp, &plain));
         // One with nothing to learn and no wish for short polls will do.
         half = temp_comp_compensation;
         half.sample = NULL;
         half.longest_poll_s = NULL;
-        CHECK(ntp_init(&plain));
-        ntp_service(true);
-        ntp_service(true);
+        CHECK(ntp_init(&clock_ntp, &plain));
+        ntp_service(&clock_ntp, true);
+        ntp_service(&clock_ntp, true);
 
         ntp_settings_init(); // the clock's own again
         run_s(6000);
@@ -750,17 +792,17 @@ int main(void)
         const auto keep = [](const char *text, void *context)
         { static_cast<std::vector<std::string> *>(context)->push_back(text); };
 
-        ntp_set_event_handler(keep, &events);
+        ntp_set_event_handler(&clock_ntp, keep, &events);
         console.clear();
         user_prefs_set_string(user_prefs_ntp_server(2), name.c_str());
         run_s(20); // no such name: the poll fails
         CHECK(events.size() == 1 && events[0].find("poll of nnn") == 0 &&
               contains(events[0], "failed (DNS lookup failed)") && !contains(events[0], "\n"));
         CHECK(console.empty());
-        ntp_set_event_handler(NULL, NULL);
+        ntp_set_event_handler(&clock_ntp, NULL, NULL);
         run_s(100); // fails again, unheard
         CHECK(events.size() == 1 && console.empty());
-        ntp_set_event_handler(ntp_print_event, NULL);
+        ntp_set_event_handler(&clock_ntp, ntp_print_event, NULL);
         run_s(300);
         CHECK(contains(console, "Z NTP: poll of nnn") && console.back() == '\n');
         std::string longest(NTP_EVENT_TEXT - 1, 'x');
@@ -778,7 +820,7 @@ int main(void)
         std::string first, later;
 
         CHECK(set_asymmetry(3000)); // to have the clock slewing
-        ntp_resync();
+        ntp_resync(&clock_ntp);
         run_s(5);
         user_prefs_set_string(user_prefs_ntp_server(2), "s9.example");
         run_s(5);
@@ -836,7 +878,7 @@ int main(void)
     pool_lookups = 0;
     ntp_settings_init();
     run_s(3000);
-    CHECK(esp_clock_window_samples() == ESP_CLOCK_WINDOW);
+    CHECK(esp_clock_window_samples(&clock_ntp.clock) == ESP_CLOCK_WINDOW);
     fake[7].answers = false; // its first address, kept until it fails
     console.clear();
     run_s(400);
@@ -845,8 +887,8 @@ int main(void)
         ntp_print(&out, true);
         CHECK(pool_lookups == 2 && fake[8].polls > 0);
         CHECK(contains(out.out, "statistics restarted 1 times"));
-        printf("  window: %u samples after the new address's first\n", esp_clock_window_samples());
-        CHECK(esp_clock_window_samples() < ESP_CLOCK_WINDOW / 2);
+        printf("  window: %u samples after the new address's first\n", esp_clock_window_samples(&clock_ntp.clock));
+        CHECK(esp_clock_window_samples(&clock_ntp.clock) < ESP_CLOCK_WINDOW / 2);
     }
 
     printf("The same address under two numbers: the higher set aside, not polled\n");
@@ -861,7 +903,7 @@ int main(void)
         std::string table = sources();
         CHECK(contains(table, "= 2 s6.example") && contains(table, "192.0.2.6, as server 1\n"));
         CHECK(contains(console, "is the same address as server 1: not polled"));
-        CHECK(contains(table, "* 1 192.0.2.6") && (ntp_servers_in_use() & 0x04) == 0);
+        CHECK(contains(table, "* 1 192.0.2.6") && (ntp_servers_in_use(&clock_ntp) & 0x04) == 0);
     }
     uint32_t polls_6 = fake[6].polls;
     run_s(1280);
@@ -899,7 +941,7 @@ int main(void)
         fake[5].bias_us = 20000;
         pps_on = true;
         run_s(3000);
-        CHECK(ntp_servers_disagree());
+        CHECK(ntp_servers_disagree(&clock_ntp));
         // ntp pic off: each report taken, none handed over; on again, the
         // next is.
         CHECK(ntp_pic_report());
@@ -923,7 +965,7 @@ int main(void)
             CHECK((esp.flags & SML_ESP_FOLLOWING) != 0U && esp.followed == followed_now);
             CHECK((esp.flags & SML_ESP_DISAGREE) != 0U && (esp.flags & SML_ESP_FREQUENCY_VALID) != 0U);
             CHECK((esp.combined & (1U << followed_now)) != 0U && (esp.usable & 0x06U) == 0x06U);
-            CHECK(esp.reference_changes == (uint16_t)ntp_reference_changes() &&
+            CHECK(esp.reference_changes == (uint16_t)ntp_reference_changes(&clock_ntp) &&
                   esp.change_cause != SML_ESP_CHANGE_NONE && esp.reference_changed_utc != 0U);
             // Without temperature compensation, the crystal is the model's
             // frequency, as TIME-NTP's.
@@ -947,19 +989,19 @@ int main(void)
         printf("  slewing 6 ms: bound under the true error in %d of 1500 seconds\n", under);
         // Still the same one, too: its line's doubt meanwhile (its samples
         // contradict each other) is not taken for agreeing with the other.
-        CHECK(under == 0 && ntp_servers_disagree());
+        CHECK(under == 0 && ntp_servers_disagree(&clock_ntp));
         CHECK(contains(sources(), followed == 6 ? "* 1 " : "* 2 "));
         fake[followed].bias_us -= 6000;
         run_s(2000);
         // TIME-NTP's last update: the sample's own UTC, the true time then.
         CHECK(ntp_take_report(&report) &&
               report.last_update_utc ==
-                  (uint32_t)((esp_clock_status()->last_update_local_us + TRUTH_US +
+                  (uint32_t)((esp_clock_status(&clock_ntp.clock)->last_update_local_us + TRUTH_US +
                               fake[followed].bias_us) / 1000000));
         // Agreeing again: the bound back to the clock's own.
         fake[5].bias_us = 0;
         run_s(4000);
-        CHECK(!ntp_servers_disagree());
+        CHECK(!ntp_servers_disagree(&clock_ntp));
         CHECK(ntp_take_report(&report) && report.uncertainty_ns < 5000000U);
         printf("  agreeing: bound %.3f ms\n", report.uncertainty_ns / 1e6);
     }
@@ -972,18 +1014,18 @@ int main(void)
         ntp_settings_init();
         run_s(10);
         CHECK(ntp_take_report(&report) && report.lock_state == SML_LOCK_ACQUIRING);
-        CHECK(esp_clock_drift_ppb() == 50000); // no frequency yet
-        for (int waited = 0; waited < 1000 && esp_clock_status()->frequency_samples == 0; waited += 10)
+        CHECK(esp_clock_drift_ppb(&clock_ntp.clock) == 50000); // no frequency yet
+        for (int waited = 0; waited < 1000 && esp_clock_status(&clock_ntp.clock)->frequency_samples == 0; waited += 10)
         {
             run_s(10);
         }
         // A first estimate (the cap on a young line's skew: test_esp_clock).
-        CHECK(esp_clock_status()->frequency_samples != 0);
-        CHECK(esp_clock_drift_ppb() <= ESP_CLOCK_DRIFT_YOUNG_PPB);
+        CHECK(esp_clock_status(&clock_ntp.clock)->frequency_samples != 0);
+        CHECK(esp_clock_drift_ppb(&clock_ntp.clock) <= ESP_CLOCK_DRIFT_YOUNG_PPB);
         CHECK(ntp_take_report(&report) && report.lock_state == SML_LOCK_ACQUIRING);
         run_s(3000);
         CHECK(ntp_take_report(&report) && report.lock_state == SML_LOCK_LOCKED);
-        CHECK(esp_clock_drift_ppb() < 2000);
+        CHECK(esp_clock_drift_ppb(&clock_ntp.clock) < 2000);
         pps_on = false;
     }
 
@@ -1031,7 +1073,7 @@ int main(void)
         CHECK(contains(out.out, "REFUSED (DENY), not polled") && contains(out.out, "1 DENY or RSTR"));
         CHECK(contains(sources(), "? 2 s5.example"));
         fake[5].kiss = NULL;
-        ntp_resync();
+        ntp_resync(&clock_ntp);
         run_s(30);
         CHECK(fake[5].polls > at);
         out.out.clear();
@@ -1048,7 +1090,7 @@ int main(void)
         run_s(8000);
         CHECK(fake[6].polls - at_6 <= 1);
         fake[5].kiss = "RATE";
-        ntp_resync();
+        ntp_resync(&clock_ntp);
         run_s(30);
         fake[5].kiss = NULL;
         CHECK(contains(console, "s5.example asks to be polled less often (RATE): every "));
@@ -1074,7 +1116,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(2), "s6.example");
         pps_on = true;
         run_s(4000);
-        CHECK(ntp_servers_disagree());
+        CHECK(ntp_servers_disagree(&clock_ntp));
         CHECK(ntp_take_report(&report) && report.uncertainty_ns == UINT32_MAX &&
               (report.flags & SML_NTP_UNCERTAINTY_VALID) == 0 &&
               (report.flags & SML_NTP_TIME_VALID) != 0);
@@ -1204,7 +1246,7 @@ int main(void)
               contains(table, "192.0.2.6, same host as server 1\n"));
         CHECK(contains(console, "is the same host as server 1 (its replies match): not used"));
         CHECK(!contains(table, "= 3") && !contains(table, "= 1"));
-        CHECK((ntp_servers_in_use() & 0x04) == 0);
+        CHECK((ntp_servers_in_use(&clock_ntp) & 0x04) == 0);
         uint32_t polls_6 = fake[6].polls;
         run_s(7 * 3600);
         printf("  192.0.2.6 polled %u times in 7 h, as checks\n", fake[6].polls - polls_6);
@@ -1217,9 +1259,9 @@ int main(void)
         printf("  A resync and the network coming back: checks out of turn do not count\n");
         for (int n = 0; n < 4; n++)
         {
-            ntp_service(false);
+            ntp_service(&clock_ntp, false);
             run_s(30);
-            ntp_resync();
+            ntp_resync(&clock_ntp);
             run_s(30);
         }
         CHECK(contains(sources(), "= 2 s6.example") && !contains(console, "no longer taken"));
@@ -1269,7 +1311,7 @@ int main(void)
         CHECK(contains(sources(), "= 2 pool.example") &&
               contains(sources(), "192.0.2.7, same host as server 1\n"));
         console.clear();
-        ntp_service(false); // the network gone and back: names looked up again
+        ntp_service(&clock_ntp, false); // the network gone and back: names looked up again
         run_s(30);
         CHECK(contains(console, "server 2 is no longer taken for the same host as server 1: its "
                                 "name now gives another address"));
@@ -1284,7 +1326,7 @@ int main(void)
         CHECK(contains(sources(), "= 2 s9.example") &&
               contains(sources(), "192.0.2.9, same host as server 1\n"));
         console.clear();
-        ntp_service(false);
+        ntp_service(&clock_ntp, false);
         run_s(30);
         CHECK(contains(console, "server 2 is no longer taken for the same host as server 1: that "
                                 "one now has another address"));
@@ -1313,7 +1355,7 @@ int main(void)
         CHECK(contains(table, "192.0.2.6, same host as server 1\n") &&
               contains(table, "192.0.2.7, same host as server 1\n"));
         CHECK(!contains(table, "= 4") && !contains(table, "= 1"));
-        CHECK((ntp_servers_in_use() & 0x0C) == 0);
+        CHECK((ntp_servers_in_use(&clock_ntp) & 0x0C) == 0);
         user_prefs_set_string(user_prefs_ntp_server(2), "");
         user_prefs_set_string(user_prefs_ntp_server(3), "");
         run_s(5);
@@ -1340,7 +1382,7 @@ int main(void)
             snprintf(row, sizeof row, "192.0.2.%d, same host as server 0\n", n);
             CHECK(contains(table, row));
         }
-        CHECK(contains(table, "* 0 dhcp") && ntp_servers_in_use() == 0x01);
+        CHECK(contains(table, "* 0 dhcp") && ntp_servers_in_use(&clock_ntp) == 0x01);
         uint32_t polls_5_to_8 = fake[5].polls + fake[6].polls + fake[7].polls + fake[8].polls;
         run_s(7 * 3600);
         printf("  servers 1 to 4 polled %u times in 7 h, as checks\n",
@@ -1388,7 +1430,7 @@ int main(void)
 
         printf("  A setting changed during the lookup: its addresses not taken\n");
         lookup_hold = true;
-        ntp_service(false); // the network gone and back: looked up again
+        ntp_service(&clock_ntp, false); // the network gone and back: looked up again
         run_s(5);
         CHECK(lookup_pending);
         user_prefs_set_string(user_prefs.fields.ntp.server, "s6.example");
@@ -1422,7 +1464,7 @@ int main(void)
         user_prefs_set_string(user_prefs_ntp_server(3), "s4.example");
         ntp_settings_init();
         run_s(4000);
-        CHECK(contains(sources(), "* 1 s1.example") && !ntp_servers_split());
+        CHECK(contains(sources(), "* 1 s1.example") && !ntp_servers_split(&clock_ntp));
         // Its reference lost: it carries on, claiming as little error as before.
         fake[1].bias_us = -8000;
         console.clear();
@@ -1430,14 +1472,14 @@ int main(void)
         int64_t worst_before_us = 0;
         for (int second = 0; second < 4000; second++)
         {
-            bool split_before = ntp_servers_split(); // the report is built at the edge
+            bool split_before = ntp_servers_split(&clock_ntp); // the report is built at the edge
 
             run_s(1);
             if (!ntp_take_report(&report))
             {
                 continue;
             }
-            if (split_before && ntp_servers_split())
+            if (split_before && ntp_servers_split(&clock_ntp))
             {
                 reports++;
                 if (report.uncertainty_ns < (uint32_t)(magnitude(error_us()) * 1000))
@@ -1450,7 +1492,7 @@ int main(void)
                 int64_t short_us = magnitude(error_us()) - (int64_t)(report.uncertainty_ns / 1000U);
                 worst_before_us = short_us > worst_before_us ? short_us : worst_before_us;
             }
-            if (first_split < 0 && ntp_servers_split())
+            if (first_split < 0 && ntp_servers_split(&clock_ntp))
             {
                 first_split = second;
             }
@@ -1461,12 +1503,12 @@ int main(void)
         printf("  clock error %+lld us, bound %.3f ms; split for %d s, the bound under the error in %d\n",
                (long long)error_us(), report.uncertainty_ns / 1e6, reports, under);
         CHECK(contains(sources(), "* 1 s1.example")); // still followed: nothing chosen by it
-        CHECK(ntp_servers_split() && contains(console, "servers SPLIT: 3 others agree +"));
+        CHECK(ntp_servers_split(&clock_ntp) && contains(console, "servers SPLIT: 3 others agree +"));
         CHECK(reports > 1000 && under == 0);
         // Widened by the gap, not to every interval's edge (about 18 ms here).
         CHECK(report.uncertainty_ns < 12000000U);
         ntp_esp_report(&esp);
-        CHECK((esp.flags & SML_ESP_SPLIT) != 0U && (esp.flags & SML_ESP_DISAGREE) == 0U && !ntp_servers_disagree());
+        CHECK((esp.flags & SML_ESP_SPLIT) != 0U && (esp.flags & SML_ESP_DISAGREE) == 0U && !ntp_servers_disagree(&clock_ntp));
         {
             Stream out;
             ntp_print_sources(&out, false);
@@ -1479,7 +1521,7 @@ int main(void)
         fake[1].bias_us = 0;
         console.clear();
         run_s(4000);
-        CHECK(!ntp_servers_split() && contains(console, "servers no longer split"));
+        CHECK(!ntp_servers_split(&clock_ntp) && contains(console, "servers no longer split"));
         run_s(1);
         CHECK(ntp_take_report(&report));
         CHECK(report.uncertainty_ns < 5000000U);

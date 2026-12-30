@@ -335,16 +335,20 @@ bool ntp_settings_apply(void)
 }
 
 static bool ntp_known = true;
-void ntp_resync(void)
+void ntp_resync(SmolTimeClient *)
 {
     called("ntp-sync");
 }
-bool ntp_utc_now(uint32_t *utc_seconds)
+struct SmolTimeClient
+{
+};
+SmolTimeClient clock_ntp;
+bool ntp_utc_now(const SmolTimeClient *, uint32_t *utc_seconds)
 {
     *utc_seconds = 1800000000UL;
     return ntp_known;
 }
-bool ntp_utc_at(int64_t, int64_t *)
+bool ntp_utc_at(const SmolTimeClient *, int64_t, int64_t *)
 {
     return false;
 }

@@ -21,6 +21,13 @@
  * clock's own sample window (esp_clock_new_reference), which its
  * uncertainty, and its frequency before any server has a line, come from.
  *
+ * The client is a SmolTimeClient (ntp_state.h) that the sketch declares, static or
+ * global as it is about 11 KB, and passes to every call:
+ *
+ *   static SmolTimeClient client;
+ *   ntp_init(&client, &config);        // setup()
+ *   ntp_service(&client, network_up);  // loop()
+ *
  * It is configured by ntp_config.h's struct and says how it is in
  * ntp_status.h's: it reads no settings and prints nothing itself.
  *
@@ -49,6 +56,8 @@
 #include "ntp_config.h"
 #include "ntp_status.h"
 
+struct SmolTimeClient; // ntp_state.h
+
 // What happens in the client, a line of text for each event, no newline:
 // "following pool.example (192.0.2.10)". For a log or a console. Called from
 // within ntp_service() and the calls below, as it happens, so it should be
@@ -56,46 +65,47 @@
 // none, as at first. Set it before ntp_init() to miss nothing.
 #define NTP_EVENT_TEXT 224 // the longest, with the NUL: longer ones are cut
 typedef void (*NtpEventHandler)(const char *text, void *context);
-void ntp_set_event_handler(NtpEventHandler handler, void *context);
-// Starts the client. False, and nothing started, if config is out of range
-// (ntp_config.h), or its PPS pin cannot be used.
-bool ntp_init(const NtpConfig *config);
+void ntp_set_event_handler(SmolTimeClient *client, NtpEventHandler handler, void *context);
+// Starts the client, from nothing if it ran before. False, and nothing started, if
+// config is out of range (ntp_config.h), its PPS pin cannot be used, or another
+// client has been started: there is one PPS output and one task for the requests.
+bool ntp_init(SmolTimeClient *client, const NtpConfig *config);
 // A new configuration, in whole: only what differs from the one in force has
 // any effect, so it may be called with the same one at any time. A server
 // whose name changes starts again. A correction that changes moves the
 // samples kept with it, so the lines carry on. The PPS pin and the compensation
 // stay as they were at ntp_init(). False, and nothing changed, if out of range.
-bool ntp_configure(const NtpConfig *config);
-void ntp_service(bool network_up);
+bool ntp_configure(SmolTimeClient *client, const NtpConfig *config);
+void ntp_service(SmolTimeClient *client, bool network_up);
 // Poll now (ntp sync, SML_USER_ESP_NTP_SYNC).
-void ntp_resync(void);
+void ntp_resync(SmolTimeClient *client);
 
-bool ntp_is_valid(void);  // the clock has been set
-bool ntp_is_synced(void); // ... and recently updated
+bool ntp_is_valid(const SmolTimeClient *client);  // the clock has been set
+bool ntp_is_synced(const SmolTimeClient *client); // ... and recently updated
 // The servers steering the clock (those combined), bit n for server
 // n (0 DHCP's, 1 to 4 those set). 0 if none.
-uint8_t ntp_servers_in_use(void);
+uint8_t ntp_servers_in_use(const SmolTimeClient *client);
 // UTC now, whole seconds, if the clock is set.
-bool ntp_utc_now(uint32_t *utc_seconds);
+bool ntp_utc_now(const SmolTimeClient *client, uint32_t *utc_seconds);
 // UTC at a local time (esp_timer microseconds), if the clock is set.
-bool ntp_utc_at(int64_t local_us, int64_t *utc_us);
+bool ntp_utc_at(const SmolTimeClient *client, int64_t local_us, int64_t *utc_us);
 
 // Each ESP PPS edge once, with the clock as it was then: true if there has been
 // one since the last call. Never without a PPS pin.
-bool ntp_take_edge(NtpEdge *edge);
+bool ntp_take_edge(SmolTimeClient *client, NtpEdge *edge);
 // Changes to the clock's reference since start (NtpStatus reference_changes).
-uint32_t ntp_reference_changes(void);
+uint32_t ntp_reference_changes(const SmolTimeClient *client);
 
 // The usable servers have no majority (ntp_select.h): the clock follows
 // one the others do not vouch for.
-bool ntp_servers_disagree(void);
+bool ntp_servers_disagree(const SmolTimeClient *client);
 // A group of the other servers sits away from the one followed (ntp_split()).
-bool ntp_servers_split(void);
+bool ntp_servers_split(const SmolTimeClient *client);
 
 // The clock and the servers together, now.
-void ntp_status(NtpStatus *status);
+void ntp_status(const SmolTimeClient *client, NtpStatus *status);
 // One server's, 0 DHCP's, 1 to NTP_SERVERS those set. False if it is not
 // configured.
-bool ntp_server_status(int server, NtpServerStatus *status);
+bool ntp_server_status(const SmolTimeClient *client, int server, NtpServerStatus *status);
 
 #endif // NTP_H

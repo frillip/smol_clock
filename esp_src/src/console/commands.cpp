@@ -20,7 +20,6 @@
 #include "../settings/nvs_cache.h"
 #include "../settings/ntp_settings.h"
 #include "../settings/user_prefs.h"
-#include "../timing/ntp.h"
 #include "../timing/ntp_gnss.h"
 #include "../timing/temp_comp.h"
 #include "../tz/leap.h"
@@ -1014,7 +1013,7 @@ static void rtc_set(Stream *output, const Entry *entry, const Value *value)
         output->printf("rtc set: when? %s\n", entry->usage);
         return;
     }
-    if (value->choice == 0 && !ntp_utc_now(&utc_seconds)) // now
+    if (value->choice == 0 && !ntp_utc_now(&clock_ntp, &utc_seconds)) // now
     {
         output->printf("rtc set now: the ESP has no time yet\n");
         return;
@@ -1684,7 +1683,7 @@ static void ntp_sync(Stream *output, const Entry *entry, const Value *value)
     (void)entry;
     (void)value;
     output->printf("Polling NTP now\n");
-    ntp_resync();
+    ntp_resync(&clock_ntp);
 }
 
 static const Entry ntp_entries[] = {
@@ -2713,7 +2712,7 @@ uint16_t commands_from_pic(uint16_t command, uint32_t argument, uint16_t *detail
         case SML_USER_ESP_SAVE: user_prefs_save(); return SML_RESULT_ACK;
         case SML_USER_ESP_DEFAULTS: user_prefs_reset(); return SML_RESULT_ACK;
         case SML_USER_ESP_RESET: *restart = true; return SML_RESULT_ACK;
-        case SML_USER_ESP_NTP_SYNC: ntp_resync(); return SML_RESULT_ACK;
+        case SML_USER_ESP_NTP_SYNC: ntp_resync(&clock_ntp); return SML_RESULT_ACK;
         case SML_USER_ESP_TZ_REMOTE:
             if (argument > 1)
             {

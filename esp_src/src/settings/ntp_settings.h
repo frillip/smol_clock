@@ -9,6 +9,11 @@
 
 #include <stdbool.h>
 
+#include "../timing/ntp.h"
+
+// The clock's NTP client, declared in the sketch.
+extern SmolTimeClient clock_ntp;
+
 // Starts the temperature compensation, from what was learnt before, and the NTP
 // client (ntp_init) on the settings as they are.
 bool ntp_settings_init(void);

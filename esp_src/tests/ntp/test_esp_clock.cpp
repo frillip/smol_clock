@@ -14,6 +14,7 @@
 #include "../../src/timing/esp_clock.h"
 #include "../../src/timing/lib/smol_time_line.h"
 
+static EspClock esp_clock;
 static int failures, checks;
 #define CHECK(cond)                                          \
     do                                                       \
@@ -79,7 +80,7 @@ static Result run(const Scenario *s, bool lines, unsigned seed)
     Result result = {0.0, 0.0, 0.0, 0, 0.0};
 
     srand(seed);
-    esp_clock_init();
+    esp_clock_init(&esp_clock);
     smol_time_line_reset(&line);
     smol_time_line_set_least_span(&line, s->compensated ? COMPENSATED_SPAN_S : 0U);
     for (local = 1; local <= 86400; local++)
@@ -126,12 +127,12 @@ static Result run(const Scenario *s, bool lines, unsigned seed)
                 estimate.frequency_known = smol_time_line_samples(&line) > 0;
                 estimate.frequency_ppb = (int32_t)llround(smol_time_line_frequency_ppb(&line));
                 estimate.skew_ppb = (int32_t)llround(smol_time_line_frequency_bound_ppb(&line));
-                (void)esp_clock_update(&sample, sample.local_us, 2LL * s->interval_s * 1000000,
-                                       esp_clock_is_valid() ? &estimate : NULL);
+                (void)esp_clock_update(&esp_clock, &sample, sample.local_us, 2LL * s->interval_s * 1000000,
+                                       esp_clock_is_valid(&esp_clock) ? &estimate : NULL);
             }
             else
             {
-                (void)esp_clock_update(&sample, sample.local_us, 2LL * s->interval_s * 1000000,
+                (void)esp_clock_update(&esp_clock, &sample, sample.local_us, 2LL * s->interval_s * 1000000,
                                        NULL);
             }
             polls++;
@@ -141,8 +142,8 @@ static Result run(const Scenario *s, bool lines, unsigned seed)
         if (local > 3600)
         {
             int64_t now = local * 1000000LL;
-            double error = (double)(esp_clock_utc_us(now) - now - EPOCH_US) - truth;
-            double bound = esp_clock_uncertainty_ns(now) / 1000.0;
+            double error = (double)(esp_clock_utc_us(&esp_clock, now) - now - EPOCH_US) - truth;
+            double bound = esp_clock_uncertainty_ns(&esp_clock, now) / 1000.0;
 
             seconds++;
             squares += error * error;
@@ -229,22 +230,22 @@ int main(void)
         EspClockSample sample = {};
         EspClockEstimate estimate = {};
 
-        esp_clock_init();
+        esp_clock_init(&esp_clock);
         sample.local_us = 1000000;
         sample.offset_us = 1000;
         sample.delay_us = 2000;
-        esp_clock_update(&sample, sample.local_us, 256000000, NULL);
-        CHECK(esp_clock_drift_ppb() == 50000); // no frequency yet
+        esp_clock_update(&esp_clock, &sample, sample.local_us, 256000000, NULL);
+        CHECK(esp_clock_drift_ppb(&esp_clock) == 50000); // no frequency yet
         estimate.offset_us = 1000;
         estimate.frequency_known = true;
         estimate.skew_ppb = 600000; // three samples: Student's t on one degree of freedom
         sample.local_us = 65000000;
-        esp_clock_update(&sample, sample.local_us, 256000000, &estimate);
-        CHECK(esp_clock_drift_ppb() == ESP_CLOCK_DRIFT_YOUNG_PPB);
+        esp_clock_update(&esp_clock, &sample, sample.local_us, 256000000, &estimate);
+        CHECK(esp_clock_drift_ppb(&esp_clock) == ESP_CLOCK_DRIFT_YOUNG_PPB);
         estimate.skew_ppb = 300; // a full line
         sample.local_us = 129000000;
-        esp_clock_update(&sample, sample.local_us, 256000000, &estimate);
-        CHECK(esp_clock_drift_ppb() == 300 + ESP_CLOCK_DRIFT_FLOOR_PPB);
+        esp_clock_update(&esp_clock, &sample, sample.local_us, 256000000, &estimate);
+        CHECK(esp_clock_drift_ppb(&esp_clock) == 300 + ESP_CLOCK_DRIFT_FLOOR_PPB);
     }
 
     printf("Drift allowance, window fits: up to the crystal's tolerance below six samples\n");
@@ -256,28 +257,28 @@ int main(void)
         int64_t young = -1;
         int64_t grown = -1;
 
-        esp_clock_init();
+        esp_clock_init(&esp_clock);
         for (int index = 0; index < 8; index++)
         {
             sample.local_us = 1000000 + index * 64000000LL;
             sample.offset_us = 1000 + lopsided_us[index];
             sample.delay_us = 2000;
-            esp_clock_update(&sample, sample.local_us, 256000000, NULL);
-            const EspClockStatus *status = esp_clock_status();
+            esp_clock_update(&esp_clock, &sample, sample.local_us, 256000000, NULL);
+            const EspClockStatus *status = esp_clock_status(&esp_clock);
             if (status->frequency_samples >= 2 && status->frequency_used < ESP_CLOCK_YOUNG_SAMPLES &&
                 young < 0)
             {
-                young = esp_clock_drift_ppb();
+                young = esp_clock_drift_ppb(&esp_clock);
                 printf("  %u samples: 3 x SE + floor %lld ppb\n", status->frequency_used,
                        (long long)young);
             }
             if (status->frequency_used >= ESP_CLOCK_YOUNG_SAMPLES)
             {
-                grown = esp_clock_drift_ppb();
+                grown = esp_clock_drift_ppb(&esp_clock);
             }
         }
         CHECK(young > ESP_CLOCK_DRIFT_MAX_PPB && young <= ESP_CLOCK_DRIFT_YOUNG_PPB);
-        printf("  %u samples: %lld ppb\n", esp_clock_status()->frequency_used, (long long)grown);
+        printf("  %u samples: %lld ppb\n", esp_clock_status(&esp_clock)->frequency_used, (long long)grown);
         CHECK(grown > 0 && grown <= ESP_CLOCK_DRIFT_MAX_PPB);
     }
     printf("%d checks, %d failures\n", checks, failures);
