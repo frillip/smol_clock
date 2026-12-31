@@ -29,7 +29,7 @@ ASSIST_O := assist_json.o assist_store.o assist_plan.o assist_orbits.o assist_se
 	$(CC) $(CFLAGS) -I $(LIB) -c -o $@ $<
 
 test_assist_glue: test_assist_glue.cpp $(SRC)/assist.cpp $(SRC)/assist.h $(ASSIST_O) stubs/Arduino.h
-	$(CXX) $(CXXFLAGS) -I stubs -I $(LIB) -I ../../libraries/SmolTime/src -o $@ test_assist_glue.cpp $(SRC)/assist.cpp $(ASSIST_O)
+	$(CXX) $(CXXFLAGS) -I stubs -I $(LIB) -I ../../libraries/SmolTime/src -I ../../libraries/SmolTzinfo/src -o $@ test_assist_glue.cpp $(SRC)/assist.cpp $(ASSIST_O)
 
 clean:
 	rm -f test_assist test_assist_glue *.o

@@ -5,7 +5,7 @@ SAN := -fsanitize=address,undefined -fno-omit-frame-pointer
 CXXFLAGS ?= -std=gnu++17 -O1 -g -Wall -Wextra $(SAN)
 CFLAGS ?= -std=c99 -O1 -g -Wall -Wextra $(SAN)
 SRC := ../../src
-INCLUDES := -I stubs -I $(SRC)/pic/sml -I ../../libraries/SmolTime/src
+INCLUDES := -I stubs -I $(SRC)/pic/sml -I ../../libraries/SmolTime/src -I ../../libraries/SmolTzinfo/src
 
 test: test_commands
 	python3 ../../../tools/sync_common.py --check # the copies of shared files, as the originals

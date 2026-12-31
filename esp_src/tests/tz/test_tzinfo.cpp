@@ -2,7 +2,7 @@
  * src/tz/tzinfo.cpp and leap.cpp on the host: what is asked for, what an
  * answer changes, what is cached and read back, and what the PIC is sent.
  * The network task, the PIC link, the settings and NVS are stand-ins; the
- * client core (src/tz/lib) is the real one.
+ * SmolTzinfo library is the real one.
  */
 #include <stdlib.h>
 #include <string.h>

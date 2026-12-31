@@ -53,6 +53,7 @@ SUITES = [
     ("esp-settings", "esp_src/tests/settings", ["make", "test"]),
     ("esp-tz", "esp_src/tests/tz", ["make", "test"]),
     ("smol-assist", "esp_src/libraries/SmolAssist/tests", ["make", "test"]),
+    ("smol-tzinfo", "esp_src/libraries/SmolTzinfo/tests", ["make", "test"]),
     ("smol-time", "esp_src/libraries/SmolTime/tests", ["make", "test"]),
     # Every dsPIC source through host gcc against the real XC16 headers; 77
     # (SKIPPED) where they are not installed.

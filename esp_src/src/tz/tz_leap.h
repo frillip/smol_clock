@@ -3,7 +3,7 @@
  * between them and the PIC's GNSS receiver. Portable (no Arduino), so the
  * host tests can run it.
  *
- * TRUST: the server's data is used only as lib/tzinfo_leap.h allows (its
+ * TRUST: the server's data is used only as SmolTzinfo's tzinfo_leap.h allows (its
  * file valid, its hash right, its expiry ahead of the ESP's clock), and only
  * when the GNSS receiver has given nothing: GNSS is the clock's own
  * reference, the server a fallback.
@@ -14,12 +14,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <SmolTzinfo.h>
+
 extern "C"
 {
 #include "../pic/sml/sml_proto.h"
 }
-
-#include "lib/tzinfo_leap.h"
 
 // The server's data as TIME-LEAP at utc_now; zeroed unless TZINFO_LEAP_USABLE.
 TzinfoLeapUse tz_leap_payload(const TzinfoLeap *leap, uint32_t utc_now,

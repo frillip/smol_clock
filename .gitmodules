@@ -13,3 +13,6 @@
 [submodule "esp_src/libraries/SmolAssist"]
 	path = esp_src/libraries/SmolAssist
 	url = https://github.com/frillip/smol_assist.git
+[submodule "esp_src/libraries/SmolTzinfo"]
+	path = esp_src/libraries/SmolTzinfo
+	url = https://github.com/frillip/smol_tzinfo.git

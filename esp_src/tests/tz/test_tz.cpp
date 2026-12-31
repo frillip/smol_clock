@@ -1,8 +1,8 @@
 /*
- * What the clock adds to SmolTzinfo's client_c (src/tz/lib): the schedule
+ * What the clock adds to the SmolTzinfo library: the schedule
  * as SML-TZ-STATE (src/tz/tz_state.cpp), and the server's leap seconds as
- * SML-TIME-LEAP and against the receiver's (src/tz/tz_leap.cpp). The core's
- * own tests, the parser's among them, are in SmolTzinfo.
+ * SML-TIME-LEAP and against the receiver's (src/tz/tz_leap.cpp). The
+ * library's own tests, the parser's among them, are with it.
  */
 #include <stdio.h>
 #include <string.h>

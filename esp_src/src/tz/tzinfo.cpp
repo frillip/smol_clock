@@ -15,7 +15,6 @@
 #include "../timing/esp_time.h"
 #include "../util/time_text.h"
 #include "../version.h"
-#include "lib/tzinfo_request.h"
 #include "tz_state.h"
 
 #define FIRST_FIX_WAIT_MS 60000U
@@ -374,7 +373,7 @@ static void load(Stream *output)
     store.end();
     if (have_leap)
     {
-        tz.leap = leap; // used only if still valid and unexpired (lib/tzinfo_leap.h)
+        tz.leap = leap; // used only if still valid and unexpired (tzinfo_leap.h)
     }
 }
 
