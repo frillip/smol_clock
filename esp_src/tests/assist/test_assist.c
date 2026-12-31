@@ -7,11 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <SmolAssist.h>
+
 #include "../../src/assist/assist_orbits.h"
 #include "../../src/assist/assist_session.h"
-#include "../../src/assist/lib/assist_json.h"
-#include "../../src/assist/lib/assist_plan.h"
-#include "../../src/assist/lib/assist_store.h"
 
 static int checks;
 static int failures;

@@ -5,10 +5,9 @@
   sync_common.py --check   change nothing; exit 1, listing them, if any differ
   sync_common.py --fix     as with no option, then any copy git holds as a
                            symbolic link staged again as a plain file
-  --smol-assist PATH       also SmolAssist's client_c, from a checkout at
-                           PATH (or $SMOL_ASSIST): copied, with the version
+  --smol-tzinfo PATH       also SmolTzinfo's client_c, from a checkout at
+                           PATH (or $SMOL_TZINFO): copied, with the version
                            and commit recorded; with --check, compared
-  --smol-tzinfo PATH       the same for SmolTzinfo's (or $SMOL_TZINFO)
 
 The Arduino build compiles only what is inside the sketch, so the ESP keeps
 copies of the SML codec and the bootloader's layout from common/, and the
@@ -17,13 +16,13 @@ files, not symbolic links, so a checkout works anywhere (Windows included)
 without special settings. Edit the originals, then run this; the ESP's host
 tests run --check, so a copy left behind fails them.
 
-The portable cores of two clients live in the repositories of the services
-they ask: SmolAssist's client_c, copied to esp_src/src/assist/lib/, and
-SmolTzinfo's, to esp_src/src/tz/lib/. Each is refreshed only when a checkout
-is named. SOURCE beside them records where the copies came from and each
-file's SHA-256: without a checkout, --check compares the copies with those, so
-a copy edited here (instead of in its own repository) fails the tests.
-SmolTime needs none of this: it is a submodule, esp_src/libraries/SmolTime.
+The portable core of the time zone client lives in its service's repository:
+SmolTzinfo's client_c, copied to esp_src/src/tz/lib/. It is refreshed only
+when a checkout is named. SOURCE beside it records where the copies came from
+and each file's SHA-256: without a checkout, --check compares the copies with
+those, so a copy edited here (instead of in its own repository) fails the
+tests. SmolTime and SmolAssist need none of this: they are submodules, in
+esp_src/libraries/.
 
 A copy git still holds as a symbolic link (mode 120000) is reported. On
 Windows, with core.symlinks false, git keeps that mode whenever such a file
@@ -72,8 +71,6 @@ class ClientC:
 
 
 CLIENT_CS = [
-    ClientC("smol_assist", "esp_src/src/assist/lib", "assist_store.h", "ASSIST_CLIENT_C_VERSION",
-            ["assist_json", "assist_store", "assist_plan"]),
     ClientC("smol_tzinfo", "esp_src/src/tz/lib", "tzinfo_schedule.h", "TZINFO_CLIENT_C_VERSION",
             ["tzinfo_json", "tzinfo_schedule", "tzinfo_leap", "tzinfo_response", "tzinfo_request"]),
 ]

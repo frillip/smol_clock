@@ -2,8 +2,9 @@
 
 #include <string.h>
 
+#include <SmolAssist.h>
+
 #include "../pic/sml/sml_proto.h"
-#include "lib/assist_plan.h"
 
 _Static_assert(SML_CMD_ASSIST_HEADER_BYTES == 12U, "CMD-ASSIST's header");
 

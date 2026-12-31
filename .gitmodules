@@ -10,3 +10,6 @@
 [submodule "esp_src/libraries/SmolTime"]
 	path = esp_src/libraries/SmolTime
 	url = https://github.com/frillip/smol_time.git
+[submodule "esp_src/libraries/SmolAssist"]
+	path = esp_src/libraries/SmolAssist
+	url = https://github.com/frillip/smol_assist.git

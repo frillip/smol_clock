@@ -4,12 +4,12 @@
 #include <string.h>
 #include <time.h>
 
+#include <SmolAssist.h>
+
 extern "C"
 {
 #include "assist_orbits.h"
 #include "assist_session.h"
-#include "lib/assist_plan.h"
-#include "lib/assist_store.h"
 }
 
 #include "../console/console.h"
