@@ -52,6 +52,7 @@ SUITES = [
     ("esp-pic-update", "esp_src/tests/pic_update", ["make", "test"]),
     ("esp-settings", "esp_src/tests/settings", ["make", "test"]),
     ("esp-tz", "esp_src/tests/tz", ["make", "test"]),
+    ("esp-updater", "esp_src/tests/updater", ["make", "test"]),
     ("smol-assist", "esp_src/libraries/SmolAssist/tests", ["make", "test"]),
     ("smol-tzinfo", "esp_src/libraries/SmolTzinfo/tests", ["make", "test"]),
     ("smol-time", "esp_src/libraries/SmolTime/tests", ["make", "test"]),

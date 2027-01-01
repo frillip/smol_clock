@@ -148,7 +148,7 @@ The PIC's application goes in through its bootloader: the ESP stages the file in
 
 The PIC's bootloader (its SPL) is updated through the running application, which has to have run for a minute first. The new SPL is written, started, made to erase, write and commit a test page, and confirmed once the application has run 10 s after it. A new SPL that does not come up or fails its test is rejected, the PIC carries on without it, and the ESP puts the previous one back by itself. The automatic update and `update install` do the SPL first, then the application. The ESP also asks the PIC about its SPL after each restart and hourly: one missing, rejected, or left unconfirmed by a cut-short update is installed again from the staged files by itself.
 
-Automatic updates are enabled by default. The ESP checks once a day in a chosen local hour, defaulting to 04:00, and installs whatever is due as `update install` does: the PIC's SPL, then its application, then the ESP's own image, restarting. Each clock has its own time within the hour, worked out from its ID, so that clocks do not all call on the update, time zone and NTP servers at once. `update` shows it. An ESP that starts within the hour after that time skips that day's check, in case it has just installed the update. The daily time zone lookup keeps out of the way, from 5 minutes before the update to 5 minutes after. `update auto 4` turns it on for that hour, save changes with `save`. They can be disabled with `update auto off`. On the tubes, the menu's `UPd` section turns them on or off (`AUtO`), checks now (`ChEC`, which installs what is due while they are on) and, while they are off, installs what a check found (`inSt`).
+Automatic updates are enabled by default. The ESP checks once a day in a chosen local hour, defaulting to 04:00, and installs whatever is due as `update install` does: the PIC's SPL, then its application, then the ESP's own image, restarting. Each clock has its own time within the hour, worked out from its ID, so that clocks do not all call on the update, time zone and NTP servers at once. `update` shows it. An ESP that starts within the hour after that time skips that day's check, in case it has just installed the update. A download that fails is tried again after a minute, three times in all, and an automatic update that still missed something starts again an hour later, once. `update -v` shows the last download that failed, and why. The daily time zone lookup keeps out of the way, from 5 minutes before the update to 5 minutes after. `update auto 4` turns it on for that hour, save changes with `save`. They can be disabled with `update auto off`. On the tubes, the menu's `UPd` section turns them on or off (`AUtO`), checks now (`ChEC`, which installs what is due while they are on) and, while they are off, installs what a check found (`inSt`).
 
 ## Remote timezone information
 
@@ -219,6 +219,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | --- | --- |
 | Enter on an empty line | A brief status: time, sources, NTP, time zone and links (everything with `verbose on`) |
 | `status [-v]` | The same, `-v` prints everything |
+| `clear` | Clears and resets the terminal window it is typed in, scrollback too. The Arduino IDE's serial monitor is not a terminal and ignores it |
 | `help [command]` | The commands, or what one takes |
 | `save` | Save the settings of both chips |
 | `defaults` | The default settings on both chips, in force but not saved |
@@ -300,7 +301,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | `telnet port <n>` | The port, 1–65535 |
 | `telnet login <password>` | Log this Telnet connection in, so it can change things |
 | `telnet passwd <password>\|new` | Set the Telnet password, 4–64 characters (stored hashed), or have the clock make a new one (shown on the USB console) |
-| `update [-v]` | The running version, the staged files (`-v` the SPL's too), the update server and the automatic update setting |
+| `update [-v]` | The running version, the staged files (`-v` the SPL's too, and the last download that failed), the update server and the automatic update setting |
 | `update check` | What is offered for the ESP and the PIC. Also stages the PIC's application and SPL offered if no slot holds them |
 | `update install` | `update check`, then everything due in one go: the PIC's SPL, then its application, from the staged files, then the ESP's (restarting at once) |
 | `update esp [force]` | The ESP's image if newer (finished by `esp reset`). `force` installs whatever version is offered and restarts |

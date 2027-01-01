@@ -249,6 +249,10 @@ void updater_pic(Stream *, bool force)
 {
     called(force ? "update-pic-force" : "update-pic");
 }
+void updater_print_downloads(Stream *, bool verbose)
+{
+    called(verbose ? "downloads-verbose" : "downloads");
+}
 bool updater_is_available(void)
 {
     return false;
@@ -1236,9 +1240,9 @@ static void test_esp(void)
     out = run("update erase");
     CHECK(calls.empty() && contains(out, "pic, spl or all"));
     run("update");
-    CHECK(calls == "staged ");
+    CHECK(calls == "staged downloads ");
     run("update -v");
-    CHECK(calls == "staged-verbose ");
+    CHECK(calls == "staged-verbose downloads-verbose ");
     run("update pic");
     CHECK(calls == "update-pic ");
     run("update pic force");
@@ -1453,6 +1457,7 @@ static void test_grammar(void)
     std::string out;
 
     printf("Grammar and help\n");
+    CHECK(run("clear") == "\033c\033[3J");
     out = run("frobnicate");
     CHECK(contains(out, "Unknown command 'frobnicate'"));
     out = run("tz frobnicate");
@@ -1777,6 +1782,7 @@ static void test_telnet_login(void)
     telnet_logged_in = false;
     out = run_telnet("telnet login smolclock");
     CHECK(contains(out, "no password yet") && !telnet_logged_in && telnet_auth_failures() == 0);
+    CHECK(contains(run_telnet("clear"), "\033c\033[3J"));
     {
         // Telnet starting makes one, once: Crockford base32, shown grouped.
         char made[TELNET_MADE_TEXT];

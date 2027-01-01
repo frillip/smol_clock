@@ -13,6 +13,7 @@
 #include "../pic/pic_store.h"
 #include "../settings/user_prefs.h"
 #include "../timing/esp_time.h"
+#include "../util/time_text.h"
 #include "../version.h"
 #include "app_image.h"
 #include "app_image_logic.h"
@@ -45,6 +46,13 @@ enum
 
 #define HTTP_TIMEOUT_MS       15000U
 #define DOWNLOAD_IDLE_MS      30000U
+
+// A download that failed: tried again after a minute, this often in all, in
+// the same operation. An unattended update that still misses something then
+// starts again from the manifest an hour later, once (then the next day).
+#define DOWNLOAD_TRIES   3U
+#define DOWNLOAD_WAIT_MS 60000UL
+#define LATER_MS         3600000UL
 
 typedef bool (*Sink)(void *context, const uint8_t *data, size_t length);
 
@@ -118,6 +126,55 @@ static bool resume_take(ResumeRecord *record)
     resume_clear();
     return found;
 }
+
+// The latest download that failed, in NVS, kept over restarts: the console's
+// own account of it is gone by the morning (updater_print_downloads()).
+#define FAILURE_KEY    "failure"
+#define FAILURE_FORMAT 1U
+
+typedef struct
+{
+    uint8_t format;
+    uint8_t attempt; // of DOWNLOAD_TRIES, 0 if none of them
+    bool recovered;  // downloaded since
+    char what[24];   // "PIC 0.7.5"
+    uint32_t utc;    // 0: not known
+    char reason[192];
+} FailureRecord;
+
+static FailureRecord failure;
+static bool failure_read;
+
+static void failure_load(void)
+{
+    Preferences store;
+
+    if (failure_read)
+    {
+        return;
+    }
+    failure_read = true;
+    store.begin(RESUME_NAMESPACE, true);
+    if (store.getBytesLength(FAILURE_KEY) != sizeof(failure) ||
+        store.getBytes(FAILURE_KEY, &failure, sizeof(failure)) != sizeof(failure) ||
+        failure.format != FAILURE_FORMAT)
+    {
+        memset(&failure, 0, sizeof(failure));
+    }
+    store.end();
+}
+
+
+static void failure_save(void)
+{
+    Preferences store;
+
+    store.begin(RESUME_NAMESPACE, false);
+    store.putBytes(FAILURE_KEY, &failure, sizeof(failure));
+    store.end();
+}
+
+
 static bool resume_read;
 static bool resuming; // after the restart, until the PIC's updates start
 static uint8_t resume_tries;
@@ -132,6 +189,8 @@ static uint32_t pic_offered;
 static uint32_t spl_offered;
 static bool day_known;
 static uint32_t checked_day; // day number of the last automatic check (update_time_due)
+static bool later_pending;   // an unattended update to start again at later_ms + LATER_MS
+static uint32_t later_ms;
 static char last_address[48]; // the server the latest request connected to
 static char last_failure[64]; // why it failed, if it did
 static NetTiming last_timing; // the latest request's parts, timed (net_connect.h)
@@ -284,6 +343,11 @@ typedef struct
     int percent;           // of the download, last said
     bool clock_wait;       // the manifest's request waits for the clock (below)
     uint32_t clock_wait_ms;
+    uint8_t tries;         // of the download under way, failed
+    bool retry_wait;       // ... and waiting to be tried again
+    uint32_t retry_ms;
+    bool unattended;       // nobody asked: the daily check, or after an ESP update's restart
+    bool later;            // ... an hour after one that missed something
 } Op;
 
 // An operation's first request waits this long at most for the clock to be
@@ -363,6 +427,126 @@ static int download_result(const NetResult *done)
     sha256_finish(&download->sha, digest);
     return memcmp(digest, download->expected, SHA256_BYTES) == 0 ? RESULT_UPDATE_OK
                                                                 : RESULT_SHA256;
+}
+
+
+// Trying again can help: not a file or configuration that is not there, nor an
+// ESP without a slot for it. (An hour later even those may have changed.)
+static bool result_may_pass(int result)
+{
+    switch (result)
+    {
+    case RESULT_HTTP_FAILED:
+    case RESULT_WRITE_ERROR:
+    case RESULT_JSON_PROBLEM:
+    case RESULT_SIZE:
+    case RESULT_SHA256: return true;
+    default: return result == 408 || result == 429 || result >= 500;
+    }
+}
+
+
+// An unattended update missed something: the whole of it again in an hour,
+// if automatic updates are on.
+static void later_schedule(void)
+{
+    if (!user_prefs.fields.updater.flags.auto_enabled)
+    {
+        return;
+    }
+    later_pending = true;
+    later_ms = millis();
+    console_printf("Update: trying again in %lu min\n", (unsigned long)(LATER_MS / 60000UL));
+}
+
+
+// A failed request's result and why, with what a TLS handshake needs: its
+// error, and the heap as the request began. attempt: 0, not one of
+// DOWNLOAD_TRIES.
+static void failure_note(const char *what, const char *version, int result, const char *detail,
+                         uint8_t attempt)
+{
+    size_t used;
+    uint8_t index;
+    uint32_t utc;
+
+    failure_load();
+    memset(&failure, 0, sizeof(failure));
+    failure.format = FAILURE_FORMAT;
+    failure.attempt = attempt;
+    failure.utc = esp_time_utc_now(&utc) ? utc : 0U;
+    snprintf(failure.what, sizeof(failure.what), "%s%s%s", what, version[0] != '\0' ? " " : "",
+             version);
+    used = (size_t)snprintf(failure.reason, sizeof(failure.reason), "%d (%s%s%s)", result,
+                            result_name(result), detail[0] != '\0' ? ": " : "", detail);
+    for (index = 0; last_timing.have && index < last_timing.tried && index < NET_ADDRESSES; index++)
+    {
+        if (!last_timing.connected[index] && last_timing.tls_error[index] != 0 &&
+            used < sizeof(failure.reason))
+        {
+            int error = last_timing.tls_error[index];
+
+            used += (size_t)snprintf(failure.reason + used, sizeof(failure.reason) - used,
+                                     ", TLS %s0x%04X %s", error < 0 ? "-" : "",
+                                     (unsigned)(error < 0 ? -error : error),
+                                     last_timing.tls_text[index]);
+        }
+    }
+    // Last, so cut short last: it is the part worth most.
+    if (last_timing.have && last_timing.heap_free != 0U)
+    {
+        char heap[48];
+        size_t length = (size_t)snprintf(heap, sizeof(heap), ", heap %lu B, largest %lu B",
+                                         (unsigned long)last_timing.heap_free,
+                                         (unsigned long)last_timing.heap_largest);
+
+        if (used + length >= sizeof(failure.reason))
+        {
+            used = sizeof(failure.reason) - length - 1U;
+        }
+        memcpy(failure.reason + used, heap, length + 1U);
+    }
+    failure_save();
+}
+
+
+// A download that failed, noted: true if it is to be tried again
+// (op_service() waits), false if that was the last try or trying again
+// cannot help. Then an unattended update starts again later.
+static bool op_retry(const char *what, const char *version, int result, const char *detail)
+{
+    failure_note(what, version, result, detail, op.tries + 1U);
+    op.tries++;
+    if (result_may_pass(result) && op.tries < DOWNLOAD_TRIES)
+    {
+        op.retry_wait = true;
+        op.retry_ms = millis();
+        console_printf("%s: try %u of %u in %lu s\n", what, op.tries + 1U, DOWNLOAD_TRIES,
+                       (unsigned long)(DOWNLOAD_WAIT_MS / 1000UL));
+        return true;
+    }
+    op.tries = 0;
+    if (op.unattended && !op.later)
+    {
+        later_schedule();
+    }
+    return false;
+}
+
+
+// A download that worked: what failed before it has come, if it was this.
+static void op_downloaded(const char *what, const char *version)
+{
+    char text[sizeof(failure.what)];
+
+    op.tries = 0;
+    failure_load();
+    snprintf(text, sizeof(text), "%s%s%s", what, version[0] != '\0' ? " " : "", version);
+    if (failure.format == FAILURE_FORMAT && !failure.recovered && strcmp(failure.what, text) == 0)
+    {
+        failure.recovered = true;
+        failure_save();
+    }
 }
 
 
@@ -831,6 +1015,8 @@ static bool pic_wanted(const ManifestEntry *entry)
 // once no PIC update runs or is chained.
 static bool esp_after_pic;
 static ManifestEntry chained_esp;
+static bool chained_unattended; // as the operation it came from (Op)
+static bool chained_later;
 
 static void install_esp_reported(Stream *output, const ManifestEntry *entry, bool restart,
                                  bool then_pic);
@@ -934,6 +1120,8 @@ static void chain_service(void)
     {
         esp_after_pic = false;
         console_printf("Update: the PIC's updates have ended: the ESP's next\n");
+        op.unattended = chained_unattended;
+        op.later = chained_later;
         install_esp_reported(output, &chained_esp, true, false);
     }
 }
@@ -1111,6 +1299,8 @@ static void install_due(const ManifestEntry *entry, Stream *output)
         if (pass.active)
         {
             chained_esp = *entry;
+            chained_unattended = op.unattended;
+            chained_later = op.later;
             esp_after_pic = true;
             output->printf("ESP: %s follows the PIC's updates\n", entry->esp.version);
             return;
@@ -1271,6 +1461,7 @@ static void op_stage_next(void)
             !pic_file_version(component->version, &offered) ||
             pic_store_find(kind, offered, component->sha256, &file))
         {
+            op.tries = 0;
             continue;
         }
         if (spl)
@@ -1376,6 +1567,14 @@ static void op_service(void)
     // they are checked (pic_store_service()), a few ms after a restart.
     if (!op.waiting)
     {
+        if (op.retry_wait)
+        {
+            if (millis() - op.retry_ms < DOWNLOAD_WAIT_MS)
+            {
+                return;
+            }
+            op.retry_wait = false;
+        }
         // The manifest first, and with it every operation: not before the
         // clock is set (after an ESP restart alone, the PIC's time; else
         // NTP's), up to CLOCK_WAIT_MS, rather than fail at once.
@@ -1429,6 +1628,7 @@ static void op_fetch_failed(void)
         {
             resuming = false;
             console_printf("Update: the PIC's updates given up: \"update install\" to try again\n");
+            later_schedule();
         }
         break;
     default: break;
@@ -1470,9 +1670,26 @@ static void op_fetched(const NetResult *done)
     {
         print_result(output, "Update server", result);
         note_check(SML_UPDATE_RESULT_FAILED);
+        // Tried again here only when nobody waits for the answer, and not
+        // after an ESP update's restart, which has its own tries.
+        if (result != RESULT_NO_PROFILE)
+        {
+            if (op.kind == OP_AUTO && op.unattended)
+            {
+                if (op_retry("Manifest", "", result, last_failure))
+                {
+                    return;
+                }
+            }
+            else
+            {
+                failure_note("Manifest", "", result, last_failure, 0);
+            }
+        }
         op_fetch_failed();
         return;
     }
+    op_downloaded("Manifest", "");
     note_pic();
     switch (op.kind)
     {
@@ -1526,14 +1743,27 @@ static void op_staged(const NetResult *done)
 
         snprintf(text, sizeof(text), "%s: download", what);
         print_result(output, text, result);
+        if (op_retry(what, component->version, result, last_failure))
+        {
+            op.stage |= spl ? STAGE_SPL : STAGE_APP;
+        }
         return;
     }
     stored = pic_store_finish(&writer, component->sha256, &file);
     if (stored != PIC_STORE_OK)
     {
         output->printf("%s: staging: %s\n", what, pic_store_result_name(stored));
+        // The bytes were the manifest's: the flash, or a file that is not a
+        // PIC's, which will not change.
+        if (op_retry(what, component->version,
+                     stored == PIC_STORE_HEADER ? RESULT_OTA_FAILED : RESULT_WRITE_ERROR,
+                     pic_store_result_name(stored)))
+        {
+            op.stage |= spl ? STAGE_SPL : STAGE_APP;
+        }
         return;
     }
+    op_downloaded(what, component->version);
     (void)pic_file_version(component->version, &offered);
     if (file.header.version != offered)
     {
@@ -1634,6 +1864,8 @@ static void install_esp_reported(Stream *output, const ManifestEntry *entry, boo
     op.kind = OP_ESP;
     op.step = STEP_ESP;
     op.waiting = false;
+    op.tries = 0;
+    op.retry_wait = false;
     op.restart = restart;
     op.then_pic = then_pic;
 }
@@ -1658,6 +1890,15 @@ static void op_esp_done(const NetResult *done)
     if (result != RESULT_UPDATE_OK)
     {
         Update.abort();
+        if (op_retry("ESP", op.entry.esp.version, result, last_failure))
+        {
+            print_result(console_stream(), "ESP: download", result);
+            return;
+        }
+    }
+    else
+    {
+        op_downloaded("ESP", op.entry.esp.version);
     }
     op_esp_finish(result);
 }
@@ -1743,14 +1984,16 @@ void updater_pic(Stream *output, bool force)
 
 
 // After an ESP update's restart: the PIC's updates from the files staged
-// before it, once the PIC's application answers. Without them (not staged,
-// or gone since), the manifest again (OP_RESUME).
+// before it, once the PIC's application answers. Without its application's
+// (its download failed, or gone since), the manifest again (OP_RESUME), and
+// with it the download: an SPL staged, as it always is, is not enough.
 static void resume_service(bool network_up)
 {
     PicStoredFile spl_file;
     PicStoredFile app_file;
     bool have_spl;
     bool have_app;
+    bool app_missing; // offered, and not staged
     Stream *output = console_stream();
 
     if (!resume_read)
@@ -1776,9 +2019,14 @@ static void resume_service(bool network_up)
     have_app = (resume_record.parts & RESUME_APP) != 0U &&
                pic_store_find(PIC_FILE_APP, resume_record.app_version, resume_record.app_sha256,
                               &app_file);
-    if (have_spl || have_app)
+    app_missing = resume_record.app_version != 0U && !have_app;
+    if (have_app || (have_spl && !app_missing))
     {
         resuming = false;
+        if (resume_record.spl_version != 0U && !have_spl)
+        {
+            later_schedule(); // the SPL's download failed
+        }
         console_printf("Update: continuing with the PIC, from the staged files\n");
         pic_updates_from(have_spl ? &spl_file : NULL, have_app ? &app_file : NULL, output);
         return;
@@ -1790,7 +2038,10 @@ static void resume_service(bool network_up)
     resume_ms = millis();
     resume_tries++;
     console_printf("Update: continuing with the PIC, from the update server\n");
-    (void)op_begin(OP_RESUME, false, output);
+    if (op_begin(OP_RESUME, false, output))
+    {
+        op.unattended = true;
+    }
 }
 
 
@@ -1812,6 +2063,20 @@ void updater_service(bool have_local, uint32_t local_seconds)
     uint32_t day;
     bool due;
 
+    if (later_pending && millis() - later_ms >= LATER_MS && !updater_is_running() &&
+        !app_image_pending())
+    {
+        later_pending = false;
+        if (user_prefs.fields.updater.flags.auto_enabled)
+        {
+            console_printf("Automatic update, again after one that missed something\n");
+            if (op_begin(OP_AUTO, false, console_stream()))
+            {
+                op.unattended = true;
+                op.later = true;
+            }
+        }
+    }
     if (!have_local)
     {
         return;
@@ -1835,8 +2100,45 @@ void updater_service(bool have_local, uint32_t local_seconds)
         return;
     }
     checked_day = day;
+    later_pending = false; // this is the one it would have been
     console_printf("Automatic update check\n");
-    (void)op_begin(OP_AUTO, false, console_stream());
+    if (op_begin(OP_AUTO, false, console_stream()))
+    {
+        op.unattended = true;
+    }
+}
+
+
+void updater_print_downloads(Stream *output, bool verbose)
+{
+    if (later_pending)
+    {
+        uint32_t gone_ms = millis() - later_ms;
+
+        output->printf("update: something was missed: trying again in %lu min\n",
+                       (unsigned long)(gone_ms < LATER_MS ? (LATER_MS - gone_ms) / 60000UL : 0UL));
+    }
+    if (!verbose)
+    {
+        return;
+    }
+    failure_load();
+    if (failure.format != FAILURE_FORMAT)
+    {
+        output->printf("Last failed download: none\n");
+        return;
+    }
+    output->printf("Last failed download: %s", failure.what);
+    if (failure.utc != 0U)
+    {
+        output->printf(", ");
+        time_print_utc(output, failure.utc);
+    }
+    if (failure.attempt != 0U)
+    {
+        output->printf(", try %u of %u", failure.attempt, DOWNLOAD_TRIES);
+    }
+    output->printf("%s\n  %s\n", failure.recovered ? ", downloaded since" : "", failure.reason);
 }
 
 

@@ -31,6 +31,12 @@
  * clock's own second of it (update_time.h), as "update install". Tried for an
  * hour from then. Not if the ESP started in that hour, so an update does not
  * run twice.
+ *
+ * A download that fails (the PIC's files, the ESP's image; the manifest too
+ * in an automatic update) is tried again after a minute, three times in all.
+ * What was not got is left out and the rest installed. An automatic update
+ * that missed something starts again an hour later, once. The latest failure
+ * is kept in NVS, with its TLS error and the heap it began with.
  */
 #ifndef UPDATER_H
 #define UPDATER_H
@@ -73,6 +79,10 @@ void updater_pull(Stream *output);
 void updater_esp(Stream *output, bool force);
 void updater_pic(Stream *output, bool force);
 void updater_spl(Stream *output, bool force);
+
+// An update to be started again, if any; verbose: the latest download that
+// failed, when and why, kept over restarts.
+void updater_print_downloads(Stream *output, bool verbose);
 
 bool updater_is_available(void);     // the ESP's
 bool updater_pic_is_available(void); // the PIC's application or SPL

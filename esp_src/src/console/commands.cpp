@@ -438,6 +438,15 @@ static void bare_verbose(Stream *output, bool verbose)
     output->printf("verbose: %s\n", on_off(verbose_setting));
 }
 
+// The terminal's screen and scrollback cleared and its modes reset, on the
+// console it was typed on alone: RIS, then xterm's "erase saved lines". The
+// Arduino IDE's monitor is not a terminal and shows or drops them.
+static void bare_clear(Stream *output, bool verbose)
+{
+    (void)verbose;
+    output->print("\033c\033[3J");
+}
+
 static void set_verbose(Stream *output, const Entry *entry, const Value *value)
 {
     (void)entry;
@@ -1923,6 +1932,7 @@ static void bare_update(Stream *output, bool verbose)
                    user_prefs.fields.updater.config[0] != '\0' ? user_prefs.fields.updater.config
                                                                : "DEFAULT");
     print_update_auto(output);
+    updater_print_downloads(output, verbose || verbose_setting);
 }
 
 static void update_action(Stream *output, const Entry *entry, const Value *value)
@@ -2274,6 +2284,7 @@ static const Noun nouns[] = {
     {"status", "Time, sources and links; same as an empty line", bare_status, NO_ENTRIES},
     {"help", "Commands; help <command> for its settings and actions", bare_help,
      ENTRIES(help_entries)},
+    {"clear", "Clear and reset the terminal window", bare_clear, NO_ENTRIES},
     {"save", "Save both chips' settings", bare_save, NO_ENTRIES},
     {"defaults", "Default settings on both chips, not saved", bare_defaults, NO_ENTRIES},
     {"reset", "Reset the PIC and the ESP", bare_reset, NO_ENTRIES},
