@@ -80,7 +80,10 @@
  *   ACQUIRE   -> LOCKED    the loop measures in TRACK after its step
  *   ACQUIRE   -> HOLDOVER  s fails, and the loop had locked before
  *   ACQUIRE   -> FREE_RUN  s fails, and it had not
- *   LOCKED    -> ACQUIRE   the loop loses phase and re-acquires
+ *   LOCKED    -> ACQUIRE   the loop loses phase and re-acquires, or s is
+ *                          GOOD but its edge has not been captured for
+ *                          SYNC_UNCAPTURED_EPOCHS: s is selected again, its
+ *                          capture with it (also from ACQUIRE)
  *   LOCKED    -> HOLDOVER  s fails
  *   HOLDOVER  -> LOCKED    s is GOOD again, with its edge captured, and no
  *                          worse than holdover (the loop's phase gate decides
@@ -143,6 +146,10 @@ typedef enum
 // 1/SYNC_SWITCH_RATIO of it for this many epochs in a row.
 #define SYNC_SWITCH_EPOCHS 10U
 #define SYNC_SWITCH_RATIO  2U
+
+// The source in use usable but its edge not captured, so nothing steers the
+// loop, for this many epochs in a row: selected again.
+#define SYNC_UNCAPTURED_EPOCHS 10U
 
 // GNSS uncertainty (tAcc) limits: to be taken up, and to stay in use.
 #ifndef SYNC_GNSS_QUALIFY_NS
@@ -295,7 +302,7 @@ typedef enum
 {
     SYNC_REASON_QUALIFIED = 0, // a source qualified with none selected
     SYNC_REASON_TRACKING,      // the loop is tracking
-    SYNC_REASON_PHASE_LOST,    // the loop lost phase and re-acquires
+    SYNC_REASON_PHASE_LOST,    // the loop lost phase, or its edge, and re-acquires
     SYNC_REASON_SOURCE_LOST,   // the selected source failed
     SYNC_REASON_SOURCE_BACK,   // ... and is good again
     SYNC_REASON_ALTERNATIVE,   // another source took over a failed one
@@ -358,6 +365,9 @@ typedef struct
     int32_t phase_ticks;
 
     uint32_t transitions; // total; the latest are in history
+    uint8_t uncaptured_run; // epochs in a row the source in use was not captured
+    uint32_t uncaptured;    // times it was selected again for that
+    uint32_t extra_edges;   // reference edges the capture ignored (pps_capture.h)
     SyncTransition history[SYNC_HISTORY_LENGTH];
 
     // Start-up alignment onto a time-of-day source (the RTC), once.

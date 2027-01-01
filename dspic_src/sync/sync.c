@@ -452,6 +452,7 @@ static void enter(SyncState state, uint8_t source, SyncReason reason, uint32_t e
     status.state_epochs = 0;
     status.challenger = SYNC_SOURCE_NONE;
     status.challenge_run = 0;
+    status.uncaptured_run = 0;
     if (state != SYNC_HOLDOVER)
     {
         status.holdover_epochs = 0;
@@ -574,7 +575,13 @@ static void follow_sources(uint32_t epoch)
 
         case SYNC_ACQUIRE:
         case SYNC_LOCKED:
-            if (source_usable(selected))
+            if (source_usable(selected) && status.uncaptured_run >= SYNC_UNCAPTURED_EPOCHS)
+            {
+                // Good by its watched edge, but nothing steers the loop.
+                status.uncaptured++;
+                acquire(selected, SYNC_REASON_PHASE_LOST, epoch, status.fallback);
+            }
+            else if (source_usable(selected))
             {
                 best = best_source(selected);
                 if (challenge(best, current_bound()))
@@ -918,6 +925,15 @@ SyncUpdate sync_update(const TimingSnapshot *snapshot, uint32_t now_ms)
 
     update.usable = is_tracking() && source_usable(status.source) &&
                     status.sources[status.source].report.captured;
+    status.extra_edges = snapshot->capture.reference_extra_edges;
+    if (update.usable || !is_tracking() || !source_usable(status.source))
+    {
+        status.uncaptured_run = 0;
+    }
+    else if (status.uncaptured_run < UINT8_MAX)
+    {
+        status.uncaptured_run++;
+    }
     if (update.usable)
     {
         offset_ticks = ns_to_ticks(status.sources[status.source].report.edge_offset_ns);

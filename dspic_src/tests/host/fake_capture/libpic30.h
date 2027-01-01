@@ -1,0 +1,3 @@
+#ifndef FAKE_CAPTURE_LIBPIC30_H
+#define FAKE_CAPTURE_LIBPIC30_H
+#endif

@@ -16,6 +16,9 @@
 
 #define SYNC_STROBE_HALF_US 96U // low then high, each this long
 
+// A reference edge this soon after another is the same one again (ringing).
+#define EXTRA_EDGE_TICKS (TIMING_TICKS_PER_MS)
+
 static volatile bool timebase_aligned;    // Timer1 sync event has happened
 static volatile bool captures_trusted;    // the alignment check passed
 static volatile uint32_t ic12_correction; // taken off IC1/IC2 captures (see pps_capture_init)
@@ -32,6 +35,7 @@ static volatile bool ic12_period_valid;
 static volatile uint32_t ic12_edge_sequence;
 static volatile uint32_t ic12_previous;
 static volatile bool ic12_previous_valid; // ic12_previous may start a period
+static volatile uint32_t ic12_extra;      // edges too soon after another, ignored
 
 static volatile uint32_t ic34_stamp;
 static volatile uint16_t ic34_low;
@@ -123,26 +127,28 @@ static void route_inputs(uint16_t reference_pin, uint16_t epoch_output_pin)
 }
 
 
+// The flags before the buffers: an edge in between then interrupts, and its
+// handler finds either its capture or nothing, never one left behind.
 static void flush_reference(void)
 {
+    IFS0bits.IC1IF = 0;
+    IFS0bits.IC2IF = 0;
     while (IC1CON1bits.ICBNE)
         (void)IC1BUF;
     while (IC2CON1bits.ICBNE)
         (void)IC2BUF;
-    IFS0bits.IC1IF = 0;
-    IFS0bits.IC2IF = 0;
 }
 
 
 static void flush_captures(void)
 {
     flush_reference();
+    IFS2bits.IC3IF = 0;
+    IFS2bits.IC4IF = 0;
     while (IC3CON1bits.ICBNE)
         (void)IC3BUF;
     while (IC4CON1bits.ICBNE)
         (void)IC4BUF;
-    IFS2bits.IC3IF = 0;
-    IFS2bits.IC4IF = 0;
 }
 
 
@@ -156,6 +162,10 @@ static bool align_and_check(PpsCaptureSync *sync, int32_t *offset)
     configure_captures();
     flush_captures();
     align_timebases();
+
+    // The timebase was reset: the last attempt's edge, at the same count, is
+    // not this one's first.
+    ic12_previous_valid = false;
 
     // Different values, so a missed edge never passes as agreement.
     ic12_stamp = 0xFFFFFFFFUL;
@@ -236,6 +246,7 @@ void pps_capture_sample(PpsCaptureSample *sample)
     sample->reference_period = ic12_period;
     sample->reference_period_sequence = ic12_period_sequence;
     sample->reference_period_valid = ic12_period_valid;
+    sample->reference_extra_edges = ic12_extra;
 
     sample->epoch_capture = ic34_stamp;
     sample->epoch_low = ic34_low;
@@ -250,7 +261,7 @@ void pps_capture_sample(PpsCaptureSample *sample)
 
 void pps_capture_route(PpsInput input)
 {
-    if (input >= PPS_INPUT_COUNT || input == (PpsInput)ic12_input)
+    if (input >= PPS_INPUT_COUNT)
     {
         return;
     }
@@ -336,21 +347,22 @@ void __attribute__((interrupt, no_auto_psv)) _T1Interrupt(void)
 }
 
 
-// Reference PPS edge.
-void __attribute__((interrupt, no_auto_psv)) _IC1Interrupt(void)
+static void reference_edge(uint16_t low, uint16_t high)
 {
-    uint16_t low = IC1BUF;
-    uint16_t high = IC2BUF;
-    uint32_t capture;
+    bool corrected;
+    uint32_t capture = join_cascade(low, high, &corrected) - ic12_correction;
+    uint32_t period = capture - ic12_previous;
 
+    if (ic12_previous_valid && period < EXTRA_EDGE_TICKS)
+    {
+        ic12_extra++; // the first of them is the edge
+        return;
+    }
     ic12_low = low;
     ic12_high = high;
-    capture = join_cascade(low, high, &ic12_rollover_corrected) - ic12_correction;
-
+    ic12_rollover_corrected = corrected;
     if (ic12_previous_valid)
     {
-        uint32_t period = capture - ic12_previous;
-
         if (period >= PERIOD_LIMIT_LOWER && period <= PERIOD_LIMIT_UPPER)
         {
             ic12_period = period;
@@ -371,21 +383,55 @@ void __attribute__((interrupt, no_auto_psv)) _IC1Interrupt(void)
     {
         ic12_edge_sequence++;
     }
-
-    IFS0bits.IC1IF = 0;
 }
 
 
-// Epoch output edge, read back from the OC1 pin.
+/*
+ * Reference PPS edge.
+ *
+ * The flag is cleared before the buffer is read, and the buffer is read
+ * until it is empty. Each capture is buffered, but the flag is one bit: a
+ * second edge before the flag was cleared (ringing on the PPS, say) used
+ * to leave its capture behind, and from then on every interrupt read
+ * the edge before its own, a second old, which is never paired with the
+ * watched edge: the loop stopped steering for good. An edge after the flag
+ * is cleared interrupts again, and may find nothing left to read.
+ */
+void __attribute__((interrupt, no_auto_psv)) _IC1Interrupt(void)
+{
+    IFS0bits.IC1IF = 0;
+    while (IC1CON1bits.ICBNE)
+    {
+        uint16_t low = IC1BUF;
+        uint16_t high = IC2BUF;
+
+        reference_edge(low, high);
+    }
+}
+
+
+// Epoch output edge, read back from the OC1 pin. As above; of several at
+// once, within 1 ms, the first is the edge.
 void __attribute__((interrupt, no_auto_psv)) _IC3Interrupt(void)
 {
-    uint16_t low = IC3BUF;
-    uint16_t high = IC4BUF;
-
-    ic34_low = low;
-    ic34_high = high;
-    ic34_stamp = join_cascade(low, high, &ic34_rollover_corrected);
-    ic34_stamp_valid = captures_trusted;
+    bool first = true;
 
     IFS2bits.IC3IF = 0;
+    while (IC3CON1bits.ICBNE)
+    {
+        uint16_t low = IC3BUF;
+        uint16_t high = IC4BUF;
+        bool corrected;
+        uint32_t capture = join_cascade(low, high, &corrected);
+
+        if (first || capture - ic34_stamp >= EXTRA_EDGE_TICKS)
+        {
+            ic34_low = low;
+            ic34_high = high;
+            ic34_rollover_corrected = corrected;
+            ic34_stamp = capture;
+            ic34_stamp_valid = captures_trusted;
+            first = false;
+        }
+    }
 }

@@ -55,6 +55,7 @@ typedef struct
     uint32_t reference_period;          // latest plausible edge-to-edge interval
     uint32_t reference_period_sequence; // counts accepted periods
     bool reference_period_valid;        // the latest interval was plausible
+    uint32_t reference_extra_edges;     // edges ignored: within 1 ms of another, ever
 
     uint32_t epoch_capture; // latest epoch output edge, ticks
     uint16_t epoch_low;     // raw IC3BUF / IC4BUF
@@ -83,7 +84,9 @@ void pps_capture_sample(PpsCaptureSample *sample);
 /*
  * Routes IC1/IC2 to input from the next edge on. The capture and period in
  * flight are dropped: the first period after a change would span two
- * references. Foreground; takes a few microseconds with interrupts held off.
+ * references. So they are if input is routed already: a source selected
+ * again starts with an empty capture. Foreground; takes a few microseconds
+ * with interrupts held off.
  */
 void pps_capture_route(PpsInput input);
 PpsInput pps_capture_input(void);

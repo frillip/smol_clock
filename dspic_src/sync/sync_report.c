@@ -484,6 +484,8 @@ static bool print_part(const SyncView *taken, uint8_t part, bool verbose)
         print_source((uint8_t)(part - 2U), &status->sources[part - 2U]);
         return true;
     }
+    printf("Capture: %lu extra edges ignored; selected again for want of an edge %lu times\r\n",
+           (unsigned long)status->extra_edges, (unsigned long)status->uncaptured);
     printf("Transitions: %lu\r\n", (unsigned long)status->transitions);
     first =
         status->transitions > SYNC_HISTORY_LENGTH ? status->transitions - SYNC_HISTORY_LENGTH : 0U;

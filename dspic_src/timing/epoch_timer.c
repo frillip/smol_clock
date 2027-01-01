@@ -134,27 +134,33 @@ void epoch_timer_position(uint32_t *sequence, uint16_t *slot)
 /*
  * Restarts the scheduler from the epoch and counts the epoch as a millisecond
  * boundary exactly once. Works from where T4 stood at the epoch rather than
- * now, so handler latency cannot change the result.
+ * now, so handler latency cannot change the result up to 1ms. Beyond 1ms, the
+ * handler will still run from 0 so slots are not missed.
  */
 static void restart_scheduler(void)
 {
     static bool scheduler_running;
-    uint16_t since_epoch = TMR2; // cycles since the period match
+    uint32_t since_epoch = TMR2; // cycles since the period match
     uint16_t slot_ticks = TMR4;  // T4 count now
     bool boundary_pending = IFS1bits.T4IF;
     bool boundary_after_epoch;
     uint16_t slot_ticks_at_epoch;
 
-    if (since_epoch >= (uint16_t)EPOCH_SLOT_TICKS)
+    // '= TMR2' above latches TMR3 into TMR3HLD
+    since_epoch |= ((uint32_t)TMR3HLD << 16);
+
+    if (since_epoch >= EPOCH_SLOT_TICKS)
     {
-        // Not expected: interrupts are never held off for a millisecond.
-        since_epoch = (uint16_t)(EPOCH_SLOT_TICKS - 1UL);
+        // Not expected: interrupts are never held off for a millisecond
+        // across an epoch boundary. Page erase cycles are kept to slots
+        // 700 - 900 for this reason. (SETTINGS_STORE_SLOT and SETTINGS_STORE_LAST_SLOT)
+        since_epoch = (EPOCH_SLOT_TICKS - 1UL);
         handler_late++;
     }
 
     // Preloading the elapsed cycles puts slot boundaries exactly whole ms
     // after the epoch itself.
-    TMR4 = since_epoch;
+    TMR4 = (uint16_t)since_epoch;
     IFS1bits.T4IF = 0;
     T4CONbits.TON = 1;
 

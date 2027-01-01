@@ -8,8 +8,10 @@
  *
  * T4 counts 1 ms slots. The T3 interrupt restarts it at every epoch,
  * preloaded with the cycles already elapsed since the epoch, so slot n always
- * begins n ms after the epoch however late the interrupt runs. No alignment
- * state is needed: it cannot drift for longer than one second. Slot 0 is the
+ * begins n ms after the epoch as long as the interrupt runs within 1 ms of
+ * it. Later than that, that second's slots all run late (counted in
+ * handler_late); the next epoch puts them right. No alignment state
+ * is needed: it cannot drift for longer than one second. Slot 0 is the
  * epoch itself.
  */
 #ifndef EPOCH_TIMER_H

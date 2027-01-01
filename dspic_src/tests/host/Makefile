@@ -13,7 +13,7 @@ S := ../../sync
 GNSS_SOURCES := $(C)/text.c host_console.c ../../platform/utc.c $(G)/ubx_parser.c $(G)/ubx_decode.c $(G)/ubx_encode.c $(G)/gnss_epoch.c \
                 $(G)/gnss_detect.c $(G)/gnss_setup.c $(G)/gnss_reset.c $(G)/gnss_aid.c $(G)/gnss_assist.c $(G)/gnss_session.c $(G)/gnss.c
 
-all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler test_acquire test_sync test_sources test_monitor test_console test_gnss test_uart2 \
+all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler test_epoch_late test_acquire test_sync test_sources test_monitor test_capture test_console test_gnss test_uart2 \
      test_display test_scheduler test_sml test_timezone test_esp_link test_esp_report test_i2c test_rtc \
      test_store test_settings test_epoch_resume test_brightness test_veml6040 test_bme280 test_controls test_buzzer test_beeps test_alarm test_menu test_set_time test_boot_layout test_boot test_fault test_spl_writer test_osc_ntp test_osc_k
 	./test_format
@@ -22,11 +22,13 @@ all: test_format test_text test_utc test_numeric sim_new test_epoch_scheduler te
 	./test_numeric
 	./sim_new
 	./test_epoch_scheduler
+	./test_epoch_late
 	./test_acquire
 	./test_sync
 	./test_sync_link
 	./test_sources
 	./test_monitor
+	./test_capture
 	./test_console
 	./test_gnss
 	./test_uart2
@@ -110,6 +112,10 @@ sim_old: sim_main.c adapter_old.c $(ORIGINAL)/kalman.c $(ORIGINAL)/epoch_servo.c
 test_epoch_scheduler: test_epoch_scheduler.c epoch_timer_host.c $(T)/epoch_output.c fake_sfr.c
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -I fake_xc -I $(T) -o $@ $^
 
+# A late T3 interrupt, with a T2/T3 that counts on while it is read.
+test_epoch_late: test_epoch_late.c epoch_timer_host.c $(T)/epoch_output.c fake_sfr.c fake_latch/xc.h
+	$(CC) -std=gnu99 -O1 -Wall -Wextra -I fake_latch -I $(T) -o $@ $(filter %.c,$^)
+
 # The control loop, closed through a model of the clock and receiver.
 test_acquire: test_acquire.c $(T)/epoch_control.c $(T)/kalman.c $(T)/servo.c $(S)/osc_k.c ../../platform/utc.c
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -DEPOCH_MEAN_BLOCK_EPOCHS=20U -DEPOCH_MEAN_SETTLE_EPOCHS=100U \
@@ -136,6 +142,10 @@ test_sources: test_sources.c $(S)/sync.c $(S)/sync_source.c $(S)/sync_report.c $
 # The PPS watch's change-notification handler, with edges arriving mid-handler.
 test_monitor: test_monitor.c pps_monitor_host.c fake_monitor/xc.h
 	$(CC) -std=gnu99 -O1 -Wall -Wextra -I fake_monitor -I $(T) -o $@ test_monitor.c pps_monitor_host.c
+
+# The PPS capture handlers, with a second edge before the first is answered.
+test_capture: test_capture.c pps_capture_host.c fake_capture/xc.h
+	$(CC) -std=gnu99 -O1 -Wall -Wextra -I fake_capture -I $(T) -o $@ test_capture.c pps_capture_host.c
 
 # UART1 driver and the printf write() hook, against a model of the UART.
 test_console: test_console.c uart1_host.c $(C)/console.c ../../platform/format.c fake_uart/xc.h
@@ -258,7 +268,7 @@ test_esp_report: test_esp_report.c ../../esp/esp_report.c $(U)/timezone.c ../../
 	      $(C)/print_queue.c
 
 clean:
-	rm -f test_format test_osc_ntp test_spl_writer test_fault test_rtc test_i2c i2c1_host.c test_text test_sync_link test_sources test_monitor pps_monitor_host.c test_utc test_numeric sim_new sim_old test_epoch_scheduler test_acquire test_sync test_console test_gnss test_uart2 test_display test_scheduler test_sml test_boot_layout test_boot test_timezone test_esp_link test_esp_report \
+	rm -f test_format test_osc_ntp test_spl_writer test_fault test_rtc test_i2c i2c1_host.c test_text test_sync_link test_sources test_monitor pps_monitor_host.c test_capture pps_capture_host.c test_utc test_numeric sim_new sim_old test_epoch_scheduler test_epoch_late test_acquire test_sync test_console test_gnss test_uart2 test_display test_scheduler test_sml test_boot_layout test_boot test_timezone test_esp_link test_esp_report \
 	      test_store test_settings test_epoch_resume test_brightness test_veml6040 test_bme280 test_controls test_buzzer test_beeps test_alarm test_menu test_set_time buzzer_host.c epoch_timer_host.c uart1_host.c uart2_host.c
 
 .PHONY: all clean

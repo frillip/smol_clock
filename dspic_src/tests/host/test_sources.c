@@ -28,6 +28,10 @@
  * onto NTP. Then with NTP there from the first epoch and the RTC's second
  * found at the second: NTP waits for the RTC to place the epoch first; and
  * an RTC whose second is never found holds NTP up only a few epochs.
+ *
+ * The captured edges a second old, as an extra edge once left them: still
+ * locked and good, but not steered. The source is selected again, and the
+ * clock is back on it before it has drifted far.
  */
 #include <math.h>
 #include <stdio.h>
@@ -1139,6 +1143,67 @@ static void test_resync(void)
 }
 
 
+// Locked on GNSS, every capture from STALE_FROM on is the edge before its
+// own, until the source is selected again.
+#define STALE_FROM 300
+
+static void test_stale_capture(void)
+{
+    Model m;
+    long k, unsteered = 0;
+    uint32_t previous = 0;
+    int selections = 0;
+    double worst = 0.0, last = 0.0;
+    bool stale = false;
+    const SyncStatus *status = sync_status();
+
+    printf("Captures left a second old\n");
+    model_init(&m);
+    sync_init();
+    for (k = 0; k < 600; k++)
+    {
+        TimingSnapshot snap;
+        SyncUpdate update;
+        double error;
+        uint32_t own;
+
+        now = gnss_clock_script(0);
+        error = model_epoch(&m, &snap);
+        own = snap.capture.reference_capture;
+        if (k == STALE_FROM)
+        {
+            CHECK(status->state == SYNC_LOCKED && status->source == SYNC_SOURCE_GNSS);
+            stale = true;
+            selections = gnss_selections;
+        }
+        if (gnss_selections != selections)
+        {
+            stale = false; // flushed by pps_capture_route()
+        }
+        if (stale)
+        {
+            snap.capture.reference_capture = previous;
+        }
+        previous = own;
+        update = sync_update(&snap, (uint32_t)k * 1000U);
+        print_transition(&update);
+        if (k >= STALE_FROM)
+        {
+            unsteered += !update.usable;
+            worst = fabs(error) > worst ? fabs(error) : worst;
+            last = error;
+        }
+        model_advance(&m);
+    }
+    printf("  not steered for %ld epochs, %.1f ticks out at worst, %.1f at the end\n", unsteered,
+           worst, last);
+    CHECK(unsteered >= SYNC_UNCAPTURED_EPOCHS && unsteered <= SYNC_UNCAPTURED_EPOCHS + 2);
+    CHECK(status->uncaptured == 1U);
+    CHECK(status->state == SYNC_LOCKED && status->source == SYNC_SOURCE_GNSS);
+    CHECK(worst < 20.0 && fabs(last) < 3.0);
+}
+
+
 int main(void)
 {
     test_gnss_clock();
@@ -1154,6 +1219,7 @@ int main(void)
     test_rtc_first(true);
     test_rtc_first(false);
     test_resync();
+    test_stale_capture();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
