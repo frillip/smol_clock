@@ -440,7 +440,7 @@ static void bare_verbose(Stream *output, bool verbose)
 
 // The terminal's screen and scrollback cleared and its modes reset, on the
 // console it was typed on alone: RIS, then xterm's "erase saved lines". The
-// Arduino IDE's monitor is not a terminal and shows or drops them.
+// Arduino IDE's monitor is not a terminal and prints them as characters.
 static void bare_clear(Stream *output, bool verbose)
 {
     (void)verbose;

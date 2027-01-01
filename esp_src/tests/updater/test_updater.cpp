@@ -101,6 +101,7 @@ typedef struct
     int fail;     // requests still to fail
     int status;   // ... with this HTTP status, or 0: no connection
     bool cut;     // ... or: half the body only
+    bool no_dns;  // ... or: the name does not resolve
     int requests; // made
 } File;
 
@@ -218,6 +219,11 @@ bool net_task_take(uint32_t id, NetResult *result)
         if (!file->cut)
         {
             result->get.result = NET_GET_NO_CONNECTION;
+            if (file->no_dns)
+            {
+                result->timing.tried = 0;
+                return true;
+            }
             result->timing.tls_error[0] = -0x7F00;
             snprintf(result->timing.tls_text[0], NET_TLS_TEXT, "SSL - Memory allocation failed");
             return true;
@@ -441,10 +447,10 @@ static void boot(void)
 static void setup(void)
 {
     static const File fresh[FILES] = {
-        {"https://server/manifest.json", 0, 0, 0, 0, false, 0},
-        {"https://server/pic", NEW, 2000, 0, 0, false, 0},
-        {"https://server/spl", SPL_OLD, 500, 0, 0, false, 0},
-        {"https://server/esp", NEW, 5000, 0, 0, false, 0},
+        {"https://server/manifest.json", 0, 0, 0, 0, false, false, 0},
+        {"https://server/pic", NEW, 2000, 0, 0, false, false, 0},
+        {"https://server/spl", SPL_OLD, 500, 0, 0, false, false, 0},
+        {"https://server/esp", NEW, 5000, 0, 0, false, false, 0},
     };
 
     memcpy(files, fresh, sizeof(files));
@@ -689,6 +695,19 @@ static void test_kinds(void)
 }
 
 
+static void test_no_address(void)
+{
+    printf("the server's name does not resolve: said so, kept so\n");
+    setup();
+    files[PIC].fail = 99;
+    files[PIC].no_dns = true;
+    updater_check(&console);
+    run(200);
+    CHECK(files[PIC].requests == 3 && said("PIC: no more tries"));
+    CHECK(downloads().find("no connection), no address, heap 91234 B") != std::string::npos);
+}
+
+
 int main(void)
 {
     test_nothing_fails();
@@ -702,6 +721,7 @@ int main(void)
     test_later_once();
     test_by_hand();
     test_kinds();
+    test_no_address();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

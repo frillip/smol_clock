@@ -479,6 +479,11 @@ static void failure_note(const char *what, const char *version, int result, cons
              version);
     used = (size_t)snprintf(failure.reason, sizeof(failure.reason), "%d (%s%s%s)", result,
                             result_name(result), detail[0] != '\0' ? ": " : "", detail);
+    if (last_timing.have && last_timing.tried == 0 && used < sizeof(failure.reason))
+    {
+        used += (size_t)snprintf(failure.reason + used, sizeof(failure.reason) - used,
+                                 ", no address"); // the name did not resolve
+    }
     for (index = 0; last_timing.have && index < last_timing.tried && index < NET_ADDRESSES; index++)
     {
         if (!last_timing.connected[index] && last_timing.tls_error[index] != 0 &&
@@ -525,6 +530,7 @@ static bool op_retry(const char *what, const char *version, int result, const ch
                        (unsigned long)(DOWNLOAD_WAIT_MS / 1000UL));
         return true;
     }
+    console_printf("%s: no more tries\n", what);
     op.tries = 0;
     if (op.unattended && !op.later)
     {

@@ -219,7 +219,7 @@ Values are written as people write them: on/off (or 1/0, yes/no), offsets as `+5
 | --- | --- |
 | Enter on an empty line | A brief status: time, sources, NTP, time zone and links (everything with `verbose on`) |
 | `status [-v]` | The same, `-v` prints everything |
-| `clear` | Clears and resets the terminal window it is typed in, scrollback too. The Arduino IDE's serial monitor is not a terminal and ignores it |
+| `clear` | Clears and resets the terminal window it is typed in, scrollback too. Not for the Arduino IDE's serial monitor, which is not a terminal and prints the codes as characters |
 | `help [command]` | The commands, or what one takes |
 | `save` | Save the settings of both chips |
 | `defaults` | The default settings on both chips, in force but not saved |
